@@ -1,39 +1,42 @@
-// Template component - delete/replace once this module has its own real UI.
-// Only ever touches core through the coreApi prop passed down from
-// frontend/index.js's register() call - never a direct import of anything
-// under mff-core's own src/core/ tree. See docs/coreApi.md for the contract.
-import React, { useEffect, useState } from 'react';
+// Top-level component registered via registerMenuPage in ../index.js.
+// coreApi's registerMenuPage/registerDashboardTab render whatever gets
+// registered as `<entry.component />` with zero props and no routing (see
+// dev/src/App.dev.js) - so Setup/Run/Results switching below is plain React
+// state, not real routes.
+import React, { useState } from 'react';
+import SetupTab from './SetupTab';
+import RunTab from './RunTab';
+import ResultsTab from './ResultsTab';
 import styles from '../styles/ABCFoldTab.module.css';
 
+const TABS = [
+  { key: 'setup', label: 'Setup' },
+  { key: 'run', label: 'Run' },
+  { key: 'results', label: 'Results' }
+];
+
 function ABCFoldTab({ coreApi }) {
-  const { api, useAuth, useRoles } = coreApi;
-  const { userData } = useAuth();
-  const { canManageUsers } = useRoles(userData);
-  const [things, setThings] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    api.get('/abcfold/things')
-      .then(res => setThings(res.data))
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [api]);
-
-  if (loading) return <div className={styles.loading}>Loading...</div>;
-  if (error) return <div className={styles.error}>{error}</div>;
+  const [activeTab, setActiveTab] = useState('setup');
 
   return (
     <div className={styles.container}>
       <h3>ABCFold</h3>
-      {canManageUsers && <p className={styles.hint}>You have staff-level access in this module.</p>}
-      {things.length === 0 ? (
-        <p className={styles.empty}>No things yet.</p>
-      ) : (
-        <ul>
-          {things.map(t => <li key={t.id}>{t.name}</li>)}
-        </ul>
-      )}
+      <div className={styles.tabBar}>
+        {TABS.map(tab => (
+          <button
+            key={tab.key}
+            type="button"
+            className={tab.key === activeTab ? `${styles.tabButton} ${styles.tabButtonActive}` : styles.tabButton}
+            onClick={() => setActiveTab(tab.key)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'setup' && <SetupTab coreApi={coreApi} />}
+      {activeTab === 'run' && <RunTab coreApi={coreApi} onJobCreated={() => setActiveTab('results')} />}
+      {activeTab === 'results' && <ResultsTab coreApi={coreApi} />}
     </div>
   );
 }
