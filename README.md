@@ -39,3 +39,7 @@ See `docs/module-manifest.md`.
 ## Installing into a real mff-core checkout
 
 See `docs/install.md`.
+
+## Known limitations
+
+This module (ABCFold) can generate job drafts (sbatch script + input JSON) but cannot submit them yet, and nothing enforces that the Slurm module it depends on is actually installed — see `docs/coreApi.md`'s "Missing: module-dependency declaration" section.

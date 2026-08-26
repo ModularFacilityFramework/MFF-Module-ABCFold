@@ -1,44 +1,177 @@
-// Template route file - delete/replace once this module has its own real routes.
 // Everything this module needs from core comes through coreApi (passed into
 // register() in ../index.js and down to here) - never via a relative require
 // into an mff-core checkout. See docs/coreApi.md for the full contract.
 const express = require('express');
+const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
+const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
+const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
+
+// Used whenever a user has no abcfold_settings row yet, so GET always
+// returns something PUT can upsert without the frontend special-casing
+// "no settings saved yet" vs "existing settings".
+const DEFAULT_SETTINGS = {
+  slurm_partition: '',
+  slurm_account: '',
+  slurm_nodes: 1,
+  slurm_ntasks: 1,
+  slurm_cpus_per_task: 8,
+  slurm_gres: 'gpu:1',
+  slurm_mem: '64G',
+  slurm_time: '24:00:00',
+  slurm_mail_user: '',
+  slurm_mail_type: '',
+  micromamba_env: 'abcfold',
+  output_base_dir: '',
+  default_mmseqs2: 1,
+  default_templates: 0,
+  default_no_visuals: 0
+};
+const SETTINGS_FIELDS = Object.keys(DEFAULT_SETTINGS);
+
+function slugify(text) {
+  return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'job';
+}
 
 module.exports = function buildRouter(coreApi) {
   const router = express.Router();
 
-  // GET /api/abcfold/things - any authenticated user
-  router.get('/things', coreApi.authenticateToken, async (req, res) => {
+  // GET /api/abcfold/settings - the caller's own sbatch/ABCFold defaults
+  router.get('/settings', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const rows = await conn.query(
-        'SELECT id, name, owner_id, created_at FROM abcfold_things WHERE owner_id = ? ORDER BY created_at DESC',
-        [req.user.id]
-      );
-      res.json(rows);
+      const rows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
+      res.json(rows[0] || { ...DEFAULT_SETTINGS, owner_id: req.user.id });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to fetch things', message: err.message });
+      res.status(500).json({ error: 'Failed to fetch settings', message: err.message });
     } finally {
       conn.release();
     }
   });
 
-  // POST /api/abcfold/things - staff-only example (checkRole gate)
-  router.post('/things', coreApi.authenticateToken, coreApi.checkRole(['developer', 'administrator']), async (req, res) => {
-    const { name } = req.body;
-    if (!name) return res.status(400).json({ error: 'name is required' });
+  // PUT /api/abcfold/settings - upsert on owner_id
+  router.put('/settings', coreApi.authenticateToken, async (req, res) => {
+    const values = {};
+    for (const field of SETTINGS_FIELDS) {
+      values[field] = req.body[field] !== undefined ? req.body[field] : DEFAULT_SETTINGS[field];
+    }
 
     const conn = await coreApi.pool.getConnection();
     try {
-      const result = await conn.query(
-        'INSERT INTO abcfold_things (name, owner_id) VALUES (?, ?)',
-        [name, req.user.id]
+      const columns = ['owner_id', ...SETTINGS_FIELDS];
+      const placeholders = columns.map(() => '?').join(', ');
+      const updateClause = SETTINGS_FIELDS.map(f => `${f} = VALUES(${f})`).join(', ');
+      await conn.query(
+        `INSERT INTO abcfold_settings (${columns.join(', ')}) VALUES (${placeholders})
+         ON DUPLICATE KEY UPDATE ${updateClause}`,
+        [req.user.id, ...SETTINGS_FIELDS.map(f => values[f])]
       );
-      // coreApi.pool is created with bigIntAsNumber/insertIdAsNumber (matching
-      // core's own pool config) - result.insertId is already a plain Number.
-      res.status(201).json({ id: result.insertId, name, owner_id: req.user.id });
+      const rows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
+      res.json(rows[0]);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to create thing', message: err.message });
+      res.status(500).json({ error: 'Failed to save settings', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs - the caller's own job drafts, list view
+  router.get('/jobs', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const rows = await conn.query(
+        'SELECT id, name, status, models_selected, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        [req.user.id]
+      );
+      res.json(rows);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to fetch jobs', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id - full draft, ownership check baked into the
+  // WHERE clause so this never reveals whether another user's job exists.
+  router.get('/jobs/:id', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const rows = await conn.query(
+        'SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?',
+        [req.params.id, req.user.id]
+      );
+      if (rows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      res.json(rows[0]);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to fetch job', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
+  // and sbatch script, and persists them as a draft. No submission happens
+  // here or anywhere else in this module yet - see docs/coreApi.md's
+  // "Missing: module-dependency declaration" section for why.
+  router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
+    const {
+      name, sequences, modelSeeds, models,
+      mmseqs2, templates, customTemplatePath,
+      ligandSmiles, ligandCcd, ligandChain,
+      modelParamsPath, override, noVisuals,
+      outputDirOverride
+    } = req.body;
+
+    if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
+    if (!Array.isArray(sequences) || sequences.length === 0) {
+      return res.status(400).json({ error: 'at least one sequence entry is required' });
+    }
+    if (!Array.isArray(models) || models.length === 0) {
+      return res.status(400).json({ error: 'at least one model must be selected' });
+    }
+
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
+      const settings = settingsRows[0] || DEFAULT_SETTINGS;
+
+      const seeds = (modelSeeds && modelSeeds.length > 0) ? modelSeeds : [1];
+      const af3Input = buildAf3Input({ name, sequences, modelSeeds: seeds });
+      const inputErrors = validateAf3Input(af3Input);
+      if (inputErrors.length > 0) return res.status(400).json({ error: 'Invalid job input', details: inputErrors });
+
+      const slug = `${slugify(name)}-${Date.now()}`;
+      const outputDir = (outputDirOverride && outputDirOverride.trim())
+        || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
+      const inputJsonFilename = `${slug}.input.json`;
+
+      const abcfoldCommand = buildAbcfoldCommand({
+        inputJsonFilename,
+        outputDir,
+        models,
+        mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
+        templates: templates !== undefined ? !!templates : !!settings.default_templates,
+        customTemplatePath,
+        ligandSmiles,
+        ligandCcd,
+        ligandChain,
+        modelParamsPath,
+        override: !!override,
+        noVisuals: noVisuals !== undefined ? !!noVisuals : !!settings.default_no_visuals
+      });
+
+      const sbatchScript = buildSbatchScript({ slug, settings, abcfoldCommand, outputDir });
+
+      const result = await conn.query(
+        `INSERT INTO abcfold_jobs
+          (owner_id, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
+        [req.user.id, name, models.join(','), outputDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
+      );
+
+      const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);
+      res.status(201).json(rows[0]);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to create job', message: err.message });
     } finally {
       conn.release();
     }

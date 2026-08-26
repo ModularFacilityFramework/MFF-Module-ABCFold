@@ -10,8 +10,10 @@ This dev-harness database (`<id>_dev`, `dev/.env.dev`) is a separate, non-intera
 nvm use          # matches .nvmrc, same version mff-core itself pins
 npm install
 cp dev/.env.dev.example dev/.env.dev   # edit DB_HOST/DB_USER/DB_PASSWORD if not localhost/root/no-password
-npm run dev:db:setup                    # creates <id>_dev and imports backend/db/schema.sql
+npm run dev:db:setup                    # creates <id>_dev, imports backend/db/schema.sql, and writes this module's root .env
 ```
+
+`dev:db:setup` also writes this module's own root `.env` (sibling to `module.manifest.json`, gitignored) with `MODULE_DB_*` mirroring the `DB_*` values above. That file is what `backend/config/database.js` reads in production (normally written by mff-core's install/update flow, see `docs/coreApi.md`'s database section) - `backend/index.js` always shadows `coreApi.pool` with that dedicated pool, so without this the backend harness's real pool would connect with undefined credentials and every query would hang.
 
 ## Running
 

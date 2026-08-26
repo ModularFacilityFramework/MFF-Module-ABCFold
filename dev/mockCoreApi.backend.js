@@ -8,7 +8,7 @@
 // <id>_dev database this points at, never real integration behavior - see
 // docs/dev-setup.md. git clone this module into a real local mff-core
 // checkout's App_frontend/src/core/<id>/ (see docs/install.md) when you need that.
-require('dotenv').config({ path: require('path').join(__dirname, '..', '.env.dev') });
+require('dotenv').config({ path: require('path').join(__dirname, '.env.dev') });
 const mariadb = require('mariadb');
 
 // Always "logged in" as a fixed dev persona. Override roles per-request via a

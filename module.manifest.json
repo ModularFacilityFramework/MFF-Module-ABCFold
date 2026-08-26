@@ -5,5 +5,6 @@
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "backendEntry": "backend/index.js",
-  "frontendEntry": "frontend/index.js"
+  "frontendEntry": "frontend/index.js",
+  "requires": ["slurm"]
 }
