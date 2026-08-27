@@ -1,10 +1,12 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "backendEntry": "backend/index.js",
   "frontendEntry": "frontend/index.js",
-  "requires": ["slurm"]
+  "requires": [
+    "slurm"
+  ]
 }
