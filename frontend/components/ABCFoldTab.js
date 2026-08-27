@@ -3,6 +3,11 @@
 // registered as `<entry.component />` with zero props and no routing (see
 // dev/src/App.dev.js) - so Setup/Run/Results switching below is plain React
 // state, not real routes.
+//
+// No page-level heading here on purpose: the persistent header/sidebar
+// already labels this page via manifest.label ("ABCFold"), and core's
+// module UI guide is explicit that a module shouldn't add a second
+// page-level title next to that.
 import React, { useState } from 'react';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
@@ -20,7 +25,6 @@ function ABCFoldTab({ coreApi }) {
 
   return (
     <div className={styles.container}>
-      <h3>ABCFold</h3>
       <div className={styles.tabBar}>
         {TABS.map(tab => (
           <button
@@ -34,9 +38,11 @@ function ABCFoldTab({ coreApi }) {
         ))}
       </div>
 
-      {activeTab === 'setup' && <SetupTab coreApi={coreApi} />}
-      {activeTab === 'run' && <RunTab coreApi={coreApi} onJobCreated={() => setActiveTab('results')} />}
-      {activeTab === 'results' && <ResultsTab coreApi={coreApi} />}
+      <div className={styles.content}>
+        {activeTab === 'setup' && <SetupTab coreApi={coreApi} />}
+        {activeTab === 'run' && <RunTab coreApi={coreApi} onJobCreated={() => setActiveTab('results')} />}
+        {activeTab === 'results' && <ResultsTab coreApi={coreApi} />}
+      </div>
     </div>
   );
 }

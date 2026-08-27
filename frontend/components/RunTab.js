@@ -170,8 +170,8 @@ function RunTab({ coreApi, onJobCreated }) {
         </div>
       ))}
       <div className={styles.addButtons}>
-        <button type="button" onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
-        <button type="button" onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
+        <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
+        <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
       </div>
 
       <label className={styles.field}>
@@ -236,7 +236,7 @@ function RunTab({ coreApi, onJobCreated }) {
         <input type="text" value={outputDirOverride} onChange={e => setOutputDirOverride(e.target.value)} />
       </label>
 
-      {error && <p className={styles.error}>{error}</p>}
+      {error && <p className={styles.fieldError}>{error}</p>}
 
       <button type="submit" className={styles.submitButton} disabled={submitting}>
         {submitting ? 'Creating...' : 'Create draft job'}
