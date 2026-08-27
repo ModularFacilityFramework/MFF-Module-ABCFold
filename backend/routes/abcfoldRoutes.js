@@ -8,17 +8,10 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
-// "no settings saved yet" vs "existing settings".
+// "no settings saved yet" vs "existing settings". Cluster resources and
+// account/email are NOT here - see docs/coreApi.md's two "Missing:"
+// sections (Slurm resource-profile lookup, req.user.email).
 const DEFAULT_SETTINGS = {
-  slurm_partition: '',
-  slurm_account: '',
-  slurm_nodes: 1,
-  slurm_ntasks: 1,
-  slurm_cpus_per_task: 8,
-  slurm_gres: 'gpu:1',
-  slurm_mem: '64G',
-  slurm_time: '24:00:00',
-  slurm_mail_user: '',
   slurm_mail_type: '',
   micromamba_env: 'abcfold',
   output_base_dir: '',
@@ -144,6 +137,24 @@ module.exports = function buildRouter(coreApi) {
         || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
+      // account: already available today per docs/coreApi.md's documented
+      // req.user shape - "the core app login user" is just req.user.username.
+      // email: not available yet - see docs/coreApi.md's "Missing:
+      // authenticated user email" section. resourceProfile: not available
+      // yet either - see the "Missing: Slurm resource-profile lookup"
+      // section right above it. Both stay gracefully absent until core
+      // ships them; buildSbatchScript() handles that itself.
+      const account = req.user.username;
+      const email = req.user.email;
+      let resourceProfile = null;
+      try {
+        if (coreApi.slurm && typeof coreApi.slurm.getResourceProfile === 'function') {
+          resourceProfile = await coreApi.slurm.getResourceProfile({ gpuCount: 1 });
+        }
+      } catch (err) {
+        resourceProfile = null; // present but errored - same "not available yet" bucket
+      }
+
       const abcfoldCommand = buildAbcfoldCommand({
         inputJsonFilename,
         outputDir,
@@ -159,7 +170,7 @@ module.exports = function buildRouter(coreApi) {
         noVisuals: noVisuals !== undefined ? !!noVisuals : !!settings.default_no_visuals
       });
 
-      const sbatchScript = buildSbatchScript({ slug, settings, abcfoldCommand, outputDir });
+      const sbatchScript = buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account, email, resourceProfile });
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
