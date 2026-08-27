@@ -1,8 +1,8 @@
 // Builds the sbatch script text for a job draft. Neither this script nor
 // the input JSON it references is written to any real filesystem by this
 // module - there is no shared filesystem/exec path available yet (same gap
-// as actual Slurm submission itself, see docs/coreApi.md's "Missing:
-// module-dependency declaration" section). The script references its input
+// as actual Slurm submission itself, see docs/coreApi.md's "Missing: Slurm
+// job-submission hand-off" section). The script references its input
 // JSON by a relative filename; place the two files alongside each other
 // before actually submitting this script once that path exists.
 

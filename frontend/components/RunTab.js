@@ -1,7 +1,7 @@
 // Run tab - collects one or more protein sequences and zero or more ligand
 // SMILES/CCD entries, plus model selection, and creates a job draft
 // (POST /abcfold/jobs). No submission to Slurm happens here - see
-// docs/coreApi.md's "Missing: module-dependency declaration" section.
+// docs/coreApi.md's "Missing: Slurm job-submission hand-off" section.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 

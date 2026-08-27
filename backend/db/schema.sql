@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
 -- One row per created job draft. Structured columns for cheap list
 -- rendering; the generated AF3 input JSON, abcfold CLI command, and sbatch
 -- script are stored as full text snapshots - this module has no submission
--- path yet (see docs/coreApi.md's "Missing: module-dependency declaration"
+-- path yet (see docs/coreApi.md's "Missing: Slurm job-submission hand-off"
 -- section), so a draft's artifacts never change after creation today.
 CREATE TABLE IF NOT EXISTS abcfold_jobs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
