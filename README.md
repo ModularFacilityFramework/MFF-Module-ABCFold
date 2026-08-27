@@ -42,4 +42,4 @@ See `docs/install.md`.
 
 ## Known limitations
 
-This module (ABCFold) can generate job drafts (sbatch script + input JSON) but cannot submit them yet, and nothing enforces that the Slurm module it depends on is actually installed — see `docs/coreApi.md`'s "Missing: module-dependency declaration" section.
+This module (ABCFold) can generate job drafts (sbatch script + input JSON) but cannot submit them yet — see `docs/coreApi.md`'s "Missing: Slurm job-submission hand-off" section. (Its dependency on the Slurm module being installed is itself already enforced via `module.manifest.json`'s `requires` field — see `docs/module-manifest.md`.)

@@ -104,7 +104,7 @@ module.exports = function buildRouter(coreApi) {
   // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
   // and sbatch script, and persists them as a draft. No submission happens
   // here or anywhere else in this module yet - see docs/coreApi.md's
-  // "Missing: module-dependency declaration" section for why.
+  // "Missing: Slurm job-submission hand-off" section for why.
   router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
     const {
       name, sequences, modelSeeds, models,

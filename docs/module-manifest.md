@@ -23,7 +23,7 @@ The single source of truth for this module's identity. Both of mff-core's auto-l
 | `mountPath` | Where this module's backend router gets mounted, appended to core's own `apiBasePath` (e.g. `/api` + `/example` = `/api/example`). |
 | `backendEntry` | Path to the backend entry file, relative to this module's installed folder root. |
 | `frontendEntry` | Path to the frontend entry file, relative to this module's installed folder root. |
-| `requires` | Optional array of other module `id`s this module needs installed alongside it (e.g. `["slurm"]`). **Purely advisory today** — mff-core's moduleLoader does not read or validate this field, so a module declaring a `requires` entry will still install and load with the named module absent. It exists so the intent is at least machine-readable until core adds real dependency checking (see `docs/coreApi.md`'s "Missing: module-dependency declaration" section). Omit the field entirely if a module has no such dependency. |
+| `requires` | Optional array of other module `id`s this module needs installed alongside it (e.g. `["slurm"]`), same id space as `modulesRegistry.json`. **Enforced** at Install and Update time — this module cannot be installed unless everything listed is already installed and active, and cannot be removed while another installed module still requires it. Core reads this remotely (a shallow clone of this repo) before install too, to show prospective admins the dependency up front — keep it accurate on the default branch even pre-install. Never list `"core"` (every module implicitly depends on it) or this module's own `id` (self-reference is meaningless and ignored). Omit the field entirely if there's no such dependency. |
 
 ## Renaming this template into a real module
 
