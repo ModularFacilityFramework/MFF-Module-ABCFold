@@ -5,18 +5,9 @@ import React, { useEffect, useState } from 'react';
 import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
-  { key: 'slurm_partition', label: 'Partition', type: 'text' },
-  { key: 'slurm_account', label: 'Account', type: 'text' },
-  { key: 'slurm_nodes', label: 'Nodes', type: 'number' },
-  { key: 'slurm_ntasks', label: 'Tasks', type: 'number' },
-  { key: 'slurm_cpus_per_task', label: 'CPUs per task', type: 'number' },
-  { key: 'slurm_gres', label: 'GRES (e.g. gpu:1)', type: 'text' },
-  { key: 'slurm_mem', label: 'Memory (e.g. 64G)', type: 'text' },
-  { key: 'slurm_time', label: 'Wall time (HH:MM:SS)', type: 'text' },
-  { key: 'slurm_mail_user', label: 'Mail user (optional)', type: 'text' },
-  { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' },
   { key: 'micromamba_env', label: 'micromamba environment', type: 'text' },
-  { key: 'output_base_dir', label: 'Output base directory', type: 'text' }
+  { key: 'output_base_dir', label: 'Output base directory', type: 'text' },
+  { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' }
 ];
 
 const CHECKBOXES = [
@@ -63,6 +54,14 @@ function SetupTab({ coreApi }) {
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
+      <p className={styles.submissionNote}>
+        Cluster resources (partition, GPU, CPUs, memory, wall time) and your Slurm account and
+        notification email aren&apos;t configured here — they&apos;re pulled automatically from the Slurm
+        module and your core account when a job draft is created. Both are currently unavailable
+        (the Slurm module isn&apos;t installed, and core doesn&apos;t expose account email yet), so generated
+        sbatch scripts will show clearly-marked placeholders for those values until they are.
+      </p>
+
       <div className={styles.grid}>
         {FIELDS.map(field => (
           <label key={field.key} className={styles.field}>

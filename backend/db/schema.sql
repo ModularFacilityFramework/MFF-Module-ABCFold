@@ -10,20 +10,14 @@
 -- dev, dev/db/dev-setup.js imports this same file against a throwaway
 -- <id>_dev database instead - a separate, non-interacting system.
 
--- One row per user, upserted from the Setup tab. Holds the sbatch/cluster
--- and ABCFold defaults reused every time that user creates a job draft.
+-- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
+-- defaults only - cluster resources (partition/gres/cpus/mem/time) come
+-- from coreApi.slurm.getResourceProfile() and account/email come from
+-- req.user, neither stored here (see docs/coreApi.md's two "Missing:"
+-- sections on Slurm resource-profile lookup and req.user.email).
 CREATE TABLE IF NOT EXISTS abcfold_settings (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
-  slurm_partition VARCHAR(100) NOT NULL DEFAULT '',
-  slurm_account VARCHAR(100) NOT NULL DEFAULT '',
-  slurm_nodes INT NOT NULL DEFAULT 1,
-  slurm_ntasks INT NOT NULL DEFAULT 1,
-  slurm_cpus_per_task INT NOT NULL DEFAULT 8,
-  slurm_gres VARCHAR(50) NOT NULL DEFAULT 'gpu:1',
-  slurm_mem VARCHAR(20) NOT NULL DEFAULT '64G',
-  slurm_time VARCHAR(20) NOT NULL DEFAULT '24:00:00',
-  slurm_mail_user VARCHAR(255) NOT NULL DEFAULT '',
   slurm_mail_type VARCHAR(50) NOT NULL DEFAULT '',
   micromamba_env VARCHAR(255) NOT NULL DEFAULT 'abcfold',
   output_base_dir VARCHAR(500) NOT NULL DEFAULT '',

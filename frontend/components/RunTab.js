@@ -48,8 +48,8 @@ function RunTab({ coreApi, onJobCreated }) {
       setMmseqs2(!!s.default_mmseqs2);
       setTemplates(!!s.default_templates);
       setNoVisuals(!!s.default_no_visuals);
-      if (!s.output_base_dir || !s.slurm_partition) {
-        setSettingsWarning('Setup isn’t fully configured — the generated script will have blank values you’ll need to fill in. Check the Setup tab.');
+      if (!s.output_base_dir) {
+        setSettingsWarning('Output base directory isn’t set — check the Setup tab.');
       }
     }).catch(() => {});
   }, [api]);
@@ -114,6 +114,12 @@ function RunTab({ coreApi, onJobCreated }) {
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}
+      <p className={styles.hint}>
+        Partition, GPU, CPUs, memory, wall time, and your notification email aren&apos;t configurable
+        here — they&apos;re pulled from the Slurm module and your core account automatically. Both are
+        currently unavailable, so the generated sbatch script will contain clearly-marked placeholders
+        until they are.
+      </p>
 
       <label className={styles.field}>
         <span>Job name</span>
