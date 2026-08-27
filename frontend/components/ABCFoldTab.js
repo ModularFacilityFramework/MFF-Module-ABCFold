@@ -8,29 +8,60 @@
 // already labels this page via manifest.label ("ABCFold"), and core's
 // module UI guide is explicit that a module shouldn't add a second
 // page-level title next to that.
-import React, { useState } from 'react';
+//
+// Tab visibility is gated by GET /abcfold/page-access (see
+// backend/routes/pageAccessRoutes.js): staff (canManageUsers) always see
+// every tab plus the staff-only Page Access tab itself; everyone else only
+// sees tabs a role of theirs has been granted.
+import React, { useEffect, useState } from 'react';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
 import ResultsTab from './ResultsTab';
+import PageAccessTab from './PageAccessTab';
 import styles from '../styles/ABCFoldTab.module.css';
 
 const TABS = [
-  { key: 'setup', label: 'Setup' },
-  { key: 'run', label: 'Run' },
-  { key: 'results', label: 'Results' }
+  { key: 'setup', label: 'Setup', component: SetupTab },
+  { key: 'run', label: 'Run', component: RunTab },
+  { key: 'results', label: 'Results', component: ResultsTab }
 ];
 
 function ABCFoldTab({ coreApi }) {
-  const [activeTab, setActiveTab] = useState('setup');
+  const { api, useAuth, useRoles } = coreApi;
+  const { userData } = useAuth();
+  const { canManageUsers, roles: userRoles } = useRoles(userData);
+  const [access, setAccess] = useState(null);
+  const [activeTab, setActiveTab] = useState(null);
+
+  useEffect(() => {
+    api.get('/abcfold/page-access')
+      .then(res => setAccess(res.data.access))
+      .catch(() => setAccess({}));
+  }, [api]);
+
+  if (access === null) return <div className={styles.loading}>Loading...</div>;
+
+  const visibleTabs = TABS.filter(
+    tab => canManageUsers || (access[tab.key] || []).some(role => userRoles.includes(role))
+  );
+  if (canManageUsers) visibleTabs.push({ key: 'page-access', label: 'Page Access', component: PageAccessTab });
+
+  const currentTab = visibleTabs.find(t => t.key === activeTab) || visibleTabs[0];
+  if (!currentTab) return <div className={styles.loading}>You don&apos;t have access to any tab in this module.</div>;
+
+  const ActiveComponent = currentTab.component;
+  // RunTab is the one tab that needs an extra prop (to jump to Results
+  // after creating a job) - every other tab just gets coreApi.
+  const extraProps = currentTab.key === 'run' ? { onJobCreated: () => setActiveTab('results') } : {};
 
   return (
     <div className={styles.container}>
       <div className={styles.tabBar}>
-        {TABS.map(tab => (
+        {visibleTabs.map(tab => (
           <button
             key={tab.key}
             type="button"
-            className={tab.key === activeTab ? `${styles.tabButton} ${styles.tabButtonActive}` : styles.tabButton}
+            className={tab.key === currentTab.key ? `${styles.tabButton} ${styles.tabButtonActive}` : styles.tabButton}
             onClick={() => setActiveTab(tab.key)}
           >
             {tab.label}
@@ -39,9 +70,7 @@ function ABCFoldTab({ coreApi }) {
       </div>
 
       <div className={styles.content}>
-        {activeTab === 'setup' && <SetupTab coreApi={coreApi} />}
-        {activeTab === 'run' && <RunTab coreApi={coreApi} onJobCreated={() => setActiveTab('results')} />}
-        {activeTab === 'results' && <ResultsTab coreApi={coreApi} />}
+        <ActiveComponent coreApi={coreApi} {...extraProps} />
       </div>
     </div>
   );

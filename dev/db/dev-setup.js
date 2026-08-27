@@ -40,20 +40,12 @@ try {
   if (result.status !== 0) throw new Error('Failed to import schema');
 
   // backend/index.js unconditionally shadows coreApi.pool with its own
-  // dedicated pool (backend/config/database.js), which reads THIS module's
-  // own root .env for MODULE_DB_* - normally written by mff-core's
-  // install/update flow on a real install (see docs/coreApi.md's database
-  // section). Nothing else in this dev harness ever creates that file, so
-  // without this, `npm run dev`'s backend half would build its real pool
-  // from undefined credentials and every query would hang until the pool
-  // times out - exactly the "dev/ out of sync with the real contract" case
-  // CLAUDE.md's rules call out. Mirror the same DB_* values used to create
-  // this throwaway database into MODULE_DB_* so that pool actually connects.
-  const moduleEnvPath = path.join(__dirname, '..', '..', '.env');
-  const moduleEnvContents = `MODULE_DB_HOST=${dbHost}\nMODULE_DB_USER=${dbUser}\nMODULE_DB_PASSWORD=${dbPassword}\nMODULE_DB_NAME=${dbName}\n`;
-  fs.writeFileSync(moduleEnvPath, moduleEnvContents);
-  console.log(`Wrote ${moduleEnvPath} (MODULE_DB_* for backend/config/database.js).`);
-
+  // dedicated pool (backend/config/database.js), which reads MODULE_DB_*
+  // from this module's own root .env on a real install. In the dev harness
+  // there is no such file - backend/config/database.js itself falls back to
+  // this dev database's own dev/.env.dev when the real one is absent, so
+  // nothing needs writing here; just make sure dev/.env.dev has the values
+  // used above (DB_HOST/DB_USER/DB_PASSWORD/DB_NAME).
   console.log('\nDev database ready.');
 } catch (err) {
   console.error('Error:', err.message);
