@@ -1,50 +1,34 @@
+/* Values taken directly from core's own Dashboard.js/PreferencesTab.js
+   conventions (see the Module UI Guide) - not invented. This is a
+   registerMenuPage page, not a registerDashboardTab tab, so it owns its
+   outer padding itself (nothing upstream already applies it). */
+
 .container {
-  padding: 16px;
-}
-
-.loading,
-.empty {
-  color: #666;
-  font-style: italic;
-}
-
-.error {
-  color: #dc3545;
-}
-
-.hint {
-  font-size: 12px;
-  color: #856404;
-  background-color: #fff3cd;
-  border: 1px solid #ffc107;
-  border-radius: 4px;
-  padding: 8px 12px;
-  display: inline-block;
+  padding: 20px;
 }
 
 .tabBar {
   display: flex;
-  gap: 4px;
   border-bottom: 1px solid #ddd;
-  margin: 12px 0 20px;
 }
 
 .tabButton {
-  padding: 8px 16px;
-  border: none;
-  background: none;
+  padding: 15px 25px;
   cursor: pointer;
-  font-size: 14px;
-  color: #555;
-  border-bottom: 2px solid transparent;
-}
-
-.tabButton:hover {
-  color: #222;
+  border: none;
+  background-color: transparent;
+  border-bottom: none;
+  font-weight: normal;
+  font-size: 13px;
+  color: #333;
 }
 
 .tabButtonActive {
-  color: #0d6efd;
-  border-bottom-color: #0d6efd;
-  font-weight: 600;
+  background-color: #f8f9fa;
+  border-bottom: 2px solid #007bff;
+  font-weight: bold;
+}
+
+.content {
+  padding-top: 20px;
 }

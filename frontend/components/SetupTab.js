@@ -50,7 +50,7 @@ function SetupTab({ coreApi }) {
   }
 
   if (loading) return <div className={styles.loading}>Loading...</div>;
-  if (!form) return <div className={styles.error}>{error || 'Failed to load settings'}</div>;
+  if (!form) return <div className={styles.errorBanner}>{error || 'Failed to load settings'}</div>;
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
@@ -88,7 +88,7 @@ function SetupTab({ coreApi }) {
         ))}
       </div>
 
-      {error && <p className={styles.error}>{error}</p>}
+      {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}
 
       <button type="submit" className={styles.saveButton} disabled={saving}>
