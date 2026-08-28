@@ -1,6 +1,6 @@
 // Everything this module needs from core comes through coreApi (passed into
 // register() in ../index.js and down to here) - never via a relative require
-// into an mff-core checkout. See docs/MFF-Module_ABCFold_coreApi.md for the full contract.
+// into an mff-core checkout. See docs/MFF-Core_module-core-api.md for the full contract.
 const express = require('express');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
@@ -9,8 +9,11 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
 // "no settings saved yet" vs "existing settings". Cluster resources and
-// account/email are NOT here - see docs/MFF-Module_ABCFold_coreApi.md's two "Missing:"
-// sections (Slurm resource-profile lookup, req.user.email).
+// account/email are NOT here - cluster resources depend on a
+// coreApi.slurm.getResourceProfile() that doesn't exist yet, and email
+// isn't yet part of coreApi's req.user shape ({id, username, roles} today,
+// see docs/MFF-Core_module-core-api.md); account (req.user.username) is
+// already available and doesn't need a settings row.
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
   micromamba_env: 'abcfold',
@@ -103,8 +106,9 @@ module.exports = function buildRouter(coreApi) {
 
   // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
   // and sbatch script, and persists them as a draft. No submission happens
-  // here or anywhere else in this module yet - see docs/MFF-Module_ABCFold_coreApi.md's
-  // "Missing: Slurm job-submission hand-off" section for why.
+  // here or anywhere else in this module yet - coreApi has no job-submission
+  // hand-off to a Slurm module yet (no coreApi.slurm.*, no shared job-queue
+  // table), so this only ever produces a draft.
   router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
     const {
       name, sequences, modelSeeds, models,
@@ -137,13 +141,12 @@ module.exports = function buildRouter(coreApi) {
         || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
-      // account: already available today per docs/MFF-Module_ABCFold_coreApi.md's documented
-      // req.user shape - "the core app login user" is just req.user.username.
-      // email: not available yet - see docs/MFF-Module_ABCFold_coreApi.md's "Missing:
-      // authenticated user email" section. resourceProfile: not available
-      // yet either - see the "Missing: Slurm resource-profile lookup"
-      // section right above it. Both stay gracefully absent until core
-      // ships them; buildSbatchScript() handles that itself.
+      // account: already available today - req.user.username is documented
+      // in docs/MFF-Core_module-core-api.md as "the core app login user".
+      // email: not available yet - coreApi's req.user shape has no email
+      // field today. resourceProfile: not available yet either - no
+      // coreApi.slurm.* lookup exists. Both stay gracefully absent until
+      // coreApi ships them; buildSbatchScript() handles that itself.
       const account = req.user.username;
       const email = req.user.email;
       let resourceProfile = null;

@@ -1,13 +1,13 @@
 // Stand-in for the real backend coreApi (App_backend/src/core/services/moduleLoader.js
 // in a real mff-core checkout), used ONLY by dev/server.js so this module's backend
 // code can be run and hit with zero mff-core checkout present on disk. Shape must
-// match the real coreApi exactly - see docs/MFF-Module_ABCFold_coreApi.md.
+// match the real coreApi exactly - see docs/MFF-Core_module-core-api.md.
 //
 // Anything that joins against real core data (e.g. a real setup_users row) can
 // only be smoke-tested against hand-seeded fixture rows in the throwaway
 // <id>_dev database this points at, never real integration behavior - see
 // docs/MFF-Module_ABCFold_dev-setup.md. git clone this module into a real local mff-core
-// checkout's App_frontend/src/core/<id>/ (see docs/MFF-Module_ABCFold_install.md) when you need that.
+// checkout's App_frontend/src/core/<id>/ (see docs/MFF-Core_module-database-provisioning.md) when you need that.
 require('dotenv').config({ path: require('path').join(__dirname, '.env.dev') });
 const mariadb = require('mariadb');
 

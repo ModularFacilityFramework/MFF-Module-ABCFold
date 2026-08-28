@@ -1,6 +1,6 @@
 // Module entry point. mff-core's auto-loader (App_frontend/src/core/moduleLoader.js)
 // finds this file and calls register(coreApi) once at app startup - see
-// docs/MFF-Module_ABCFold_coreApi.md for the full coreApi contract. This file is the ONLY place
+// docs/MFF-Core_module-core-api.md for the full coreApi contract. This file is the ONLY place
 // this module's frontend talks to core.
 //
 // This module is menu-only, not a Dashboard tab: registerMenuPage gets it

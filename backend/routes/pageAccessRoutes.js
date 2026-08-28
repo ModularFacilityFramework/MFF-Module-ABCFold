@@ -2,7 +2,7 @@
 // checked frontend-side via coreApi.useRoles) always see every tab
 // regardless of what's configured here; this only ever adds visibility for
 // non-staff roles. Everything this module needs from core comes through
-// coreApi - see docs/MFF-Module_ABCFold_coreApi.md for the full contract.
+// coreApi - see docs/MFF-Core_module-core-api.md for the full contract.
 const express = require('express');
 
 const KNOWN_PAGES = [
@@ -17,7 +17,7 @@ module.exports = function buildRouter(coreApi) {
   // GET /api/abcfold/page-access - any authenticated user (the frontend
   // uses this to decide which tabs to even show). `roles` comes straight
   // from coreApi.listRoles() - the real, authoritative role list core
-  // exposes (see docs/MFF-Module_ABCFold_coreApi.md's coreApi contract) - never invented or
+  // exposes (see docs/MFF-Core_module-core-api.md's coreApi contract) - never invented or
   // derived from req.user.roles.
   router.get('/page-access', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
