@@ -8,12 +8,12 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
-// "no settings saved yet" vs "existing settings". Cluster resources and
-// account/email are NOT here - cluster resources depend on a
-// coreApi.slurm.getResourceProfile() that doesn't exist yet, and email
-// isn't yet part of coreApi's req.user shape ({id, username, roles} today,
-// see docs/MFF-Core_module-core-api.md); account (req.user.username) is
-// already available and doesn't need a settings row.
+// "no settings saved yet" vs "existing settings". Cluster resources are NOT
+// here - they depend on a coreApi.slurm.getResourceProfile() that doesn't
+// exist yet. Account and email aren't here either, but for a different
+// reason: both come straight from coreApi (req.user.username, and
+// coreApi.listUsers() for email) at request time in POST /jobs, so there's
+// nothing to store in a per-user settings row for them.
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
   micromamba_env: 'abcfold',
@@ -141,14 +141,19 @@ module.exports = function buildRouter(coreApi) {
         || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
-      // account: already available today - req.user.username is documented
-      // in docs/MFF-Core_module-core-api.md as "the core app login user".
-      // email: not available yet - coreApi's req.user shape has no email
-      // field today. resourceProfile: not available yet either - no
-      // coreApi.slurm.* lookup exists. Both stay gracefully absent until
-      // coreApi ships them; buildSbatchScript() handles that itself.
+      // account: req.user.username, documented in docs/MFF-Core_module-core-api.md
+      // as "the current user, for that request".
+      // email: req.user itself has no email field, but coreApi.listUsers()
+      // (system-wide list, {id, username, email, ...} per entry) does - find
+      // the entry matching req.user.id to get the current user's own email.
       const account = req.user.username;
-      const email = req.user.email;
+      const users = await coreApi.listUsers();
+      const currentUser = users.find(u => u.id === req.user.id);
+      const email = currentUser ? currentUser.email : undefined;
+
+      // resourceProfile: not available yet - no coreApi.slurm.* lookup
+      // exists. Stays gracefully absent until coreApi ships one;
+      // buildSbatchScript() handles that itself.
       let resourceProfile = null;
       try {
         if (coreApi.slurm && typeof coreApi.slurm.getResourceProfile === 'function') {

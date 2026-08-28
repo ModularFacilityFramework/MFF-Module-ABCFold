@@ -64,9 +64,8 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account,
     lines.push(`#SBATCH --mail-user=${email}`);
     if (settings.slurm_mail_type) lines.push(`#SBATCH --mail-type=${settings.slurm_mail_type}`);
   } else {
-    lines.push('# --mail-user omitted - the authenticated core account has no email');
-    lines.push('# available to this module yet (coreApi only exposes req.user = {id,');
-    lines.push('# username, roles} today, no email field).');
+    lines.push('# --mail-user omitted - no email on record for this core account');
+    lines.push('# (coreApi.listUsers() has no email value for this user).');
   }
 
   lines.push(
