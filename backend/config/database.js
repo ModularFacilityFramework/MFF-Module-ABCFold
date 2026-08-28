@@ -14,7 +14,7 @@ const mariadb = require('mariadb');
 // impossible, which is also why these variables are named MODULE_DB_* and
 // not bare DB_* - never reuse core's exact names here, even by accident.
 // On a real install this file is all that's needed. In the dev harness
-// (npm run dev, zero mff-core checkout present - see docs/dev-setup.md)
+// (npm run dev, zero mff-core checkout present - see docs/MFF-Module_ABCFold_dev-setup.md)
 // that install-time .env never exists, so fall back to the throwaway dev
 // database's own dev/.env.dev (DB_HOST/DB_USER/DB_PASSWORD/DB_NAME) instead
 // of leaving every query to fail against undefined credentials.

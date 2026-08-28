@@ -6,14 +6,14 @@
 --
 -- Imported by mff-core's own moduleDatabaseProvisioner.js, against this
 -- module's own dedicated database (mff_module_<id>) created for it at
--- Install/Update time - see docs/coreApi.md's database section. For local
+-- Install/Update time - see docs/MFF-Module_ABCFold_coreApi.md's database section. For local
 -- dev, dev/db/dev-setup.js imports this same file against a throwaway
 -- <id>_dev database instead - a separate, non-interacting system.
 
 -- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
 -- defaults only - cluster resources (partition/gres/cpus/mem/time) come
 -- from coreApi.slurm.getResourceProfile() and account/email come from
--- req.user, neither stored here (see docs/coreApi.md's two "Missing:"
+-- req.user, neither stored here (see docs/MFF-Module_ABCFold_coreApi.md's two "Missing:"
 -- sections on Slurm resource-profile lookup and req.user.email).
 CREATE TABLE IF NOT EXISTS abcfold_settings (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
 -- One row per created job draft. Structured columns for cheap list
 -- rendering; the generated AF3 input JSON, abcfold CLI command, and sbatch
 -- script are stored as full text snapshots - this module has no submission
--- path yet (see docs/coreApi.md's "Missing: Slurm job-submission hand-off"
+-- path yet (see docs/MFF-Module_ABCFold_coreApi.md's "Missing: Slurm job-submission hand-off"
 -- section), so a draft's artifacts never change after creation today.
 CREATE TABLE IF NOT EXISTS abcfold_jobs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,

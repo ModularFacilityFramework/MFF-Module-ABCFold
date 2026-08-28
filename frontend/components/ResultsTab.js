@@ -1,6 +1,6 @@
 // Results tab - lists job drafts and shows the generated AF3 input JSON,
 // abcfold command, and sbatch script for one. No job here has actually been
-// submitted to Slurm - see docs/coreApi.md's "Missing: Slurm
+// submitted to Slurm - see docs/MFF-Module_ABCFold_coreApi.md's "Missing: Slurm
 // job-submission hand-off" section for why that step isn't available yet.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/ResultsTab.module.css';

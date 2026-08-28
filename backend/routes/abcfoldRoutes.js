@@ -1,6 +1,6 @@
 // Everything this module needs from core comes through coreApi (passed into
 // register() in ../index.js and down to here) - never via a relative require
-// into an mff-core checkout. See docs/coreApi.md for the full contract.
+// into an mff-core checkout. See docs/MFF-Module_ABCFold_coreApi.md for the full contract.
 const express = require('express');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
@@ -9,7 +9,7 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
 // "no settings saved yet" vs "existing settings". Cluster resources and
-// account/email are NOT here - see docs/coreApi.md's two "Missing:"
+// account/email are NOT here - see docs/MFF-Module_ABCFold_coreApi.md's two "Missing:"
 // sections (Slurm resource-profile lookup, req.user.email).
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
@@ -103,7 +103,7 @@ module.exports = function buildRouter(coreApi) {
 
   // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
   // and sbatch script, and persists them as a draft. No submission happens
-  // here or anywhere else in this module yet - see docs/coreApi.md's
+  // here or anywhere else in this module yet - see docs/MFF-Module_ABCFold_coreApi.md's
   // "Missing: Slurm job-submission hand-off" section for why.
   router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
     const {
@@ -137,9 +137,9 @@ module.exports = function buildRouter(coreApi) {
         || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
-      // account: already available today per docs/coreApi.md's documented
+      // account: already available today per docs/MFF-Module_ABCFold_coreApi.md's documented
       // req.user shape - "the core app login user" is just req.user.username.
-      // email: not available yet - see docs/coreApi.md's "Missing:
+      // email: not available yet - see docs/MFF-Module_ABCFold_coreApi.md's "Missing:
       // authenticated user email" section. resourceProfile: not available
       // yet either - see the "Missing: Slurm resource-profile lookup"
       // section right above it. Both stay gracefully absent until core

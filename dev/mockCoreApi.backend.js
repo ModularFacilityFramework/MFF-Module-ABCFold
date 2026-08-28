@@ -1,13 +1,13 @@
 // Stand-in for the real backend coreApi (App_backend/src/core/services/moduleLoader.js
 // in a real mff-core checkout), used ONLY by dev/server.js so this module's backend
 // code can be run and hit with zero mff-core checkout present on disk. Shape must
-// match the real coreApi exactly - see docs/coreApi.md.
+// match the real coreApi exactly - see docs/MFF-Module_ABCFold_coreApi.md.
 //
 // Anything that joins against real core data (e.g. a real setup_users row) can
 // only be smoke-tested against hand-seeded fixture rows in the throwaway
 // <id>_dev database this points at, never real integration behavior - see
-// docs/dev-setup.md. git clone this module into a real local mff-core
-// checkout's App_frontend/src/core/<id>/ (see docs/install.md) when you need that.
+// docs/MFF-Module_ABCFold_dev-setup.md. git clone this module into a real local mff-core
+// checkout's App_frontend/src/core/<id>/ (see docs/MFF-Module_ABCFold_install.md) when you need that.
 require('dotenv').config({ path: require('path').join(__dirname, '.env.dev') });
 const mariadb = require('mariadb');
 
@@ -27,7 +27,7 @@ const authenticateTokenFromHeaderOrQuery = authenticateToken;
 // Fixture data only - real core sources these from setup_roles/setup_users.
 // Kept in sync with DEV_USER_DATA's roles in dev/src/mockCoreApi.frontend.js
 // by hand, same as every other piece of hand-seeded fixture data in this
-// harness (see docs/dev-setup.md's "Honest limitation" section).
+// harness (see docs/MFF-Module_ABCFold_dev-setup.md's "Honest limitation" section).
 const DEV_ROLES = ['user', 'developer', 'administrator', 'facility_manager', 'facility_staff'];
 const DEV_USERS = [
   { id: 1, username: 'devuser', email: 'devuser@example.test', first_name: 'Dev', last_name: 'User', status: 'active', roles: ['developer'] }
