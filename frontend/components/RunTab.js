@@ -1,7 +1,8 @@
 // Run tab - collects one or more protein sequences and zero or more ligand
 // SMILES/CCD entries, plus model selection, and creates a job draft
-// (POST /abcfold/jobs). No submission to Slurm happens here - see
-// docs/MFF-Module_ABCFold_coreApi.md's "Missing: Slurm job-submission hand-off" section.
+// (POST /abcfold/jobs). No submission to Slurm happens here - coreApi has
+// no job-submission hand-off to a Slurm module yet, so this only ever
+// creates a job draft (see backend/routes/abcfoldRoutes.js's POST /jobs).
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 

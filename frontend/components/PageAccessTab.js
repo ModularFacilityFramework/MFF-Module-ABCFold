@@ -1,6 +1,6 @@
 // Page Access tab - staff-only control over which roles can see which of
 // this module's other tabs. Only ever touches core through the coreApi
-// prop - see docs/MFF-Module_ABCFold_coreApi.md for the contract.
+// prop - see docs/MFF-Core_module-core-api.md for the contract.
 import React, { useEffect, useState } from 'react';
 
 const wrapperStyle = { border: '1px solid #ddd', borderRadius: '4px', overflow: 'auto' };

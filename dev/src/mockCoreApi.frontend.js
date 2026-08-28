@@ -1,7 +1,7 @@
 // Stand-in for the real frontend coreApi (App_frontend/src/core/App.js in a
 // real mff-core checkout), used ONLY by dev/App.dev.js so this module's
 // frontend code can be run and viewed with zero mff-core checkout present on
-// disk. Shape must match the real coreApi exactly - see docs/MFF-Module_ABCFold_coreApi.md.
+// disk. Shape must match the real coreApi exactly - see docs/MFF-Core_module-core-api.md.
 import axios from 'axios';
 
 const DEV_PORT = process.env.REACT_APP_DEV_PORT || 4100;
@@ -14,7 +14,7 @@ export const apiDelete = (url, config) => api.delete(url, config);
 
 // Stub - the dev harness has no file storage. Returns the input unchanged so
 // components at least render without crashing; not meaningful for testing
-// actual file-serving behavior (needs a real mff-core checkout, see docs/MFF-Module_ABCFold_install.md).
+// actual file-serving behavior (needs a real mff-core checkout, see docs/MFF-Core_module-database-provisioning.md).
 export function buildFileUrl(pathOrFilename) { return pathOrFilename || ''; }
 export function buildPublicAssetUrl(pathOrFilename) { return pathOrFilename || ''; }
 

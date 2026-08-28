@@ -1,14 +1,6 @@
-# MFF-Module-template
+# ABCFold
 
-Reusable starting point for an [MFF-core](../mff-core) feature module (chemicals inventory, SLURM monitoring, imaging, booking systems, etc.). Clone or copy this repo per new module, then rename it — see `docs/MFF-Module_ABCFold_module-manifest.md`.
-
-## Why this exists
-
-MFF-core's own architecture reserves `src/core/<moduleName>/` for modules, but gives no reusable starting point and no way to develop one without an mff-core checkout physically present. This template provides both:
-
-- A documented, versioned contract (`coreApi`, see `docs/MFF-Module_ABCFold_coreApi.md`) — the *only* way a module talks to core, so this repo never needs an mff-core checkout open alongside it during development.
-- A local dev harness (`dev/`) that stands in for real core, so `npm run dev` works with nothing but this repo checked out.
-- Installing means `git clone`-ing this repo directly to `App_frontend/src/core/<id>/` inside a real mff-core checkout (see `docs/MFF-Module_ABCFold_install.md`) — a real checkout, `git pull`ed in place to update, never a copy or symlink of one. That's mff-core's own decision (its Modules admin page, or a plain `git clone`), not something this repo needs any tooling for.
+An [MFF-core](../mff-core) feature module for running [ABCFold](https://github.com/rigdenlab/ABCFold) — a protein-structure-prediction tool wrapping AlphaFold3/Boltz/Chai-1/etc. — on a Slurm cluster. Users provide protein sequences and optional ligand SMILES; this module generates the AlphaFold3-format input JSON, the `abcfold` CLI invocation, and a Slurm sbatch script as a draft (actual submission isn't available yet — see "Known limitations" below).
 
 ## Quick start
 
@@ -29,17 +21,17 @@ module.manifest.json    # id, label, version, tablePrefix, mountPath - single so
 backend/                 # this module's real Express router + own DB tables
 frontend/                 # this module's real React components
 dev/                       # local dev harness ONLY - never installed into core, see docs/MFF-Module_ABCFold_dev-setup.md
-docs/                       # MFF-Module_ABCFold_{coreApi,module-manifest,module-ui-guide,dev-setup,install}.md
+docs/                       # symlink to mff-core's own docs/ - a shared space core and every module
+                            # link to. This module's own docs live there too, under its own filename
+                            # prefix: MFF-Module_ABCFold_dev-setup.md. The coreApi contract, manifest
+                            # schema, UI guide, and install/database-provisioning docs are core's own
+                            # MFF-Core_*.md files in that same shared folder, not duplicated here.
 ```
-
-## Renaming this into a real module
-
-See `docs/MFF-Module_ABCFold_module-manifest.md`.
 
 ## Installing into a real mff-core checkout
 
-See `docs/MFF-Module_ABCFold_install.md`.
+See `docs/MFF-Core_module-database-provisioning.md`.
 
 ## Known limitations
 
-This module (ABCFold) can generate job drafts (sbatch script + input JSON) but cannot submit them yet — see `docs/MFF-Module_ABCFold_coreApi.md`'s "Missing: Slurm job-submission hand-off" section. (Its dependency on the Slurm module being installed is itself already enforced via `module.manifest.json`'s `requires` field — see `docs/MFF-Module_ABCFold_module-manifest.md`.)
+This module (ABCFold) can generate job drafts (sbatch script + input JSON) but cannot submit them yet — coreApi has no job-submission hand-off to a Slurm module yet (no `coreApi.slurm.*`, no shared job-queue table). (Its dependency on the Slurm module being installed is itself already enforced via `module.manifest.json`'s `requires` field — see `docs/MFF-Core_module-manifest.md`.)
