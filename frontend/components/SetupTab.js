@@ -5,7 +5,7 @@ import React, { useEffect, useState } from 'react';
 import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
-  { key: 'micromamba_env', label: 'micromamba environment', type: 'text' },
+  { key: 'env_name', label: 'Environment name', type: 'text' },
   { key: 'output_base_dir', label: 'Output base directory', type: 'text' },
   { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' }
 ];
@@ -14,6 +14,17 @@ const CHECKBOXES = [
   { key: 'default_mmseqs2', label: 'Use MMseqs2 by default' },
   { key: 'default_templates', label: 'Use templates by default' },
   { key: 'default_no_visuals', label: 'Skip visualizations by default' }
+];
+
+// Read-only - these come from coreApi/the Slurm module, never typed here.
+// { label, resourceProfileKey } - value pulled from form.resourceProfile
+// (null until a Slurm module exists), shown greyed-out either way.
+const CLUSTER_FIELDS = [
+  { key: 'partition', label: 'Partition' },
+  { key: 'gres', label: 'GRES (GPU)' },
+  { key: 'cpusPerTask', label: 'CPUs per task' },
+  { key: 'mem', label: 'Memory' },
+  { key: 'time', label: 'Wall time' }
 ];
 
 function SetupTab({ coreApi }) {
@@ -55,14 +66,22 @@ function SetupTab({ coreApi }) {
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
-        Cluster resources (partition, GPU, CPUs, memory, wall time) aren&apos;t configured here — they&apos;re
-        pulled automatically from the Slurm module when a job draft is created, and currently
-        unavailable (the Slurm module isn&apos;t installed), so generated sbatch scripts will show
-        clearly-marked placeholders for those values until it is. Your Slurm account and notification
-        email are also pulled automatically, from your core account — those already work today.
+        Cluster resources (partition, GPU, CPUs, memory, wall time) below are pulled automatically
+        from the Slurm module when a job draft is created, and currently unavailable (the Slurm
+        module isn&apos;t installed) — generated sbatch scripts will show clearly-marked placeholders
+        for those values until it is. Account and email are also pulled automatically, from your
+        core account.
       </p>
 
+      <h4 className={styles.sectionTitle}>Environment</h4>
       <div className={styles.grid}>
+        <label className={styles.field}>
+          <span>Environment manager</span>
+          <select value={form.env_manager} onChange={e => updateField('env_manager', e.target.value)}>
+            <option value="micromamba">micromamba</option>
+            <option value="conda">conda</option>
+          </select>
+        </label>
         {FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
             <span>{field.label}</span>
@@ -88,12 +107,46 @@ function SetupTab({ coreApi }) {
         ))}
       </div>
 
+      <h4 className={styles.sectionTitle}>From your core account</h4>
+      <div className={styles.grid}>
+        <label className={styles.field}>
+          <span>Account</span>
+          <input type="text" value={form.account ?? ''} disabled />
+        </label>
+        <label className={styles.field}>
+          <span>Email</span>
+          <input type="text" value={form.email ?? ''} disabled placeholder="Not available yet" />
+        </label>
+      </div>
+
+      <h4 className={styles.sectionTitle}>From the Slurm module</h4>
+      <div className={styles.grid}>
+        {CLUSTER_FIELDS.map(field => (
+          <label key={field.key} className={styles.field}>
+            <span>{field.label}</span>
+            <input
+              type="text"
+              value={(form.resourceProfile && form.resourceProfile[field.key]) ?? ''}
+              disabled
+              placeholder="Not available yet"
+            />
+          </label>
+        ))}
+      </div>
+
       {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}
 
       <button type="submit" className={styles.saveButton} disabled={saving}>
         {saving ? 'Saving...' : 'Save settings'}
       </button>
+
+      <h4 className={styles.sectionTitle}>sbatch script preview</h4>
+      <p className={styles.hint}>
+        Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
+        actual jobs created in the Run tab will differ based on what you enter there.
+      </p>
+      <pre className={styles.pre}>{form.sbatchPreview}</pre>
     </form>
   );
 }

@@ -12,31 +12,90 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 // here - they depend on a coreApi.slurm.getResourceProfile() that doesn't
 // exist yet. Account and email aren't here either, but for a different
 // reason: both come straight from coreApi (req.user.username, and
-// coreApi.listUsers() for email) at request time in POST /jobs, so there's
-// nothing to store in a per-user settings row for them.
+// coreApi.listUsers() for email) at request time, so there's nothing to
+// store in a per-user settings row for them - see
+// getAccountEmailResourceProfile() below.
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
-  micromamba_env: 'abcfold',
+  env_manager: 'micromamba',
+  env_name: 'abcfold',
   output_base_dir: '',
   default_mmseqs2: 1,
   default_templates: 0,
   default_no_visuals: 0
 };
 const SETTINGS_FIELDS = Object.keys(DEFAULT_SETTINGS);
+const ENV_MANAGERS = ['micromamba', 'conda'];
 
 function slugify(text) {
   return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'job';
 }
 
+// account: req.user.username, documented in docs/MFF-Core_module-core-api.md
+// as "the current user, for that request".
+// email: req.user itself has no email field, but coreApi.listUsers()
+// (system-wide list, {id, username, email, ...} per entry) does - find the
+// entry matching req.user.id to get the current user's own email.
+// resourceProfile: not available yet - no coreApi.slurm.* lookup exists.
+// Stays null (rather than throwing) until coreApi ships one.
+async function getAccountEmailResourceProfile(coreApi, req) {
+  const account = req.user.username;
+  const users = await coreApi.listUsers();
+  const currentUser = users.find(u => u.id === req.user.id);
+  const email = currentUser ? currentUser.email : undefined;
+
+  let resourceProfile = null;
+  try {
+    if (coreApi.slurm && typeof coreApi.slurm.getResourceProfile === 'function') {
+      resourceProfile = await coreApi.slurm.getResourceProfile({ gpuCount: 1 });
+    }
+  } catch (err) {
+    resourceProfile = null; // present but errored - same "not available yet" bucket
+  }
+
+  return { account, email, resourceProfile };
+}
+
+// Shared by GET and PUT /settings - the settings row plus everything the
+// Setup tab needs to show read-only (account/email/cluster resources) and a
+// preview of the sbatch script those settings would currently produce.
+async function buildSettingsResponse(coreApi, req, settings) {
+  const { account, email, resourceProfile } = await getAccountEmailResourceProfile(coreApi, req);
+
+  const previewSlug = 'preview';
+  const previewOutputDir = settings.output_base_dir || '.';
+  const previewCommand = buildAbcfoldCommand({
+    inputJsonFilename: `${previewSlug}.input.json`,
+    outputDir: previewOutputDir,
+    models: ['alphafold3'],
+    mmseqs2: !!settings.default_mmseqs2,
+    templates: !!settings.default_templates,
+    noVisuals: !!settings.default_no_visuals
+  });
+  const sbatchPreview = buildSbatchScript({
+    slug: previewSlug,
+    settings,
+    abcfoldCommand: previewCommand,
+    outputDir: previewOutputDir,
+    account,
+    email,
+    resourceProfile
+  });
+
+  return { ...settings, account, email, resourceProfile, sbatchPreview };
+}
+
 module.exports = function buildRouter(coreApi) {
   const router = express.Router();
 
-  // GET /api/abcfold/settings - the caller's own sbatch/ABCFold defaults
+  // GET /api/abcfold/settings - the caller's own sbatch/ABCFold defaults,
+  // plus read-only account/email/cluster-resource info and a script preview.
   router.get('/settings', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
-      res.json(rows[0] || { ...DEFAULT_SETTINGS, owner_id: req.user.id });
+      const settings = rows[0] || { ...DEFAULT_SETTINGS, owner_id: req.user.id };
+      res.json(await buildSettingsResponse(coreApi, req, settings));
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch settings', message: err.message });
     } finally {
@@ -50,6 +109,7 @@ module.exports = function buildRouter(coreApi) {
     for (const field of SETTINGS_FIELDS) {
       values[field] = req.body[field] !== undefined ? req.body[field] : DEFAULT_SETTINGS[field];
     }
+    if (!ENV_MANAGERS.includes(values.env_manager)) values.env_manager = DEFAULT_SETTINGS.env_manager;
 
     const conn = await coreApi.pool.getConnection();
     try {
@@ -62,7 +122,7 @@ module.exports = function buildRouter(coreApi) {
         [req.user.id, ...SETTINGS_FIELDS.map(f => values[f])]
       );
       const rows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
-      res.json(rows[0]);
+      res.json(await buildSettingsResponse(coreApi, req, rows[0]));
     } catch (err) {
       res.status(500).json({ error: 'Failed to save settings', message: err.message });
     } finally {
@@ -141,27 +201,7 @@ module.exports = function buildRouter(coreApi) {
         || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
-      // account: req.user.username, documented in docs/MFF-Core_module-core-api.md
-      // as "the current user, for that request".
-      // email: req.user itself has no email field, but coreApi.listUsers()
-      // (system-wide list, {id, username, email, ...} per entry) does - find
-      // the entry matching req.user.id to get the current user's own email.
-      const account = req.user.username;
-      const users = await coreApi.listUsers();
-      const currentUser = users.find(u => u.id === req.user.id);
-      const email = currentUser ? currentUser.email : undefined;
-
-      // resourceProfile: not available yet - no coreApi.slurm.* lookup
-      // exists. Stays gracefully absent until coreApi ships one;
-      // buildSbatchScript() handles that itself.
-      let resourceProfile = null;
-      try {
-        if (coreApi.slurm && typeof coreApi.slurm.getResourceProfile === 'function') {
-          resourceProfile = await coreApi.slurm.getResourceProfile({ gpuCount: 1 });
-        }
-      } catch (err) {
-        resourceProfile = null; // present but errored - same "not available yet" bucket
-      }
+      const { account, email, resourceProfile } = await getAccountEmailResourceProfile(coreApi, req);
 
       const abcfoldCommand = buildAbcfoldCommand({
         inputJsonFilename,

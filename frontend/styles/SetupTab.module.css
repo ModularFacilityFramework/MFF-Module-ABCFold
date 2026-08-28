@@ -30,11 +30,42 @@
   gap: 4px;
 }
 
-.field input {
+.field input,
+.field select {
   padding: 6px 8px;
   border: 1px solid #dee2e6;
   border-radius: 4px;
   font-size: 13px;
+}
+
+.field input:disabled {
+  background-color: #f8f9fa;
+  color: #999;
+  cursor: default;
+}
+
+.sectionTitle {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: normal;
+  color: #333;
+}
+
+.hint {
+  font-size: 14px;
+  color: #666;
+  margin: 0 0 8px;
+}
+
+.pre {
+  background: #f8f9fa;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 12px;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .checkboxes {
