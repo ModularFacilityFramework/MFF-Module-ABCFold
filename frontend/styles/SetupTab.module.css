@@ -68,6 +68,42 @@
   word-break: break-word;
 }
 
+.tableWrapper {
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  overflow: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table thead {
+  background-color: #f8f9fa;
+}
+
+.table th {
+  padding: 12px;
+  text-align: left;
+  border-bottom: 1px solid #ddd;
+}
+
+.table td {
+  padding: 12px;
+  text-align: left;
+  border-bottom: 1px solid #eee;
+}
+
+.empty {
+  padding: 20px;
+  color: #999;
+  font-style: italic;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+}
+
 .checkboxes {
   display: flex;
   flex-direction: column;
