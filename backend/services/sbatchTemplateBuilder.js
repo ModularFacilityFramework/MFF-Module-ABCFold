@@ -68,14 +68,20 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account,
     lines.push('# (coreApi.listUsers() has no email value for this user).');
   }
 
+  // env_manager is either 'micromamba' or 'conda' (validated/defaulted in
+  // abcfoldRoutes.js's PUT /settings); the two have different shell-hook
+  // activation syntax.
+  const activationLines = settings.env_manager === 'conda'
+    ? ['eval "$(conda shell.bash hook)"', `conda activate ${settings.env_name}`]
+    : ['eval "$(micromamba shell hook --shell bash)"', `micromamba activate ${settings.env_name}`];
+
   lines.push(
     '',
     'set -euo pipefail',
     '',
     `mkdir -p "${outputDir}"`,
     '',
-    'eval "$(micromamba shell hook --shell bash)"',
-    `micromamba activate ${settings.micromamba_env}`,
+    ...activationLines,
     '',
     '# Input JSON referenced by relative filename - place it alongside this',
     '# script before submitting (see file header comment).',
