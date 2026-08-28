@@ -15,18 +15,14 @@ module.exports = function buildRouter(coreApi) {
   const router = express.Router();
 
   // GET /api/abcfold/page-access - any authenticated user (the frontend
-  // uses this to decide which tabs to even show). `roles` is deliberately
-  // always [] - coreApi has no way to list every valid role in the system
-  // (see docs/coreApi.md's "Missing: a way to list all valid roles"
-  // section), and substituting req.user.roles (the current viewer's own
-  // roles) would just be a different way of guessing: it would render as a
-  // working grant matrix while actually only ever showing whichever role(s)
-  // the person looking at it happens to hold, silently hiding every other
-  // real role. Stubbed empty until coreApi.listRoles() (or equivalent)
-  // actually exists, not worked around.
+  // uses this to decide which tabs to even show). `roles` comes straight
+  // from coreApi.listRoles() - the real, authoritative role list core
+  // exposes (see docs/coreApi.md's coreApi contract) - never invented or
+  // derived from req.user.roles.
   router.get('/page-access', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
+      const roles = await coreApi.listRoles();
       const rows = await conn.query('SELECT page_key, role FROM abcfold_page_access');
       const access = {};
       for (const page of KNOWN_PAGES) access[page.key] = [];
@@ -34,7 +30,7 @@ module.exports = function buildRouter(coreApi) {
         if (!access[row.page_key]) access[row.page_key] = [];
         access[row.page_key].push(row.role);
       }
-      res.json({ pages: KNOWN_PAGES, roles: [], access });
+      res.json({ pages: KNOWN_PAGES, roles, access });
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch page access', message: err.message });
     } finally {
@@ -43,21 +39,21 @@ module.exports = function buildRouter(coreApi) {
   });
 
   // PUT /api/abcfold/page-access - staff-only, replaces the whole table.
-  // No role whitelist to validate against - coreApi has no list of valid
-  // roles to check against (see above), so any role string is accepted as
-  // given (this endpoint is already checkRole-gated to staff).
+  // Requested roles are checked against coreApi.listRoles() - only real,
+  // currently-valid role names ever get stored.
   router.put('/page-access', coreApi.authenticateToken, coreApi.checkRole(['developer', 'administrator']), async (req, res) => {
     const { access } = req.body;
     if (!access || typeof access !== 'object') return res.status(400).json({ error: 'access object is required' });
 
     const conn = await coreApi.pool.getConnection();
     try {
+      const validRoles = await coreApi.listRoles();
       await conn.beginTransaction();
       await conn.query('DELETE FROM abcfold_page_access');
       for (const page of KNOWN_PAGES) {
         const requestedRoles = Array.isArray(access[page.key]) ? access[page.key] : [];
         for (const role of requestedRoles) {
-          if (typeof role !== 'string' || !role.trim()) continue;
+          if (!validRoles.includes(role)) continue;
           await conn.query('INSERT INTO abcfold_page_access (page_key, role) VALUES (?, ?)', [page.key, role]);
         }
       }

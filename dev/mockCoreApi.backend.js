@@ -24,6 +24,17 @@ function authenticateToken(req, res, next) {
 }
 const authenticateTokenFromHeaderOrQuery = authenticateToken;
 
+// Fixture data only - real core sources these from setup_roles/setup_users.
+// Kept in sync with DEV_USER_DATA's roles in dev/src/mockCoreApi.frontend.js
+// by hand, same as every other piece of hand-seeded fixture data in this
+// harness (see docs/dev-setup.md's "Honest limitation" section).
+const DEV_ROLES = ['user', 'developer', 'administrator', 'facility_manager', 'facility_staff'];
+const DEV_USERS = [
+  { id: 1, username: 'devuser', email: 'devuser@example.test', first_name: 'Dev', last_name: 'User', status: 'active', roles: ['developer'] }
+];
+async function listRoles() { return DEV_ROLES; }
+async function listUsers() { return DEV_USERS; }
+
 // Vendored copy of core's real checkRole logic (pure function, no DB/JWT
 // dependency) - intentionally duplicated, not "fixed once at the source",
 // because this file only ever runs in the throwaway dev harness. The actual
@@ -56,6 +67,8 @@ module.exports = {
   authenticateToken,
   authenticateTokenFromHeaderOrQuery,
   checkRole,
+  listRoles,
+  listUsers,
   pool,
   apiBasePath: '/api',
   config: {

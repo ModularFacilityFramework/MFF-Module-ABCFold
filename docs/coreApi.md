@@ -11,6 +11,8 @@ Passed to `register(coreApi)` in `backend/index.js`.
   authenticateToken,                  // Express middleware - requires a valid Bearer token, sets req.user = {id, username, roles}
   authenticateTokenFromHeaderOrQuery, // same, also accepts ?token= (only for <img>/<a> style requests that can't send a header)
   checkRole,                          // checkRole(['administrator', ...]) -> Express middleware, run AFTER authenticateToken
+  listRoles,                          // () -> Promise<string[]> - every role name, from setup_roles
+  listUsers,                          // () -> Promise<Array<{id, username, email, first_name, last_name, status, roles: string[]}>> - full list, no pagination
   pool,                               // the real mariadb pool - same object core's own routes use (bigIntAsNumber/insertIdAsNumber already set)
   apiBasePath,                        // e.g. '/api' - convenience, matches config.apiBasePath below
   config: {
@@ -65,12 +67,14 @@ Passed to `register(coreApi)` in `frontend/index.js`.
   buildFileUrl, buildPublicAssetUrl,        // URL builders for private/public uploaded files
   useAuth,                                  // hook - call as coreApi.useAuth() from within your OWN component, not here
   useRoles,                                 // hook - call as coreApi.useRoles(userData) from within your OWN component
+  getAllRoles,                              // () -> Promise<string[]>
+  getAllUsers,                              // ({page, limit, sortBy, sortDir, search}) -> Promise<{success, items, total, page, pages, limit}> - thin pass-through to GET /users, admin-only (same gate as core's own admin UI - a non-admin caller gets the same 403 core's own admin page would get)
   registerDashboardTab,                     // (moduleId, {key, label, component}) - embeds as a Dashboard tab
   registerMenuPage                          // (moduleId, {key, label, path, component}) - own standalone page + sidebar entry
 }
 ```
 
-**`useAuth`/`useRoles` are hooks, not pre-resolved values.** They can't be called inside `register()` itself (no component context exists yet at that point) — a component receiving `coreApi` as a prop calls `coreApi.useAuth()` / `coreApi.useRoles(userData)` itself, during its own render, same as calling any other hook. See `frontend/components/ExampleTab.js` for the pattern.
+**`useAuth`/`useRoles` are hooks, not pre-resolved values.** They can't be called inside `register()` itself (no component context exists yet at that point) — a component receiving `coreApi` as a prop calls `coreApi.useAuth()` / `coreApi.useRoles(userData)` itself, during its own render, same as calling any other hook. See `frontend/components/ExampleTab.js` for the pattern. (`getAllRoles`/`getAllUsers` are plain async functions, not hooks — callable anywhere, including outside component render.)
 
 **`registerDashboardTab` and `registerMenuPage` are independent calls — a module may use either or both, not exclusive:**
 - `registerDashboardTab` — embeds as an extra tab inside the existing Dashboard tab bar. Good for something small/contextual.
@@ -122,24 +126,8 @@ Proposed fix: extend `req.user`'s documented and actual shape to `{id, username,
 
 Until this lands, `backend/services/sbatchTemplateBuilder.js` treats `req.user.email` as `undefined` and omits `--mail-user` (and `--mail-type`, meaningless without a mail-user) from the generated script rather than emitting a broken/empty directive. Note this file doesn't document a return shape for frontend `useAuth()` at all today (only the local dev mock happens to include `userData.user.email`, which isn't authoritative) — that's a separate, pre-existing gap, not addressed here, since nothing in this module's frontend needs email (it's derived server-side only, inside `POST /jobs`).
 
-## Missing: a way to list all valid roles
+## Role and user listing (`listRoles`/`listUsers`/`getAllRoles`/`getAllUsers`)
 
-**Problem:** this file's full contract (both backend and frontend) has no way for a module to ask "what roles exist in this mff-core installation." Everything role-related is scoped to the current user only:
+This module's Page Access tab needed the authoritative list of role names core knows about, to render as columns in a grant matrix — `req.user.roles` only ever gives one user's own roles, not the full set, and nothing else in this file's earlier contract exposed it either. Resolved: `coreApi.listRoles()`/`coreApi.getAllRoles()` (backend/frontend respectively, see the contract blocks above) now provide it directly from core's own `setup_roles`. `backend/routes/pageAccessRoutes.js` calls `coreApi.listRoles()` on every `GET`/`PUT /page-access` — never cached, never derived from anything else, so a role added or removed in core is reflected immediately with no code change here.
 
-- `authenticateToken` sets `req.user = {id, username, roles}` — one user's roles.
-- `checkRole(['administrator', ...])` — takes role names the module supplies; doesn't expose what's valid.
-- `config.superuserRole` — one single role name (backend only).
-- `useRoles(userData)` — operates on one user's `userData`; returns `hasRole`/`hasAnyRole` checks against that one user's roles.
-
-There is no `getAllRoles()`, no `config.roles`, no roles-list endpoint anywhere. A module building any kind of role-based access-control UI (a permissions matrix, a "grant this role access to X" page) has no authoritative source for the set of roles to even list as options.
-
-**What's needed** — one of, in order of preference:
-
-1. Backend: add a field to `coreApi`, e.g. `listRoles()` (async, returns `string[]`) or a static `config.availableRoles: string[]`, sourced from wherever core itself already defines/stores its role taxonomy (its own roles table, or a fixed enum in core's source).
-2. Frontend: expose the same list via `coreApi`, e.g. `coreApi.getAllRoles()` returning a promise, or bake it into an existing hook's return value.
-
-Either form just needs to give a module the real, current, authoritative list of role names core knows about — not derived, not guessed, not observed from traffic.
-
-**Why this module needs it:** a "Page Access" tab (admin-configurable, per-role visibility for this module's own tabs) needs a fixed set of real role names to render as checkboxes. Right now this module's own code only ever references `administrator`/`developer` (the two roles it happens to check), which is not the same thing as "the roles that exist" — there could be others (`facility_manager`, `facility_staff`, whatever) that this module has no way to know about.
-
-Until this lands, `backend/routes/pageAccessRoutes.js`'s `GET /page-access` returns `roles: []` - stubbed empty, not worked around. Substituting `req.user.roles` (the current viewer's own roles) was considered and rejected: it would make the grant matrix look like it works while actually only ever showing whichever role(s) the person looking at it happens to hold, silently hiding every other real role that exists. That's a different-looking but equally invented answer to a question this module has no way to actually answer yet - so the Page Access tab's role-granting stays genuinely non-functional until `coreApi.listRoles()` (or equivalent) exists, rather than appearing to work.
+`listUsers`/`getAllUsers` (full user records, `getAllUsers` admin-gated same as core's own admin UI) aren't used by this module today, but are documented here since they arrived as part of the same coreApi addition.

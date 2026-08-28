@@ -58,13 +58,6 @@ function PageAccessTab({ coreApi }) {
   return (
     <div>
       {!canManageUsers && <p style={hintStyle}>Read-only - only staff-level users in this module can change page access.</p>}
-      {roles.length === 0 && (
-        <p style={hintStyle}>
-          No roles to grant yet - coreApi has no way for this module to list the valid roles in this
-          installation (see docs/coreApi.md&apos;s &quot;Missing: a way to list all valid roles&quot; section).
-          This tab will show grantable roles once that exists.
-        </p>
-      )}
       <div style={wrapperStyle}>
         <table style={tableStyle}>
           <thead style={theadStyle}><tr><th style={thStyle}>Page</th>{roles.map(role => <th key={role} style={thStyle}>{role}</th>)}</tr></thead>

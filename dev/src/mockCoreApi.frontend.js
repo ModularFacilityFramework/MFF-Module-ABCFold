@@ -48,6 +48,21 @@ function normalizeRoles(userData) {
   )];
 }
 const MANAGE_USERS_ROLES = new Set(['developer', 'administrator', 'facility_manager', 'facility_staff']);
+
+// Fixture data only - real core sources these from setup_roles/setup_users
+// via GET /users (admin-only, same gate as core's own admin UI). Kept in
+// sync with DEV_ROLES/DEV_USERS in dev/mockCoreApi.backend.js by hand, same
+// as every other piece of hand-seeded fixture data in this harness (see
+// docs/dev-setup.md's "Honest limitation" section).
+const DEV_ROLES = ['user', 'developer', 'administrator', 'facility_manager', 'facility_staff'];
+const DEV_USERS = [
+  { id: 1, username: 'devuser', email: 'devuser@example.test', first_name: 'Dev', last_name: 'User', status: 'active', roles: ['developer'] }
+];
+export async function getAllRoles() { return DEV_ROLES; }
+export async function getAllUsers(params = {}) {
+  const limit = params.limit || 20;
+  return { success: true, items: DEV_USERS, total: DEV_USERS.length, page: params.page || 1, pages: 1, limit };
+}
 export function useRoles(userData) {
   const roles = normalizeRoles(userData);
   const roleSet = new Set(roles);
@@ -75,6 +90,7 @@ const mockCoreApi = {
   api, apiGet, apiPost, apiPut, apiDelete,
   buildFileUrl, buildPublicAssetUrl,
   useAuth, useRoles,
+  getAllRoles, getAllUsers,
   registerDashboardTab, registerMenuPage
 };
 export default mockCoreApi;
