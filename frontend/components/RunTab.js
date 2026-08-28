@@ -116,10 +116,10 @@ function RunTab({ coreApi, onJobCreated }) {
     <form className={styles.form} onSubmit={handleSubmit}>
       {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}
       <p className={styles.hint}>
-        Partition, GPU, CPUs, memory, wall time, and your notification email aren&apos;t configurable
-        here — they&apos;re pulled from the Slurm module and your core account automatically. Both are
-        currently unavailable, so the generated sbatch script will contain clearly-marked placeholders
-        until they are.
+        Partition, GPU, CPUs, memory, and wall time aren&apos;t configurable here — they&apos;re pulled from
+        the Slurm module automatically, and currently unavailable (the Slurm module isn&apos;t installed),
+        so the generated sbatch script will contain clearly-marked placeholders until it is. Your
+        account and notification email are also pulled automatically, from your core account.
       </p>
 
       <label className={styles.field}>

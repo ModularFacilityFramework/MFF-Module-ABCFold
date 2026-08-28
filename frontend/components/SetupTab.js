@@ -55,11 +55,11 @@ function SetupTab({ coreApi }) {
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
-        Cluster resources (partition, GPU, CPUs, memory, wall time) and your Slurm account and
-        notification email aren&apos;t configured here — they&apos;re pulled automatically from the Slurm
-        module and your core account when a job draft is created. Both are currently unavailable
-        (the Slurm module isn&apos;t installed, and core doesn&apos;t expose account email yet), so generated
-        sbatch scripts will show clearly-marked placeholders for those values until they are.
+        Cluster resources (partition, GPU, CPUs, memory, wall time) aren&apos;t configured here — they&apos;re
+        pulled automatically from the Slurm module when a job draft is created, and currently
+        unavailable (the Slurm module isn&apos;t installed), so generated sbatch scripts will show
+        clearly-marked placeholders for those values until it is. Your Slurm account and notification
+        email are also pulled automatically, from your core account — those already work today.
       </p>
 
       <div className={styles.grid}>

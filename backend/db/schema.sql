@@ -14,11 +14,10 @@
 
 -- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
 -- defaults only - cluster resources (partition/gres/cpus/mem/time) need a
--- coreApi.slurm.getResourceProfile() that doesn't exist yet, and account/
--- email come from req.user (account already works today via
--- req.user.username; req.user has no email field yet) - neither is stored
--- here since both are meant to come from coreApi at request time, not be
--- cached in this module's own table.
+-- coreApi.slurm.getResourceProfile() that doesn't exist yet, and
+-- account/email both come straight from coreApi at request time
+-- (req.user.username, coreApi.listUsers() for email) - neither is cached
+-- in this module's own table.
 CREATE TABLE IF NOT EXISTS abcfold_settings (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
