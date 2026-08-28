@@ -134,6 +134,34 @@ function SetupTab({ coreApi }) {
         ))}
       </div>
 
+      <h4 className={styles.sectionTitle}>Available Slurm partitions</h4>
+      {form.partitions && form.partitions.length > 0 ? (
+        <div className={styles.tableWrapper}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Partition</th>
+                <th>Nodes</th>
+                <th>GPUs/node</th>
+                <th>GPU memory</th>
+              </tr>
+            </thead>
+            <tbody>
+              {form.partitions.map(p => (
+                <tr key={p.name}>
+                  <td>{p.name}</td>
+                  <td>{p.nodes}</td>
+                  <td>{p.gpusPerNode}</td>
+                  <td>{p.gpuMemoryGB} GB</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className={styles.empty}>Not available yet - the Slurm module isn&apos;t installed.</p>
+      )}
+
       {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}
 

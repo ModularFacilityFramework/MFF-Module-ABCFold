@@ -8,13 +8,14 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
-// "no settings saved yet" vs "existing settings". Cluster resources are NOT
-// here - they depend on a coreApi.slurm.getResourceProfile() that doesn't
+// "no settings saved yet" vs "existing settings". Cluster resources (and
+// the available-partitions list) are NOT here - they depend on
+// coreApi.slurm.getResourceProfile()/listPartitions(), neither of which
 // exist yet. Account and email aren't here either, but for a different
 // reason: both come straight from coreApi (req.user.username, and
 // coreApi.listUsers() for email) at request time, so there's nothing to
 // store in a per-user settings row for them - see
-// getAccountEmailResourceProfile() below.
+// getAccountEmailResourceProfile() and listSlurmPartitions() below.
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
   env_manager: 'micromamba',
@@ -56,11 +57,44 @@ async function getAccountEmailResourceProfile(coreApi, req) {
   return { account, email, resourceProfile };
 }
 
+// Proposed, does not exist in coreApi today (same status as
+// coreApi.slurm.getResourceProfile() above - see
+// backend/services/sbatchTemplateBuilder.js's file header for that one):
+//
+//   coreApi.slurm.listPartitions() -> Promise<Array<{
+//     name: string,        // partition name, e.g. 'gpu'
+//     nodes: number,       // node count in this partition
+//     gpusPerNode: number, // GPUs per node
+//     gpuMemoryGB: number, // GPU memory per GPU, in GB
+//     gres: string         // this cluster's own --gres value for one GPU on this partition
+//   }>>
+//   Resolves to [] (never throws) when unavailable - "no Slurm module
+//   installed" and "installed but can't answer this" are the same "not
+//   available yet" case to this module, so it never has to distinguish them.
+//
+// Why this module needs it: the Setup tab shows which GPU partitions/nodes
+// actually exist so a user can see what they're working with before
+// creating a job - this module has no business knowing a cluster's own
+// partition layout or GPU memory sizes, only the Slurm module installed
+// alongside it does. Called fresh on every GET/PUT /settings, never cached
+// here, same as getResourceProfile() above.
+async function listSlurmPartitions(coreApi) {
+  try {
+    if (coreApi.slurm && typeof coreApi.slurm.listPartitions === 'function') {
+      return await coreApi.slurm.listPartitions();
+    }
+  } catch (err) {
+    // present but errored - same "not available yet" bucket
+  }
+  return [];
+}
+
 // Shared by GET and PUT /settings - the settings row plus everything the
 // Setup tab needs to show read-only (account/email/cluster resources) and a
 // preview of the sbatch script those settings would currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
   const { account, email, resourceProfile } = await getAccountEmailResourceProfile(coreApi, req);
+  const partitions = await listSlurmPartitions(coreApi);
 
   const previewSlug = 'preview';
   const previewOutputDir = settings.output_base_dir || '.';
@@ -82,7 +116,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     resourceProfile
   });
 
-  return { ...settings, account, email, resourceProfile, sbatchPreview };
+  return { ...settings, account, email, resourceProfile, partitions, sbatchPreview };
 }
 
 module.exports = function buildRouter(coreApi) {
