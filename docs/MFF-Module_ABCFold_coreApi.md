@@ -84,13 +84,13 @@ Both can point at the same component, or different ones, depending on whether th
 
 ## The one hard constraint neither side of coreApi can remove
 
-MFF-core's frontend is an unmodified Create React App build (no module federation, no dynamic `import()`). Whatever component you register **must be physically present under `App_frontend/src`** when `npm run build` runs to end up in the compiled bundle at all — there's no way to load a module's UI at runtime that wasn't bundled in at build time. That's exactly why this module's one and only installed location is `App_frontend/src/core/<id>/` — a real `git clone` there, not a symlink from elsewhere (see `docs/install.md`) — and exactly why frontend "isolation" during development means *your own harness*, not an ambient shared build with core.
+MFF-core's frontend is an unmodified Create React App build (no module federation, no dynamic `import()`). Whatever component you register **must be physically present under `App_frontend/src`** when `npm run build` runs to end up in the compiled bundle at all — there's no way to load a module's UI at runtime that wasn't bundled in at build time. That's exactly why this module's one and only installed location is `App_frontend/src/core/<id>/` — a real `git clone` there, not a symlink from elsewhere (see `docs/MFF-Module_ABCFold_install.md`) — and exactly why frontend "isolation" during development means *your own harness*, not an ambient shared build with core.
 
 ## Missing: Slurm job-submission hand-off
 
 This module (ABCFold) generates sbatch scripts but has no way to actually submit them — that requires handing the script off to a separate Slurm module that knows how to talk to the scheduler, since modules never import each other or shell out on each other's behalf (all cross-module communication goes through core). That hand-off mechanism doesn't exist in `coreApi` yet (no `coreApi.slurm.*`, no shared job-queue table) — until it does, this module only ever produces job *drafts* (see `backend/routes/abcfoldRoutes.js`), never submits them. This is a coreApi/core-level feature to request, not something fixable from inside this module's own `register()`.
 
-(Module-dependency *declaration* — this module requiring the Slurm module to be installed — is a separate concern, already solved: `module.manifest.json`'s `requires` field is enforced by mff-core at Install/Update time, see `docs/module-manifest.md`. What's still missing here is purely the runtime hand-off for actually submitting a job, not the install-time dependency check.)
+(Module-dependency *declaration* — this module requiring the Slurm module to be installed — is a separate concern, already solved: `module.manifest.json`'s `requires` field is enforced by mff-core at Install/Update time, see `docs/MFF-Module_ABCFold_module-manifest.md`. What's still missing here is purely the runtime hand-off for actually submitting a job, not the install-time dependency check.)
 
 ## Missing: Slurm resource-profile lookup (coreApi.slurm.*)
 

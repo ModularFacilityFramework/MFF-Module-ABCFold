@@ -1,6 +1,6 @@
 // Setup tab - sbatch/cluster and ABCFold defaults, one row per user
 // (GET/PUT /abcfold/settings). Only ever touches core through the coreApi
-// prop - see docs/coreApi.md for the contract.
+// prop - see docs/MFF-Module_ABCFold_coreApi.md for the contract.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/SetupTab.module.css';
 

@@ -1,7 +1,7 @@
 // Stand-in for the real frontend coreApi (App_frontend/src/core/App.js in a
 // real mff-core checkout), used ONLY by dev/App.dev.js so this module's
 // frontend code can be run and viewed with zero mff-core checkout present on
-// disk. Shape must match the real coreApi exactly - see docs/coreApi.md.
+// disk. Shape must match the real coreApi exactly - see docs/MFF-Module_ABCFold_coreApi.md.
 import axios from 'axios';
 
 const DEV_PORT = process.env.REACT_APP_DEV_PORT || 4100;
@@ -14,7 +14,7 @@ export const apiDelete = (url, config) => api.delete(url, config);
 
 // Stub - the dev harness has no file storage. Returns the input unchanged so
 // components at least render without crashing; not meaningful for testing
-// actual file-serving behavior (needs a real mff-core checkout, see docs/install.md).
+// actual file-serving behavior (needs a real mff-core checkout, see docs/MFF-Module_ABCFold_install.md).
 export function buildFileUrl(pathOrFilename) { return pathOrFilename || ''; }
 export function buildPublicAssetUrl(pathOrFilename) { return pathOrFilename || ''; }
 
@@ -53,7 +53,7 @@ const MANAGE_USERS_ROLES = new Set(['developer', 'administrator', 'facility_mana
 // via GET /users (admin-only, same gate as core's own admin UI). Kept in
 // sync with DEV_ROLES/DEV_USERS in dev/mockCoreApi.backend.js by hand, same
 // as every other piece of hand-seeded fixture data in this harness (see
-// docs/dev-setup.md's "Honest limitation" section).
+// docs/MFF-Module_ABCFold_dev-setup.md's "Honest limitation" section).
 const DEV_ROLES = ['user', 'developer', 'administrator', 'facility_manager', 'facility_staff'];
 const DEV_USERS = [
   { id: 1, username: 'devuser', email: 'devuser@example.test', first_name: 'Dev', last_name: 'User', status: 'active', roles: ['developer'] }
