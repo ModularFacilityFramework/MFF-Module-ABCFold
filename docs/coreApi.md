@@ -121,3 +121,25 @@ This module derives sbatch's `--mail-user` from the requesting user's own core a
 Proposed fix: extend `req.user`'s documented and actual shape to `{id, username, roles, email}`. Whatever lookup `authenticateToken` already performs to produce `id`/`username`/`roles` presumably has `email` sitting right next to those on the same account record — the same class of stable, non-secret per-account data, and keeping it on the same object keeps every module's access pattern uniform (`req.user.email`, same as `req.user.username`) rather than requiring a second async lookup that every module needing email would have to remember to call and separately handle failure for.
 
 Until this lands, `backend/services/sbatchTemplateBuilder.js` treats `req.user.email` as `undefined` and omits `--mail-user` (and `--mail-type`, meaningless without a mail-user) from the generated script rather than emitting a broken/empty directive. Note this file doesn't document a return shape for frontend `useAuth()` at all today (only the local dev mock happens to include `userData.user.email`, which isn't authoritative) — that's a separate, pre-existing gap, not addressed here, since nothing in this module's frontend needs email (it's derived server-side only, inside `POST /jobs`).
+
+## Missing: a way to list all valid roles
+
+**Problem:** this file's full contract (both backend and frontend) has no way for a module to ask "what roles exist in this mff-core installation." Everything role-related is scoped to the current user only:
+
+- `authenticateToken` sets `req.user = {id, username, roles}` — one user's roles.
+- `checkRole(['administrator', ...])` — takes role names the module supplies; doesn't expose what's valid.
+- `config.superuserRole` — one single role name (backend only).
+- `useRoles(userData)` — operates on one user's `userData`; returns `hasRole`/`hasAnyRole` checks against that one user's roles.
+
+There is no `getAllRoles()`, no `config.roles`, no roles-list endpoint anywhere. A module building any kind of role-based access-control UI (a permissions matrix, a "grant this role access to X" page) has no authoritative source for the set of roles to even list as options.
+
+**What's needed** — one of, in order of preference:
+
+1. Backend: add a field to `coreApi`, e.g. `listRoles()` (async, returns `string[]`) or a static `config.availableRoles: string[]`, sourced from wherever core itself already defines/stores its role taxonomy (its own roles table, or a fixed enum in core's source).
+2. Frontend: expose the same list via `coreApi`, e.g. `coreApi.getAllRoles()` returning a promise, or bake it into an existing hook's return value.
+
+Either form just needs to give a module the real, current, authoritative list of role names core knows about — not derived, not guessed, not observed from traffic.
+
+**Why this module needs it:** a "Page Access" tab (admin-configurable, per-role visibility for this module's own tabs) needs a fixed set of real role names to render as checkboxes. Right now this module's own code only ever references `administrator`/`developer` (the two roles it happens to check), which is not the same thing as "the roles that exist" — there could be others (`facility_manager`, `facility_staff`, whatever) that this module has no way to know about.
+
+Until this lands, `backend/routes/pageAccessRoutes.js`'s `GET /page-access` returns `roles: []` - stubbed empty, not worked around. Substituting `req.user.roles` (the current viewer's own roles) was considered and rejected: it would make the grant matrix look like it works while actually only ever showing whichever role(s) the person looking at it happens to hold, silently hiding every other real role that exists. That's a different-looking but equally invented answer to a question this module has no way to actually answer yet - so the Page Access tab's role-granting stays genuinely non-functional until `coreApi.listRoles()` (or equivalent) exists, rather than appearing to work.
