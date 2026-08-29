@@ -232,10 +232,13 @@ module.exports = function buildRouter(coreApi) {
 
   // POST /api/abcfold/jobs/:id/submit - hands a draft's script + input off
   // to the Slurm module for real submission (slurmClient.submitJob(), built
-  // on coreApi.callModule()). userWorkspacePath is this module's own
-  // responsibility to construct (callModule has no opinion on it) - using
-  // the caller's configured output_base_dir, the closest existing concept
-  // this module has to "this user's own workspace path".
+  // on coreApi.callModule()). userWorkspacePath comes from
+  // coreApi.getUserWorkspacePath(req.user) - a real, core-provisioned
+  // per-user directory (see docs/MFF-Core_module-core-api.md) - never from
+  // this module's own settings; every active:false reason (not configured,
+  // disabled, forbidden) maps to the same generic 503, matching the
+  // convention core's own docs establish and the Slurm module's own /jobs
+  // route already follows.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
@@ -243,11 +246,13 @@ module.exports = function buildRouter(coreApi) {
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
 
-      const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
-      const settings = settingsRows[0] || DEFAULT_SETTINGS;
+      const workspace = await coreApi.getUserWorkspacePath(req.user);
+      if (!workspace.active) {
+        return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
+      }
 
       const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
-        userWorkspacePath: settings.output_base_dir,
+        userWorkspacePath: workspace.path,
         scriptContent: job.sbatch_script,
         inputFiles: [{ filename: job.input_json_filename, content: job.input_json }],
         jobName: job.name

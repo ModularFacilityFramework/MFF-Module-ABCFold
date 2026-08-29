@@ -44,6 +44,15 @@ async function callModule(token, moduleId, method, path, opts) {
   return { ok: false, status: 404, data: null, error: `Module '${moduleId}' not installed` };
 }
 
+// coreApi.getUserWorkspacePath() - fixture only, active:true with a fixed
+// fake path, so this harness can exercise the "workspace resolves fine,
+// submission then fails because no Slurm module exists" path distinctly
+// from an inactive-workspace failure (which real core would surface the
+// same way regardless of reason - nothing here to fixture per-reason).
+async function getUserWorkspacePath(user) {
+  return { active: true, path: `/mock/workspace/${user.id}`, reason: null };
+}
+
 // Vendored copy of core's real checkRole logic (pure function, no DB/JWT
 // dependency) - intentionally duplicated, not "fixed once at the source",
 // because this file only ever runs in the throwaway dev harness. The actual
@@ -78,6 +87,7 @@ module.exports = {
   checkRole,
   listRoles,
   listUsers,
+  getUserWorkspacePath,
   callModule,
   pool,
   apiBasePath: '/api',
