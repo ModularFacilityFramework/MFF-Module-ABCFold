@@ -86,12 +86,18 @@ async function getRequestContext(coreApi, req, gpuCount = 1) {
 
   const profileResult = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, gpuCount);
   const resourceProfile = profileResult.data;
-  const slurmError = profileResult.status === 403
-    ? 'no_slurm_access'
-    : (profileResult.error ? 'unreachable' : null);
+  // slurmErrorStatus/slurmErrorMessage carry callModule()'s own raw status/
+  // error straight through - not just a no_slurm_access/unreachable guess -
+  // so a real status code (404 route not found, 500 internal error,
+  // undefined/network-level for a genuine connection failure) is visible
+  // to whoever is debugging, instead of everything non-403 being flattened
+  // into one vague "unreachable".
+  const slurmError = profileResult.status === 403 ? 'no_slurm_access' : (profileResult.error ? 'unreachable' : null);
+  const slurmErrorStatus = profileResult.status;
+  const slurmErrorMessage = profileResult.error;
   const workspace = await coreApi.getUserWorkspacePath(req.user);
 
-  return { account, email, resourceProfile, slurmError, workspace };
+  return { account, email, resourceProfile, slurmError, slurmErrorStatus, slurmErrorMessage, workspace };
 }
 
 // Shared by GET, PUT, and POST /settings/preview - normalizes an arbitrary
@@ -113,7 +119,7 @@ function normalizeSettings(body) {
 // resources) and a preview of the sbatch script those settings would
 // currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
-  const { account, email, resourceProfile, slurmError, workspace } = await getRequestContext(coreApi, req);
+  const { account, email, resourceProfile, slurmError, slurmErrorStatus, slurmErrorMessage, workspace } = await getRequestContext(coreApi, req);
   const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
   const partitions = partitionsResult.data;
 
@@ -136,7 +142,10 @@ async function buildSettingsResponse(coreApi, req, settings) {
     resourceProfile
   });
 
-  return { ...settings, account, email, resourceProfile, slurmError, workspace, partitions, sbatchPreview };
+  return {
+    ...settings, account, email, resourceProfile, slurmError, slurmErrorStatus, slurmErrorMessage,
+    workspace, partitions, sbatchPreview
+  };
 }
 
 module.exports = function buildRouter(coreApi) {
