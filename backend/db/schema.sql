@@ -16,9 +16,12 @@
 -- defaults only - cluster resources (partition/gres/cpus/mem/time) come
 -- from the Slurm module via backend/services/slurmClient.js
 -- (coreApi.callModule() under the hood - see docs/MFF-Core_module-core-api.md),
--- and account/email both come straight from coreApi at request time
--- (req.user.username, coreApi.listUsers() for email) - neither is cached
--- in this module's own table.
+-- account/email both come straight from coreApi at request time
+-- (req.user.username, coreApi.listUsers() for email), and each job's output
+-- directory comes from coreApi.getUserWorkspacePath(req.user) - none of the
+-- three is cached in this module's own table. If that workspace isn't
+-- active for a user (see abcfoldRoutes.js's POST /jobs and /jobs/:id/submit),
+-- this module refuses to create or submit jobs for them at all.
 CREATE TABLE IF NOT EXISTS abcfold_settings (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
@@ -28,7 +31,6 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   -- migrations, ever, and a free-form default is easier to extend later.
   env_manager VARCHAR(20) NOT NULL DEFAULT 'micromamba',
   env_name VARCHAR(255) NOT NULL DEFAULT 'abcfold',
-  output_base_dir VARCHAR(500) NOT NULL DEFAULT '',
   default_mmseqs2 TINYINT(1) NOT NULL DEFAULT 1,
   default_templates TINYINT(1) NOT NULL DEFAULT 0,
   default_no_visuals TINYINT(1) NOT NULL DEFAULT 0,

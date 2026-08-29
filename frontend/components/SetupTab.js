@@ -6,7 +6,6 @@ import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
   { key: 'env_name', label: 'Environment name', type: 'text' },
-  { key: 'output_base_dir', label: 'Output base directory', type: 'text' },
   { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' }
 ];
 
@@ -63,15 +62,24 @@ function SetupTab({ coreApi }) {
   if (loading) return <div className={styles.loading}>Loading...</div>;
   if (!form) return <div className={styles.errorBanner}>{error || 'Failed to load settings'}</div>;
 
+  const workspace = form.workspace || { active: false, path: null, reason: null };
+
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
         Cluster resources (partition, GPU, CPUs, memory, wall time) below are pulled automatically
         from the Slurm module when a job draft is created, and currently unavailable (the Slurm
         module isn&apos;t installed) — generated sbatch scripts will show clearly-marked placeholders
-        for those values until it is. Account and email are also pulled automatically, from your
-        core account.
+        for those values until it is. Account, email, and each job&apos;s output directory are also
+        pulled automatically, from your core account and core-provisioned workspace.
       </p>
+
+      {!workspace.active && (
+        <p className={styles.errorBanner}>
+          Your workspace storage isn&apos;t available ({workspace.reason || 'unknown reason'}) — you
+          can&apos;t create or submit ABCFold jobs until this is resolved. Contact an administrator.
+        </p>
+      )}
 
       <h4 className={styles.sectionTitle}>Environment</h4>
       <div className={styles.grid}>
@@ -116,6 +124,15 @@ function SetupTab({ coreApi }) {
         <label className={styles.field}>
           <span>Email</span>
           <input type="text" value={form.email ?? ''} disabled placeholder="Not available yet" />
+        </label>
+        <label className={styles.field}>
+          <span>Workspace directory</span>
+          <input
+            type="text"
+            value={workspace.active ? workspace.path : ''}
+            disabled
+            placeholder={workspace.active ? '' : 'Not available'}
+          />
         </label>
       </div>
 

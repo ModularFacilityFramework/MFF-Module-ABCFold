@@ -40,6 +40,7 @@ function RunTab({ coreApi, onJobCreated }) {
   const [noVisuals, setNoVisuals] = useState(false);
   const [outputDirOverride, setOutputDirOverride] = useState('');
   const [settingsWarning, setSettingsWarning] = useState('');
+  const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -49,8 +50,9 @@ function RunTab({ coreApi, onJobCreated }) {
       setMmseqs2(!!s.default_mmseqs2);
       setTemplates(!!s.default_templates);
       setNoVisuals(!!s.default_no_visuals);
-      if (!s.output_base_dir) {
-        setSettingsWarning('Output base directory isn’t set — check the Setup tab.');
+      if (s.workspace && !s.workspace.active) {
+        setWorkspaceActive(false);
+        setSettingsWarning('Your workspace storage isn’t available, so ABCFold jobs can’t be created — check the Setup tab.');
       }
     }).catch(() => {});
   }, [api]);
@@ -239,7 +241,7 @@ function RunTab({ coreApi, onJobCreated }) {
 
       {error && <p className={styles.fieldError}>{error}</p>}
 
-      <button type="submit" className={styles.submitButton} disabled={submitting}>
+      <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
         {submitting ? 'Creating...' : 'Create draft job'}
       </button>
     </form>
