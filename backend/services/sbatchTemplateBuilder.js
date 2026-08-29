@@ -8,17 +8,17 @@
 // against workDir with no absolute paths needed.
 
 // ABCFold is single-GPU, single-node by its own fixed nature - never
-// requested from anywhere, never user-configurable. Everything else
-// cluster-specific (partition/gres/cpus-per-task/mem/time) is NOT a
-// constant like this, because those are per-Slurm-installation facts (which
-// partition has GPUs, this cluster's own --gres syntax, a sane CPU-per-task
-// ratio, reasonable mem/walltime) this module has no business knowing - see
-// the resourceProfile fallback branch below, fetched via
-// backend/services/slurmClient.js's getResourceProfile().
+// requested from anywhere, never user-configurable. `resources` (partition/
+// gres/cpusPerTask/mem/time - see buildSbatchScript's own params) is NOT a
+// constant like this: partition comes from live cluster detection, the
+// rest are this module's own configured defaults, both resolved by the
+// caller (backend/routes/abcfoldRoutes.js's resolveClusterResources())
+// before this function ever runs - this file just writes out whatever it's
+// handed.
 const NODES = 1;
 const NTASKS = 1;
 
-function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account, email, resourceProfile }) {
+function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account, email, resources }) {
   const lines = [
     '#!/bin/bash',
     // sbatch splits #SBATCH directive values on whitespace, so the raw job
@@ -29,32 +29,21 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account,
     // docs/MFF-Core_module-core-api.md as "the core app login user".
     `#SBATCH --account=${account}`,
     `#SBATCH --nodes=${NODES}`,
-    `#SBATCH --ntasks=${NTASKS}`
+    `#SBATCH --ntasks=${NTASKS}`,
+    // partition/gres: partition comes from live cluster detection
+    // (backend/services/slurmClient.js's listGpuPartitions(), no admin
+    // config needed - falls back to settings.default_partition only if
+    // that detection itself came back empty), gres is computed directly
+    // from the requested GPU count. cpus-per-task/mem/time are this
+    // module's own configured resource request (Setup tab), not looked
+    // up from anywhere - see backend/routes/abcfoldRoutes.js's
+    // resolveClusterResources().
+    `#SBATCH --partition=${resources.partition}`,
+    `#SBATCH --gres=${resources.gres}`,
+    `#SBATCH --cpus-per-task=${resources.cpusPerTask}`,
+    `#SBATCH --mem=${resources.mem}`,
+    `#SBATCH --time=${resources.time}`
   ];
-
-  if (resourceProfile) {
-    lines.push(
-      `#SBATCH --partition=${resourceProfile.partition}`,
-      `#SBATCH --cpus-per-task=${resourceProfile.cpusPerTask}`,
-      `#SBATCH --gres=${resourceProfile.gres}`,
-      `#SBATCH --mem=${resourceProfile.mem}`,
-      `#SBATCH --time=${resourceProfile.time}`
-    );
-  } else {
-    lines.push(
-      '# Cluster resource profile not available - either no Slurm module is',
-      '# installed, or it could not answer this partition/GPU/CPU/mem/time',
-      '# lookup right now (see backend/services/slurmClient.js).',
-      '# The placeholders below WILL make sbatch reject this script outright -',
-      '# that is deliberate, so a blind hand-submission fails loudly instead of',
-      '# silently landing on the wrong partition/GPU.',
-      '#SBATCH --partition=REQUIRED-not-yet-available',
-      '#SBATCH --cpus-per-task=REQUIRED-not-yet-available',
-      '#SBATCH --gres=REQUIRED-not-yet-available',
-      '#SBATCH --mem=REQUIRED-not-yet-available',
-      '#SBATCH --time=REQUIRED-not-yet-available'
-    );
-  }
 
   // No --output/--error here on purpose - the Slurm module always writes
   // fixed slurm.out/slurm.err in the job's own working directory regardless

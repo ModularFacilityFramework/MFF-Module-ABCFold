@@ -9,21 +9,22 @@ const FIELDS = [
   { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' }
 ];
 
+// This module's own resource request - not looked up from anywhere, just
+// what an ABCFold job actually needs to run (see backend/db/schema.sql's
+// abcfold_settings table comment). default_partition is only used if live
+// cluster detection can't find a GPU partition on its own; the other three
+// are always used as-is.
+const RESOURCE_FIELDS = [
+  { key: 'default_partition', label: 'Partition (used only if live detection fails)', type: 'text' },
+  { key: 'default_cpus_per_task', label: 'CPUs per task', type: 'number' },
+  { key: 'default_mem', label: 'Memory (e.g. 64G)', type: 'text' },
+  { key: 'default_time', label: 'Wall time (e.g. 24:00:00)', type: 'text' }
+];
+
 const CHECKBOXES = [
   { key: 'default_mmseqs2', label: 'Use MMseqs2 by default' },
   { key: 'default_templates', label: 'Use templates by default' },
   { key: 'default_no_visuals', label: 'Skip visualizations by default' }
-];
-
-// Read-only - these come from coreApi/the Slurm module, never typed here.
-// { label, resourceProfileKey } - value pulled from form.resourceProfile
-// (null until a Slurm module exists), shown greyed-out either way.
-const CLUSTER_FIELDS = [
-  { key: 'partition', label: 'Partition' },
-  { key: 'gres', label: 'GRES (GPU)' },
-  { key: 'cpusPerTask', label: 'CPUs per task' },
-  { key: 'mem', label: 'Memory' },
-  { key: 'time', label: 'Wall time' }
 ];
 
 function SetupTab({ coreApi }) {
@@ -56,7 +57,11 @@ function SetupTab({ coreApi }) {
     }, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, form?.env_manager, form?.env_name, form?.slurm_mail_type, form?.default_mmseqs2, form?.default_templates, form?.default_no_visuals]);
+  }, [
+    api, form?.env_manager, form?.env_name, form?.slurm_mail_type,
+    form?.default_partition, form?.default_cpus_per_task, form?.default_mem, form?.default_time,
+    form?.default_mmseqs2, form?.default_templates, form?.default_no_visuals
+  ]);
 
   function updateField(key, value) {
     setForm(f => ({ ...f, [key]: value }));
@@ -84,14 +89,8 @@ function SetupTab({ coreApi }) {
   // at all (checked against sacctmgr on the Slurm module's side) - a
   // per-user permission fact, not the same thing as the module being down.
   // 'unreachable': anything else (not installed, network error, timeout).
-  // slurmShort is a short label for the individual field placeholders
-  // (small inputs, no room for detail); slurmMessage is the full version,
-  // shown once in a banner - a vague "not reachable" with no detail is
-  // useless for diagnosing which of "not installed", "core can't reach
-  // it", or "some other error" is actually happening, so whoever's
-  // looking at this screen shouldn't have to go dig the real value out
-  // of a network tab or an API response no one's looking at.
-  const slurmShort = form.slurmError === 'no_slurm_access' ? 'No Slurm access' : 'Slurm module not reachable';
+  // Only affects the live partitions list below - it never blocks a job,
+  // since default_partition always provides a real value to fall back on.
   const slurmMessage = form.slurmError === 'no_slurm_access'
     ? "You don't have Slurm access - ask an administrator to register your account with Slurm."
     : 'The Slurm module is not reachable right now.';
@@ -102,13 +101,13 @@ function SetupTab({ coreApi }) {
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
-        Cluster resources (partition, GPU, CPUs, memory, wall time) below are admin-configured policy,
-        pulled automatically from the Slurm module for a 1-GPU job as a preview (choose a different GPU
-        count in the Run tab for an actual job). If the fields below are blank, either no policy has
-        been set up yet for that GPU count, or the Slurm module couldn&apos;t be reached (see below if
-        so) — generated sbatch scripts will show clearly-marked placeholders instead of failing silently.
-        Account, email, and each job&apos;s output directory are also pulled automatically, from your
-        core account and core-provisioned workspace.
+        Partition/CPUs/memory/wall time below are this module&apos;s own resource request for an ABCFold
+        job - real defaults, not something waiting on any external configuration. The partition is
+        cross-checked against this cluster&apos;s actual GPU partitions live (see &quot;Resolved for the
+        next job&quot; below); the default above is only used if that check itself can&apos;t reach the
+        Slurm module. GRES scales with the GPU count you choose in the Run tab. Account, email, and each
+        job&apos;s output directory are pulled automatically, from your core account and core-provisioned
+        workspace.
       </p>
 
       {form.slurmError && (
@@ -135,6 +134,20 @@ function SetupTab({ coreApi }) {
           </select>
         </label>
         {FIELDS.map(field => (
+          <label key={field.key} className={styles.field}>
+            <span>{field.label}</span>
+            <input
+              type={field.type}
+              value={form[field.key] ?? ''}
+              onChange={e => updateField(field.key, field.type === 'number' ? Number(e.target.value) : e.target.value)}
+            />
+          </label>
+        ))}
+      </div>
+
+      <h4 className={styles.sectionTitle}>Resource request</h4>
+      <div className={styles.grid}>
+        {RESOURCE_FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
             <span>{field.label}</span>
             <input
@@ -180,19 +193,20 @@ function SetupTab({ coreApi }) {
         </label>
       </div>
 
-      <h4 className={styles.sectionTitle}>From the Slurm module</h4>
+      <h4 className={styles.sectionTitle}>Resolved for the next job</h4>
+      <p className={styles.hint}>
+        What a 1-GPU job would actually request right now - partition picked live from the cluster&apos;s
+        real GPU partitions below (or the default above, if that check failed), GRES computed from GPU count.
+      </p>
       <div className={styles.grid}>
-        {CLUSTER_FIELDS.map(field => (
-          <label key={field.key} className={styles.field}>
-            <span>{field.label}</span>
-            <input
-              type="text"
-              value={(form.resourceProfile && form.resourceProfile[field.key]) ?? ''}
-              disabled
-              placeholder={form.slurmError ? slurmShort : 'No policy configured for 1 GPU'}
-            />
-          </label>
-        ))}
+        <label className={styles.field}>
+          <span>Partition</span>
+          <input type="text" value={form.partition ?? ''} disabled />
+        </label>
+        <label className={styles.field}>
+          <span>GRES (GPU)</span>
+          <input type="text" value={form.gres ?? ''} disabled />
+        </label>
       </div>
 
       <h4 className={styles.sectionTitle}>Available Slurm partitions</h4>
