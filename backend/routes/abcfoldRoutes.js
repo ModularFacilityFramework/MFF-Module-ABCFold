@@ -123,6 +123,18 @@ async function buildSettingsResponse(coreApi, req, settings) {
   const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
   const partitions = partitionsResult.data;
 
+  // getRequestContext()'s slurmError only reflects the resource-profile
+  // call - this endpoint makes a SECOND, independent call (partitions)
+  // that can fail on its own. Without this, a failing partitions call
+  // while resource-profile happens to succeed (or vice versa) would get
+  // silently swallowed and shown as "nothing configured" instead of the
+  // real error - the exact same conflation bug already fixed once for a
+  // single call, reintroduced by only ever checking one of the two.
+  const partitionsError = partitionsResult.status === 403 ? 'no_slurm_access' : (partitionsResult.error ? 'unreachable' : null);
+  const combinedSlurmError = slurmError || partitionsError;
+  const combinedSlurmErrorStatus = slurmError ? slurmErrorStatus : partitionsResult.status;
+  const combinedSlurmErrorMessage = slurmError ? slurmErrorMessage : partitionsResult.error;
+
   const previewSlug = 'preview';
   const previewCommand = buildAbcfoldCommand({
     inputJsonFilename: `${previewSlug}.input.json`,
@@ -143,7 +155,8 @@ async function buildSettingsResponse(coreApi, req, settings) {
   });
 
   return {
-    ...settings, account, email, resourceProfile, slurmError, slurmErrorStatus, slurmErrorMessage,
+    ...settings, account, email, resourceProfile,
+    slurmError: combinedSlurmError, slurmErrorStatus: combinedSlurmErrorStatus, slurmErrorMessage: combinedSlurmErrorMessage,
     workspace, partitions, sbatchPreview
   };
 }
