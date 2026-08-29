@@ -67,7 +67,10 @@ async function buildSettingsResponse(coreApi, req, settings) {
   const partitions = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
 
   const previewSlug = 'preview';
-  const previewOutputDir = workspace.active ? workspace.path : '.';
+  // Real jobs land under module-ABCFold/J<jobNumber> - see POST /jobs. No
+  // real job exists yet here, so the preview just shows the module's own
+  // subfolder without a job number.
+  const previewOutputDir = workspace.active ? `${workspace.path}/module-ABCFold`.replace(/\/+/g, '/') : '.';
   const previewCommand = buildAbcfoldCommand({
     inputJsonFilename: `${previewSlug}.input.json`,
     outputDir: previewOutputDir,
@@ -139,7 +142,7 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
-        'SELECT id, name, status, models_selected, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        'SELECT id, job_number, name, status, models_selected, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
         [req.user.id]
       );
       res.json(rows);
@@ -203,9 +206,20 @@ module.exports = function buildRouter(coreApi) {
       const inputErrors = validateAf3Input(af3Input);
       if (inputErrors.length > 0) return res.status(400).json({ error: 'Invalid job input', details: inputErrors });
 
+      // Per-owner sequential number (1, 2, 3, ...), not the row's own global
+      // id - shown to the user as "J<jobNumber>" and used to name this job's
+      // own output folder, under this module's own subfolder of the user's
+      // core workspace (workspace.path is just the user's raw core-provisioned
+      // directory - core has no notion of "module-ABCFold" inside it).
+      const numberRows = await conn.query(
+        'SELECT COALESCE(MAX(job_number), 0) + 1 AS nextNumber FROM abcfold_jobs WHERE owner_id = ?',
+        [req.user.id]
+      );
+      const jobNumber = numberRows[0].nextNumber;
+
       const slug = `${slugify(name)}-${Date.now()}`;
       const outputDir = (outputDirOverride && outputDirOverride.trim())
-        || `${workspace.path}/${slug}`.replace(/\/+/g, '/');
+        || `${workspace.path}/module-ABCFold/J${jobNumber}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
       const abcfoldCommand = buildAbcfoldCommand({
@@ -227,9 +241,9 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, name, models.join(','), outputDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
+          (owner_id, job_number, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
+        [req.user.id, jobNumber, name, models.join(','), outputDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
       );
 
       const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);

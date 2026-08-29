@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
 CREATE TABLE IF NOT EXISTS abcfold_jobs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
+  -- Per-owner sequential number (1, 2, 3, ...) - NOT the same as id, which
+  -- is global across every user. Shown to the user as "J<job_number>" and
+  -- used to name that job's own output folder under the user's workspace
+  -- (see abcfoldRoutes.js's POST /jobs: MAX(job_number)+1 for this owner_id).
+  job_number INT NOT NULL,
   name VARCHAR(255) NOT NULL,
   -- Free-form, not ENUM: this file has no migrations, ever, and the Slurm
   -- module owns this vocabulary, not this module.
@@ -67,7 +72,8 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   abcfold_command TEXT NOT NULL,
   sbatch_script LONGTEXT NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  KEY idx_owner_id (owner_id)
+  KEY idx_owner_id (owner_id),
+  UNIQUE KEY uniq_owner_job_number (owner_id, job_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Which roles can see which of this module's tabs (Page Access tab, staff
