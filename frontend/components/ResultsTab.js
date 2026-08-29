@@ -125,7 +125,7 @@ function ResultsTab({ coreApi }) {
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
-        <h4>{selectedJob.name}</h4>
+        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
         {statusBadge(selectedJob.status)}
 
         {isDraft ? (
@@ -201,6 +201,7 @@ function ResultsTab({ coreApi }) {
           <table className={styles.table}>
             <thead>
               <tr>
+                <th>Job</th>
                 <th>Name</th>
                 <th>Models</th>
                 <th>Status</th>
@@ -211,6 +212,7 @@ function ResultsTab({ coreApi }) {
             <tbody>
               {jobs.map(job => (
                 <tr key={job.id}>
+                  <td>{`J${job.job_number}`}</td>
                   <td>{job.name}</td>
                   <td>{job.models_selected}</td>
                   <td>{statusBadge(job.status)}</td>
