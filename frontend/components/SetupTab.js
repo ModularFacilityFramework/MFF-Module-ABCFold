@@ -104,10 +104,11 @@ function SetupTab({ coreApi }) {
       <p className={styles.submissionNote}>
         Cluster resources (partition, GPU, CPUs, memory, wall time) below are admin-configured policy,
         pulled automatically from the Slurm module for a 1-GPU job as a preview (choose a different GPU
-        count in the Run tab for an actual job). If the fields below are blank, the Slurm module isn&apos;t
-        reachable from here right now — generated sbatch scripts will show clearly-marked placeholders
-        instead of failing silently. Account, email, and each job&apos;s output directory are also pulled
-        automatically, from your core account and core-provisioned workspace.
+        count in the Run tab for an actual job). If the fields below are blank, either no policy has
+        been set up yet for that GPU count, or the Slurm module couldn&apos;t be reached (see below if
+        so) — generated sbatch scripts will show clearly-marked placeholders instead of failing silently.
+        Account, email, and each job&apos;s output directory are also pulled automatically, from your
+        core account and core-provisioned workspace.
       </p>
 
       {form.slurmError && (
@@ -188,7 +189,7 @@ function SetupTab({ coreApi }) {
               type="text"
               value={(form.resourceProfile && form.resourceProfile[field.key]) ?? ''}
               disabled
-              placeholder={slurmShort}
+              placeholder={form.slurmError ? slurmShort : 'No policy configured for 1 GPU'}
             />
           </label>
         ))}
@@ -219,7 +220,7 @@ function SetupTab({ coreApi }) {
           </table>
         </div>
       ) : (
-        <p className={styles.empty}>{slurmMessage}</p>
+        <p className={styles.empty}>{form.slurmError ? slurmMessage : 'No GPU partitions configured on this cluster.'}</p>
       )}
 
       {error && <p className={styles.fieldError}>{error}</p>}
