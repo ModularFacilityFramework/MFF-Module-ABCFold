@@ -119,11 +119,10 @@ function RunTab({ coreApi, onJobCreated }) {
     <form className={styles.form} onSubmit={handleSubmit}>
       {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}
       <p className={styles.hint}>
-        Partition, GPU model, CPUs, memory, and wall time aren&apos;t picked directly — an administrator
-        sets a resource policy per GPU count on the Slurm module&apos;s side, so choosing a GPU count below
-        resolves the rest automatically. If the Slurm module isn&apos;t reachable right now, the generated
-        sbatch script will contain clearly-marked placeholders instead. Your account and notification
-        email are also pulled automatically, from your core account.
+        Partition is picked automatically from this cluster&apos;s real GPU partitions (see the Setup tab);
+        CPUs, memory, and wall time use this module&apos;s own configured resource request, also editable
+        there. GRES scales with the GPU count you choose below. Your account and notification email are
+        pulled automatically, from your core account.
       </p>
 
       <label className={styles.field}>

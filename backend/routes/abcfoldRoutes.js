@@ -20,20 +20,27 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
-// "no settings saved yet" vs "existing settings". Cluster resources (and
-// the available-partitions list) are NOT here - they come from the Slurm
-// module via backend/services/slurmClient.js. Account, email, and the
-// output-directory base aren't here either, all for the same reason: they
-// come straight from coreApi at request time (req.user.username,
-// coreApi.listUsers() for email, coreApi.getUserWorkspacePath() for the
-// workspace path), so there's nothing to store in a per-user settings row
-// for them - see getRequestContext() below.
+// "no settings saved yet" vs "existing settings". default_partition/
+// default_cpus_per_task/default_mem/default_time are this module's OWN
+// resource request - not dependent on any admin having configured
+// anything on the Slurm module's side (see resolveClusterResources()
+// below for how the actual partition used gets cross-checked against
+// live cluster detection). Account, email, and the output-directory base
+// aren't here either, for a different reason: they come straight from
+// coreApi at request time (req.user.username, coreApi.listUsers() for
+// email, coreApi.getUserWorkspacePath() for the workspace path), so
+// there's nothing to store in a per-user settings row for them - see
+// getRequestContext() below.
 const DEFAULT_SETTINGS = {
   // Matches a real, known-working reference script for this cluster
   // (a colleague's prot1_abcfold.slurm).
   slurm_mail_type: 'BEGIN,END,FAIL',
   env_manager: 'micromamba',
   env_name: 'abcfold',
+  default_partition: 'gpu',
+  default_cpus_per_task: 8,
+  default_mem: '64G',
+  default_time: '24:00:00',
   default_mmseqs2: 1,
   default_templates: 0,
   default_no_visuals: 0
@@ -60,44 +67,59 @@ function isSafeRelativePath(p) {
 // email: req.user itself has no email field, but coreApi.listUsers()
 // (system-wide list, {id, username, email, ...} per entry) does - find the
 // entry matching req.user.id to get the current user's own email.
-// resourceProfile: from the Slurm module via slurmClient.getResourceProfile()
-// (coreApi.callModule() under the hood) - null if no Slurm module is
-// installed, it couldn't answer right now, OR (status 403) the calling
-// user isn't a registered Slurm user at all - a real, distinct, per-user
-// rejection (docs/MFF-Module-SLURM_slurm-config.md's "Access gate"), not
-// the same thing as "unreachable". slurmError carries which one it was,
-// so callers can show an accurate message instead of a blanket "not
-// reachable" for a problem that's actually about this specific user's own
-// Slurm access. This is admin-configured policy keyed by gpuCount
-// (partition/gres/cpus/mem/time an admin decided for "a job asking for N
-// GPUs") - a user doesn't pick a partition directly, they pick how many
-// GPUs they want and this resolves the rest.
 // workspace: coreApi.getUserWorkspacePath(req.user) - { active, path, reason }.
 // active:false (not_configured on this deployment, or forbidden - this
 // user's own workspace_storage_enabled checkbox in Users & Groups is off,
 // or a filesystem error) means this module has nowhere to write job output,
 // so job creation and submission are both refused - see POST /jobs and
 // /jobs/:id/submit below.
-async function getRequestContext(coreApi, req, gpuCount = 1) {
+async function getRequestContext(coreApi, req) {
   const account = req.user.username;
   const users = await coreApi.listUsers();
   const currentUser = users.find(u => u.id === req.user.id);
   const email = currentUser ? currentUser.email : undefined;
-
-  const profileResult = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, gpuCount);
-  const resourceProfile = profileResult.data;
-  // slurmErrorStatus/slurmErrorMessage carry callModule()'s own raw status/
-  // error straight through - not just a no_slurm_access/unreachable guess -
-  // so a real status code (404 route not found, 500 internal error,
-  // undefined/network-level for a genuine connection failure) is visible
-  // to whoever is debugging, instead of everything non-403 being flattened
-  // into one vague "unreachable".
-  const slurmError = profileResult.status === 403 ? 'no_slurm_access' : (profileResult.error ? 'unreachable' : null);
-  const slurmErrorStatus = profileResult.status;
-  const slurmErrorMessage = profileResult.error;
   const workspace = await coreApi.getUserWorkspacePath(req.user);
 
-  return { account, email, resourceProfile, slurmError, slurmErrorStatus, slurmErrorMessage, workspace };
+  return { account, email, workspace };
+}
+
+// Resolves the partition + gres a job's sbatch script should request.
+// partition comes from live cluster detection (slurmClient.listGpuPartitions() -
+// no admin configuration needed at all, see docs/MFF-Module-SLURM_slurm-config.md:
+// "Detection/stats... work without any of this"). Real detected data on
+// this cluster has shown more than one partition reporting gpusPerNode > 0
+// at once (e.g. both "cpu" and "gpu") - picking blindly by array order
+// would risk landing on the wrong one depending on how the Slurm module
+// happens to order its response, so this prefers whichever GPU-capable
+// partition's name actually matches settings.default_partition, and only
+// falls back to array order if no name match exists. If detection comes
+// back with no GPU-capable partition at all (the call failed, or this
+// cluster genuinely has none), this falls through to
+// settings.default_partition as a plain string - this module owns a real
+// resource request outright, it doesn't have to wait on Slurm-side data
+// to produce a submittable script. gres is never looked up, always
+// computed directly from the GPU count the user actually asked for.
+// slurmError/slurmErrorStatus/slurmErrorMessage: partitionsResult's own
+// status/error straight through - status 403 means this specific user
+// isn't a registered Slurm user at all (docs/MFF-Module-SLURM_slurm-config.md's
+// "Access gate"), a real per-user rejection, distinct from every other
+// non-2xx/network failure ("unreachable"). Only affects the live
+// partitions list and the partition pick's accuracy - it never blocks
+// job creation, since default_partition always provides a real value.
+async function resolveClusterResources(coreApi, req, settings, gpuCount) {
+  const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
+  const partitions = partitionsResult.data;
+  const slurmError = partitionsResult.status === 403 ? 'no_slurm_access' : (partitionsResult.error ? 'unreachable' : null);
+  const slurmErrorStatus = partitionsResult.status;
+  const slurmErrorMessage = partitionsResult.error;
+
+  const gpuPartitions = partitions.filter(p => p.gpusPerNode > 0);
+  const preferredMatch = gpuPartitions.find(p => p.name === settings.default_partition);
+  const chosenPartition = preferredMatch || gpuPartitions[0];
+  const partition = chosenPartition ? chosenPartition.name : settings.default_partition;
+  const gres = `gpu:${gpuCount}`;
+
+  return { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage };
 }
 
 // Shared by GET, PUT, and POST /settings/preview - normalizes an arbitrary
@@ -119,21 +141,9 @@ function normalizeSettings(body) {
 // resources) and a preview of the sbatch script those settings would
 // currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
-  const { account, email, resourceProfile, slurmError, slurmErrorStatus, slurmErrorMessage, workspace } = await getRequestContext(coreApi, req);
-  const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
-  const partitions = partitionsResult.data;
-
-  // getRequestContext()'s slurmError only reflects the resource-profile
-  // call - this endpoint makes a SECOND, independent call (partitions)
-  // that can fail on its own. Without this, a failing partitions call
-  // while resource-profile happens to succeed (or vice versa) would get
-  // silently swallowed and shown as "nothing configured" instead of the
-  // real error - the exact same conflation bug already fixed once for a
-  // single call, reintroduced by only ever checking one of the two.
-  const partitionsError = partitionsResult.status === 403 ? 'no_slurm_access' : (partitionsResult.error ? 'unreachable' : null);
-  const combinedSlurmError = slurmError || partitionsError;
-  const combinedSlurmErrorStatus = slurmError ? slurmErrorStatus : partitionsResult.status;
-  const combinedSlurmErrorMessage = slurmError ? slurmErrorMessage : partitionsResult.error;
+  const { account, email, workspace } = await getRequestContext(coreApi, req);
+  const { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage } =
+    await resolveClusterResources(coreApi, req, settings, 1);
 
   const previewSlug = 'preview';
   const previewCommand = buildAbcfoldCommand({
@@ -151,12 +161,12 @@ async function buildSettingsResponse(coreApi, req, settings) {
     outputDir: ABCFOLD_OUTPUT_SUBDIR,
     account,
     email,
-    resourceProfile
+    resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
   });
 
   return {
-    ...settings, account, email, resourceProfile,
-    slurmError: combinedSlurmError, slurmErrorStatus: combinedSlurmErrorStatus, slurmErrorMessage: combinedSlurmErrorMessage,
+    ...settings, account, email, partition, gres,
+    slurmError, slurmErrorStatus, slurmErrorMessage,
     workspace, partitions, sbatchPreview
   };
 }
@@ -271,13 +281,14 @@ module.exports = function buildRouter(coreApi) {
 
     const conn = await coreApi.pool.getConnection();
     try {
-      const { account, email, resourceProfile, workspace } = await getRequestContext(coreApi, req, requestedGpuCount);
+      const { account, email, workspace } = await getRequestContext(coreApi, req);
       if (!workspace.active) {
         return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
       }
 
       const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
       const settings = settingsRows[0] || DEFAULT_SETTINGS;
+      const { partition, gres } = await resolveClusterResources(coreApi, req, settings, requestedGpuCount);
 
       const seeds = (modelSeeds && modelSeeds.length > 0) ? modelSeeds : [1];
       const af3Input = buildAf3Input({ name, sequences, modelSeeds: seeds });
@@ -322,7 +333,8 @@ module.exports = function buildRouter(coreApi) {
       });
 
       const sbatchScript = buildSbatchScript({
-        slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, account, email, resourceProfile
+        slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, account, email,
+        resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
       });
 
       const result = await conn.query(

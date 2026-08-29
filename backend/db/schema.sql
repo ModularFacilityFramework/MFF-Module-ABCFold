@@ -13,15 +13,23 @@
 -- throwaway <id>_dev database instead - a separate, non-interacting system.
 
 -- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
--- defaults only - cluster resources (partition/gres/cpus/mem/time) come
--- from the Slurm module via backend/services/slurmClient.js
--- (coreApi.callModule() under the hood - see docs/MFF-Core_module-core-api.md),
--- account/email both come straight from coreApi at request time
--- (req.user.username, coreApi.listUsers() for email), and each job's output
--- directory comes from coreApi.getUserWorkspacePath(req.user) - none of the
--- three is cached in this module's own table. If that workspace isn't
--- active for a user (see abcfoldRoutes.js's POST /jobs and /jobs/:id/submit),
--- this module refuses to create or submit jobs for them at all.
+-- resource request outright: default_partition/default_cpus_per_task/
+-- default_mem/default_time are this module's own settings for what an
+-- ABCFold job actually needs to run (matching a real, known-working
+-- reference script for this cluster - a colleague's prot1_abcfold.slurm), not
+-- something dependent on an admin having configured anything on the
+-- Slurm module's side. The GRES request is computed at job-creation time
+-- from the requested GPU count (gpu:<count>), and the partition actually
+-- used is cross-checked against backend/services/slurmClient.js's
+-- listGpuPartitions() (live cluster detection, no admin config needed -
+-- see docs/MFF-Module-SLURM_slurm-config.md), falling back to
+-- default_partition only if that detection comes back empty. account/email
+-- both come straight from coreApi at request time (req.user.username,
+-- coreApi.listUsers() for email), and each job's output directory comes
+-- from coreApi.getUserWorkspacePath(req.user) - neither is cached in this
+-- module's own table. If that workspace isn't active for a user (see
+-- abcfoldRoutes.js's POST /jobs and /jobs/:id/submit), this module
+-- refuses to create or submit jobs for them at all.
 CREATE TABLE IF NOT EXISTS abcfold_settings (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
@@ -31,6 +39,12 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   -- migrations, ever, and a free-form default is easier to extend later.
   env_manager VARCHAR(20) NOT NULL DEFAULT 'micromamba',
   env_name VARCHAR(255) NOT NULL DEFAULT 'abcfold',
+  -- Matches a real, known-working reference script for this cluster
+  -- (a colleague's prot1_abcfold.slurm).
+  default_partition VARCHAR(100) NOT NULL DEFAULT 'gpu',
+  default_cpus_per_task INT NOT NULL DEFAULT 8,
+  default_mem VARCHAR(20) NOT NULL DEFAULT '64G',
+  default_time VARCHAR(20) NOT NULL DEFAULT '24:00:00',
   default_mmseqs2 TINYINT(1) NOT NULL DEFAULT 1,
   default_templates TINYINT(1) NOT NULL DEFAULT 0,
   default_no_visuals TINYINT(1) NOT NULL DEFAULT 0,
