@@ -11,14 +11,22 @@
 // { ok: false, status, error } uniformly - so none of these wrappers need
 // try/catch either, they just check r.ok.
 
+// Both of these used to collapse every failure (module not installed,
+// network error, and a 403 "you're not a registered Slurm user" - a real,
+// distinct, per-user rejection documented in
+// docs/MFF-Module-SLURM_slurm-config.md's "Access gate") into a bare
+// null/[] - so the UI could only ever say "not reachable", even when the
+// real reason was "this specific person has no Slurm access", which has
+// nothing to do with reachability. Now they return status/error too, so
+// callers (abcfoldRoutes.js's getRequestContext) can tell those apart.
 async function getResourceProfile(coreApi, token, gpuCount) {
   const r = await coreApi.callModule(token, 'slurm', 'GET', '/external/resource-profile', { params: { gpuCount } });
-  return r.ok ? r.data : null;
+  return r.ok ? { data: r.data, status: 200, error: null } : { data: null, status: r.status, error: r.error };
 }
 
 async function listGpuPartitions(coreApi, token) {
   const r = await coreApi.callModule(token, 'slurm', 'GET', '/external/gpu-partitions');
-  return r.ok ? r.data : [];
+  return r.ok ? { data: r.data, status: 200, error: null } : { data: [], status: r.status, error: r.error };
 }
 
 // workDir must already exist on disk and already contain a submit.sh

@@ -62,10 +62,16 @@ function isSafeRelativePath(p) {
 // entry matching req.user.id to get the current user's own email.
 // resourceProfile: from the Slurm module via slurmClient.getResourceProfile()
 // (coreApi.callModule() under the hood) - null if no Slurm module is
-// installed, or it couldn't answer right now. This is admin-configured
-// policy keyed by gpuCount (partition/gres/cpus/mem/time an admin decided
-// for "a job asking for N GPUs") - a user doesn't pick a partition
-// directly, they pick how many GPUs they want and this resolves the rest.
+// installed, it couldn't answer right now, OR (status 403) the calling
+// user isn't a registered Slurm user at all - a real, distinct, per-user
+// rejection (docs/MFF-Module-SLURM_slurm-config.md's "Access gate"), not
+// the same thing as "unreachable". slurmError carries which one it was,
+// so callers can show an accurate message instead of a blanket "not
+// reachable" for a problem that's actually about this specific user's own
+// Slurm access. This is admin-configured policy keyed by gpuCount
+// (partition/gres/cpus/mem/time an admin decided for "a job asking for N
+// GPUs") - a user doesn't pick a partition directly, they pick how many
+// GPUs they want and this resolves the rest.
 // workspace: coreApi.getUserWorkspacePath(req.user) - { active, path, reason }.
 // active:false (not_configured on this deployment, or forbidden - this
 // user's own workspace_storage_enabled checkbox in Users & Groups is off,
@@ -78,10 +84,14 @@ async function getRequestContext(coreApi, req, gpuCount = 1) {
   const currentUser = users.find(u => u.id === req.user.id);
   const email = currentUser ? currentUser.email : undefined;
 
-  const resourceProfile = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, gpuCount);
+  const profileResult = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, gpuCount);
+  const resourceProfile = profileResult.data;
+  const slurmError = profileResult.status === 403
+    ? 'no_slurm_access'
+    : (profileResult.error ? 'unreachable' : null);
   const workspace = await coreApi.getUserWorkspacePath(req.user);
 
-  return { account, email, resourceProfile, workspace };
+  return { account, email, resourceProfile, slurmError, workspace };
 }
 
 // Shared by GET, PUT, and POST /settings/preview - normalizes an arbitrary
@@ -103,8 +113,9 @@ function normalizeSettings(body) {
 // resources) and a preview of the sbatch script those settings would
 // currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
-  const { account, email, resourceProfile, workspace } = await getRequestContext(coreApi, req);
-  const partitions = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
+  const { account, email, resourceProfile, slurmError, workspace } = await getRequestContext(coreApi, req);
+  const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
+  const partitions = partitionsResult.data;
 
   const previewSlug = 'preview';
   const previewCommand = buildAbcfoldCommand({
@@ -125,7 +136,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     resourceProfile
   });
 
-  return { ...settings, account, email, resourceProfile, workspace, partitions, sbatchPreview };
+  return { ...settings, account, email, resourceProfile, slurmError, workspace, partitions, sbatchPreview };
 }
 
 module.exports = function buildRouter(coreApi) {

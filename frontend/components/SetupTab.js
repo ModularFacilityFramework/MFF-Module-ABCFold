@@ -80,16 +80,23 @@ function SetupTab({ coreApi }) {
   if (!form) return <div className={styles.errorBanner}>{error || 'Failed to load settings'}</div>;
 
   const workspace = form.workspace || { active: false, path: null, reason: null };
+  // 'no_slurm_access': this specific user isn't registered as a Slurm user
+  // at all (checked against sacctmgr on the Slurm module's side) - a
+  // per-user permission fact, not the same thing as the module being down.
+  // 'unreachable': anything else (not installed, network error, timeout).
+  const slurmMessage = form.slurmError === 'no_slurm_access'
+    ? "You don't have Slurm access - ask an administrator to register your account with Slurm."
+    : 'The Slurm module is not reachable right now.';
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
         Cluster resources (partition, GPU, CPUs, memory, wall time) below are admin-configured policy,
         pulled automatically from the Slurm module for a 1-GPU job as a preview (choose a different GPU
-        count in the Run tab for an actual job). If the fields below are blank, the Slurm module isn&apos;t
-        reachable from here right now — generated sbatch scripts will show clearly-marked placeholders
-        instead of failing silently. Account, email, and each job&apos;s output directory are also pulled
-        automatically, from your core account and core-provisioned workspace.
+        count in the Run tab for an actual job). If the fields below are blank: {slurmMessage} Generated
+        sbatch scripts will show clearly-marked placeholders instead of failing silently. Account, email,
+        and each job&apos;s output directory are also pulled automatically, from your core account and
+        core-provisioned workspace.
       </p>
 
       {!workspace.active && (
@@ -163,7 +170,7 @@ function SetupTab({ coreApi }) {
               type="text"
               value={(form.resourceProfile && form.resourceProfile[field.key]) ?? ''}
               disabled
-              placeholder="Slurm module not reachable"
+              placeholder={slurmMessage}
             />
           </label>
         ))}
@@ -194,7 +201,7 @@ function SetupTab({ coreApi }) {
           </table>
         </div>
       ) : (
-        <p className={styles.empty}>Empty because the Slurm module isn&apos;t reachable from here right now.</p>
+        <p className={styles.empty}>{slurmMessage}</p>
       )}
 
       {error && <p className={styles.fieldError}>{error}</p>}
