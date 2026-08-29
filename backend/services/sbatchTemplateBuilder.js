@@ -1,10 +1,11 @@
-// Builds the sbatch script text for a job draft. This module never writes
-// either the script or its input JSON to a filesystem itself - both get
-// sent as content to the Slurm module's own /external/jobs endpoint
-// (backend/services/slurmClient.js's submitJob(), built on
-// coreApi.callModule()), which places them on the actual cluster
-// filesystem. The script references its input JSON by a relative filename
-// (matching the filename submitJob sends alongside it).
+// Builds the sbatch script text for a job draft. abcfoldRoutes.js's POST
+// /jobs/:id/submit writes this text to disk itself, as workDir/submit.sh -
+// the Slurm module requires workDir to already exist with that exact
+// script (and any input files) in place before it will submit it
+// (docs/MFF-Module-SLURM_slurm-config.md); it never touches the filesystem
+// itself. sbatch runs the job with workDir as its cwd (`sbatch --chdir`),
+// so this script's own relative paths (input JSON, outputDir) resolve
+// against workDir with no absolute paths needed.
 
 // ABCFold is single-GPU, single-node by its own fixed nature - never
 // requested from anywhere, never user-configurable. Everything else

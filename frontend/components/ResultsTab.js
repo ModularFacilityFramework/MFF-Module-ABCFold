@@ -101,12 +101,12 @@ function ResultsTab({ coreApi }) {
   }
 
   function downloadFile(filename) {
-    api.get(`/abcfold/jobs/${selectedJob.id}/files/${filename}`, { responseType: 'blob' })
+    api.get(`/abcfold/jobs/${selectedJob.id}/download`, { params: { file: filename }, responseType: 'blob' })
       .then(res => {
         const url = window.URL.createObjectURL(new Blob([res.data]));
         const a = document.createElement('a');
         a.href = url;
-        a.download = filename;
+        a.download = filename.split('/').pop();
         document.body.appendChild(a);
         a.click();
         a.remove();
