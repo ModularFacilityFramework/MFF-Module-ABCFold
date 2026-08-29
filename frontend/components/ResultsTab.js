@@ -1,21 +1,25 @@
-// Results tab - lists job drafts and shows the generated AF3 input JSON,
-// abcfold command, and sbatch script for one. No job here has actually been
-// submitted to Slurm - coreApi has no submission hand-off to a Slurm module
-// yet, so every job stays a draft (see backend/routes/abcfoldRoutes.js's
-// POST /jobs).
+// Results tab - lists job drafts, submits them to Slurm, and shows live
+// status/files once submitted. Submission goes through
+// backend/routes/abcfoldRoutes.js's POST /jobs/:id/submit
+// (backend/services/slurmClient.js, built on coreApi.callModule() - see
+// docs/MFF-Core_module-core-api.md's callModule section) - it fails with a
+// clear error if no Slurm module is installed/reachable, rather than
+// pretending to work.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/ResultsTab.module.css';
 
 // Chip color by status intent, per core's Module UI Guide (green/red/info/
-// neutral - not invented). Only 'draft' exists today (no submission path
-// yet), but this stays ready for a future Slurm module writing back real
-// statuses without needing a restyle.
+// neutral). 'draft'/'SUBMITTED' are this module's own states; the rest are
+// the Slurm module's own state vocabulary, passed through verbatim from
+// GET /jobs/:id/status - not invented here.
 const STATUS_COLORS = {
   draft: '#6c757d',
-  queued: '#17a2b8',
-  running: '#17a2b8',
-  completed: '#28a745',
-  failed: '#dc3545'
+  SUBMITTED: '#17a2b8',
+  PENDING: '#6c757d',
+  RUNNING: '#17a2b8',
+  COMPLETED: '#28a745',
+  FAILED: '#dc3545',
+  CANCELLED: '#dc3545'
 };
 
 function ResultsTab({ coreApi }) {
@@ -25,6 +29,15 @@ function ResultsTab({ coreApi }) {
   const [error, setError] = useState('');
   const [selectedJob, setSelectedJob] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [statusInfo, setStatusInfo] = useState(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState('');
+  const [files, setFiles] = useState([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState('');
 
   function loadJobs() {
     setLoading(true);
@@ -36,12 +49,67 @@ function ResultsTab({ coreApi }) {
 
   useEffect(loadJobs, [api]);
 
+  function refreshStatus(id) {
+    setStatusLoading(true);
+    setStatusError('');
+    api.get(`/abcfold/jobs/${id}/status`)
+      .then(res => setStatusInfo(res.data))
+      .catch(err => setStatusError(err.response?.data?.message || err.message))
+      .finally(() => setStatusLoading(false));
+  }
+
+  function refreshFiles(id) {
+    setFilesLoading(true);
+    setFilesError('');
+    api.get(`/abcfold/jobs/${id}/files`)
+      .then(res => setFiles(res.data))
+      .catch(err => setFilesError(err.response?.data?.message || err.message))
+      .finally(() => setFilesLoading(false));
+  }
+
   function viewJob(id) {
     setDetailLoading(true);
+    setSubmitError('');
+    setStatusInfo(null);
+    setFiles([]);
     api.get(`/abcfold/jobs/${id}`)
-      .then(res => setSelectedJob(res.data))
+      .then(res => {
+        setSelectedJob(res.data);
+        if (res.data.status !== 'draft') {
+          refreshStatus(id);
+          refreshFiles(id);
+        }
+      })
       .catch(err => setError(err.message))
       .finally(() => setDetailLoading(false));
+  }
+
+  function submitJob() {
+    setSubmitting(true);
+    setSubmitError('');
+    api.post(`/abcfold/jobs/${selectedJob.id}/submit`)
+      .then(res => {
+        setSelectedJob(res.data);
+        refreshStatus(res.data.id);
+        refreshFiles(res.data.id);
+      })
+      .catch(err => setSubmitError(err.response?.data?.message || err.message))
+      .finally(() => setSubmitting(false));
+  }
+
+  function downloadFile(filename) {
+    api.get(`/abcfold/jobs/${selectedJob.id}/files/${filename}`, { responseType: 'blob' })
+      .then(res => {
+        const url = window.URL.createObjectURL(new Blob([res.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      })
+      .catch(() => setFilesError('Failed to download file'));
   }
 
   function statusBadge(status) {
@@ -53,16 +121,61 @@ function ResultsTab({ coreApi }) {
   }
 
   if (selectedJob) {
+    const isDraft = selectedJob.status === 'draft';
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
         <h4>{selectedJob.name}</h4>
         {statusBadge(selectedJob.status)}
 
-        <p className={styles.submissionNote}>
-          Job submission to Slurm isn&apos;t available yet — it depends on a separate Slurm module that hasn&apos;t
-          been installed. This draft records exactly what would be submitted once that module is available.
-        </p>
+        {isDraft ? (
+          <>
+            <p className={styles.submissionNote}>
+              This job hasn&apos;t been submitted yet. Submitting requires a Slurm module to be
+              installed and reachable — if it isn&apos;t, submission will fail with an error below rather
+              than silently doing nothing.
+            </p>
+            <button type="button" className={styles.submitButton} onClick={submitJob} disabled={submitting}>
+              {submitting ? 'Submitting...' : 'Submit to Slurm'}
+            </button>
+            {submitError && <p className={styles.fieldError}>{submitError}</p>}
+          </>
+        ) : (
+          <>
+            <h5>Slurm status</h5>
+            <button type="button" className={styles.refreshButton} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
+              {statusLoading ? 'Refreshing...' : 'Refresh status'}
+            </button>
+            {statusError && <p className={styles.fieldError}>{statusError}</p>}
+            {statusInfo && (
+              <dl className={styles.statusGrid}>
+                <dt>State</dt><dd>{statusInfo.state}</dd>
+                {statusInfo.reason && <><dt>Reason</dt><dd>{statusInfo.reason}</dd></>}
+                {statusInfo.exitCode !== undefined && <><dt>Exit code</dt><dd>{statusInfo.exitCode}</dd></>}
+                {statusInfo.submittedAt && <><dt>Submitted</dt><dd>{new Date(statusInfo.submittedAt).toLocaleString()}</dd></>}
+                {statusInfo.startedAt && <><dt>Started</dt><dd>{new Date(statusInfo.startedAt).toLocaleString()}</dd></>}
+                {statusInfo.endedAt && <><dt>Ended</dt><dd>{new Date(statusInfo.endedAt).toLocaleString()}</dd></>}
+              </dl>
+            )}
+
+            <h5>Files</h5>
+            {filesError && <p className={styles.fieldError}>{filesError}</p>}
+            {filesLoading ? (
+              <p className={styles.loading}>Loading...</p>
+            ) : files.length === 0 ? (
+              <p className={styles.empty}>No files yet.</p>
+            ) : (
+              <ul className={styles.fileList}>
+                {files.map(f => (
+                  <li key={f}>
+                    <span>{f}</span>
+                    <button type="button" className={styles.viewButton} onClick={() => downloadFile(f)}>Download</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
 
         <h5>Input JSON</h5>
         <pre className={styles.pre}>{selectedJob.input_json}</pre>

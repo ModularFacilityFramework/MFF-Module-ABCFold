@@ -1,10 +1,10 @@
-// Builds the sbatch script text for a job draft. Neither this script nor
-// the input JSON it references is written to any real filesystem by this
-// module - there is no shared filesystem/exec path available yet, since
-// coreApi has no job-submission hand-off to a Slurm module yet either (no
-// coreApi.slurm.*, no shared job-queue table). The script references its
-// input JSON by a relative filename; place the two files alongside each
-// other before actually submitting this script once that path exists.
+// Builds the sbatch script text for a job draft. This module never writes
+// either the script or its input JSON to a filesystem itself - both get
+// sent as content to the Slurm module's own /external/jobs endpoint
+// (backend/services/slurmClient.js's submitJob(), built on
+// coreApi.callModule()), which places them on the actual cluster
+// filesystem. The script references its input JSON by a relative filename
+// (matching the filename submitJob sends alongside it).
 
 // ABCFold is single-GPU, single-node by its own fixed nature - never
 // requested from anywhere, never user-configurable. Everything else
@@ -12,8 +12,8 @@
 // constant like this, because those are per-Slurm-installation facts (which
 // partition has GPUs, this cluster's own --gres syntax, a sane CPU-per-task
 // ratio, reasonable mem/walltime) this module has no business knowing - see
-// the resourceProfile fallback branch below, which stays absent until a
-// future Slurm module can supply it via coreApi.
+// the resourceProfile fallback branch below, fetched via
+// backend/services/slurmClient.js's getResourceProfile().
 const NODES = 1;
 const NTASKS = 1;
 
@@ -41,9 +41,9 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account,
     );
   } else {
     lines.push(
-      '# Cluster resource profile not available yet - this module has no coreApi',
-      '# method to look up this cluster\'s partition/GPU syntax/CPU/mem/time',
-      '# limits from a Slurm module (that lookup does not exist in coreApi yet).',
+      '# Cluster resource profile not available - either no Slurm module is',
+      '# installed, or it could not answer this partition/GPU/CPU/mem/time',
+      '# lookup right now (see backend/services/slurmClient.js).',
       '# The placeholders below WILL make sbatch reject this script outright -',
       '# that is deliberate, so a blind hand-submission fails loudly instead of',
       '# silently landing on the wrong partition/GPU.',
@@ -55,10 +55,9 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account,
     );
   }
 
-  lines.push(
-    `#SBATCH --output=${outputDir}/${slug}_%j.out`,
-    `#SBATCH --error=${outputDir}/${slug}_%j.err`
-  );
+  // No --output/--error here on purpose - the Slurm module always writes
+  // fixed slurm.out/slurm.err in the job's own working directory regardless
+  // of what this script says, so setting these would just be ignored.
 
   if (email) {
     lines.push(`#SBATCH --mail-user=${email}`);
