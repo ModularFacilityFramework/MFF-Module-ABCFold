@@ -84,20 +84,38 @@ function SetupTab({ coreApi }) {
   // at all (checked against sacctmgr on the Slurm module's side) - a
   // per-user permission fact, not the same thing as the module being down.
   // 'unreachable': anything else (not installed, network error, timeout).
+  // slurmShort is a short label for the individual field placeholders
+  // (small inputs, no room for detail); slurmMessage is the full version,
+  // shown once in a banner - a vague "not reachable" with no detail is
+  // useless for diagnosing which of "not installed", "core can't reach
+  // it", or "some other error" is actually happening, so whoever's
+  // looking at this screen shouldn't have to go dig the real value out
+  // of a network tab or an API response no one's looking at.
+  const slurmShort = form.slurmError === 'no_slurm_access' ? 'No Slurm access' : 'Slurm module not reachable';
   const slurmMessage = form.slurmError === 'no_slurm_access'
     ? "You don't have Slurm access - ask an administrator to register your account with Slurm."
     : 'The Slurm module is not reachable right now.';
+  const slurmDetail = (form.slurmErrorStatus || form.slurmErrorMessage)
+    ? `status: ${form.slurmErrorStatus ?? 'none'}, error: ${form.slurmErrorMessage || 'none'}`
+    : null;
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
         Cluster resources (partition, GPU, CPUs, memory, wall time) below are admin-configured policy,
         pulled automatically from the Slurm module for a 1-GPU job as a preview (choose a different GPU
-        count in the Run tab for an actual job). If the fields below are blank: {slurmMessage} Generated
-        sbatch scripts will show clearly-marked placeholders instead of failing silently. Account, email,
-        and each job&apos;s output directory are also pulled automatically, from your core account and
-        core-provisioned workspace.
+        count in the Run tab for an actual job). If the fields below are blank, the Slurm module isn&apos;t
+        reachable from here right now — generated sbatch scripts will show clearly-marked placeholders
+        instead of failing silently. Account, email, and each job&apos;s output directory are also pulled
+        automatically, from your core account and core-provisioned workspace.
       </p>
+
+      {form.slurmError && (
+        <p className={styles.errorBanner}>
+          {slurmMessage}
+          {slurmDetail && <><br /><code>{slurmDetail}</code></>}
+        </p>
+      )}
 
       {!workspace.active && (
         <p className={styles.errorBanner}>
@@ -170,7 +188,7 @@ function SetupTab({ coreApi }) {
               type="text"
               value={(form.resourceProfile && form.resourceProfile[field.key]) ?? ''}
               disabled
-              placeholder={slurmMessage}
+              placeholder={slurmShort}
             />
           </label>
         ))}
