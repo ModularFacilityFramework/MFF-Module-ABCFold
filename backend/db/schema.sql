@@ -25,7 +25,7 @@
 CREATE TABLE IF NOT EXISTS abcfold_settings (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
-  slurm_mail_type VARCHAR(50) NOT NULL DEFAULT '',
+  slurm_mail_type VARCHAR(50) NOT NULL DEFAULT 'BEGIN,END,FAIL',
   -- 'micromamba' or 'conda' - which environment manager activates env_name
   -- in the generated sbatch script. Not an ENUM: this file has no
   -- migrations, ever, and a free-form default is easier to extend later.

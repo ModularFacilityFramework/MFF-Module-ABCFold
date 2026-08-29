@@ -18,7 +18,9 @@ const slurmClient = require('../services/slurmClient');
 // workspace path), so there's nothing to store in a per-user settings row
 // for them - see getRequestContext() below.
 const DEFAULT_SETTINGS = {
-  slurm_mail_type: '',
+  // Matches a real, known-working reference script for this cluster
+  // (a colleague's prot1_abcfold.slurm).
+  slurm_mail_type: 'BEGIN,END,FAIL',
   env_manager: 'micromamba',
   env_name: 'abcfold',
   default_mmseqs2: 1,
