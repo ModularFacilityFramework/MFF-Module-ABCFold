@@ -2,10 +2,21 @@
 // register() in ../index.js and down to here) - never via a relative require
 // into an mff-core checkout. See docs/MFF-Core_module-core-api.md for the full contract.
 const express = require('express');
+const fs = require('fs').promises;
+const path = require('path');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
+
+// Fixed filename the Slurm module requires inside workDir before it will
+// submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
+// side - not this module's choice, see docs/MFF-Module-SLURM_slurm-config.md).
+const SUBMIT_SCRIPT_FILENAME = 'submit.sh';
+// Relative subfolder (inside workDir) the abcfold CLI itself writes its
+// predicted structures into - just an argument to `abcfold`, unrelated to
+// workDir's own existence, which the Slurm module already requires.
+const ABCFOLD_OUTPUT_SUBDIR = 'output';
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
@@ -32,6 +43,16 @@ const ENV_MANAGERS = ['micromamba', 'conda'];
 
 function slugify(text) {
   return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'job';
+}
+
+// A relative path is safe to join onto workDir if every one of its segments
+// is a plain name (letters/digits/./-/_ as characters, never a whole
+// segment of "." or ".."). Rejects absolute paths and any path-traversal
+// attempt, while still allowing one level of nesting for files the abcfold
+// CLI writes into its own output/ subfolder (see ABCFOLD_OUTPUT_SUBDIR).
+function isSafeRelativePath(p) {
+  if (!p || path.isAbsolute(p)) return false;
+  return p.split('/').every(seg => seg.length > 0 && seg !== '.' && seg !== '..' && /^[\w.-]+$/.test(seg));
 }
 
 // account: req.user.username, documented in docs/MFF-Core_module-core-api.md
@@ -86,13 +107,9 @@ async function buildSettingsResponse(coreApi, req, settings) {
   const partitions = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
 
   const previewSlug = 'preview';
-  // Real jobs land under module-ABCFold/J<jobNumber> - see POST /jobs. No
-  // real job exists yet here, so the preview just shows the module's own
-  // subfolder without a job number.
-  const previewOutputDir = workspace.active ? `${workspace.path}/module-ABCFold`.replace(/\/+/g, '/') : '.';
   const previewCommand = buildAbcfoldCommand({
     inputJsonFilename: `${previewSlug}.input.json`,
-    outputDir: previewOutputDir,
+    outputDir: ABCFOLD_OUTPUT_SUBDIR,
     models: ['alphafold3'],
     mmseqs2: !!settings.default_mmseqs2,
     templates: !!settings.default_templates,
@@ -102,7 +119,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     slug: previewSlug,
     settings,
     abcfoldCommand: previewCommand,
-    outputDir: previewOutputDir,
+    outputDir: ABCFOLD_OUTPUT_SUBDIR,
     account,
     email,
     resourceProfile
@@ -236,8 +253,8 @@ module.exports = function buildRouter(coreApi) {
 
       // Per-owner sequential number (1, 2, 3, ...), not the row's own global
       // id - shown to the user as "J<jobNumber>" and used to name this job's
-      // own output folder, under this module's own subfolder of the user's
-      // core workspace (workspace.path is just the user's raw core-provisioned
+      // own workDir, under this module's own subfolder of the user's core
+      // workspace (workspace.path is just the user's raw core-provisioned
       // directory - core has no notion of "module-ABCFold" inside it).
       const numberRows = await conn.query(
         'SELECT COALESCE(MAX(job_number), 0) + 1 AS nextNumber FROM abcfold_jobs WHERE owner_id = ?',
@@ -246,13 +263,19 @@ module.exports = function buildRouter(coreApi) {
       const jobNumber = numberRows[0].nextNumber;
 
       const slug = `${slugify(name)}-${Date.now()}`;
-      const outputDir = (outputDirOverride && outputDirOverride.trim())
+      // workDir: the real, absolute directory this job's submit.sh + input
+      // JSON get written into at submit time (see POST /jobs/:id/submit),
+      // and what gets handed to the Slurm module as workDir - it must
+      // already exist with those files in place before that module will
+      // touch it (docs/MFF-Module-SLURM_slurm-config.md). Not created here
+      // yet - job creation is still just a draft, no files exist until submit.
+      const workDir = (outputDirOverride && outputDirOverride.trim())
         || `${workspace.path}/module-ABCFold/J${jobNumber}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
       const abcfoldCommand = buildAbcfoldCommand({
         inputJsonFilename,
-        outputDir,
+        outputDir: ABCFOLD_OUTPUT_SUBDIR,
         models,
         mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
         templates: templates !== undefined ? !!templates : !!settings.default_templates,
@@ -265,13 +288,15 @@ module.exports = function buildRouter(coreApi) {
         noVisuals: noVisuals !== undefined ? !!noVisuals : !!settings.default_no_visuals
       });
 
-      const sbatchScript = buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account, email, resourceProfile });
+      const sbatchScript = buildSbatchScript({
+        slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, account, email, resourceProfile
+      });
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
           (owner_id, job_number, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
          VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, models.join(','), outputDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
+        [req.user.id, jobNumber, name, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
       );
 
       const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);
@@ -283,17 +308,18 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs/:id/submit - hands a draft's script + input off
+  // POST /api/abcfold/jobs/:id/submit - writes this job's submit.sh + input
+  // JSON onto disk at its own workDir (job.output_dir), then hands workDir
   // to the Slurm module for real submission (slurmClient.submitJob(), built
-  // on coreApi.callModule()). userWorkspacePath comes from
-  // coreApi.getUserWorkspacePath(req.user) - a real, core-provisioned
-  // per-user directory (see docs/MFF-Core_module-core-api.md) - never from
-  // this module's own settings; every active:false reason (not_configured -
-  // no WORKSPACE_BASE_DIR set on this deployment, or forbidden - this user's
-  // own workspace_storage_enabled checkbox in Users & Groups is off, or a
-  // filesystem error) maps to the same generic 503, matching the convention
-  // core's own docs establish and the Slurm module's own /jobs route already
-  // follows.
+  // on coreApi.callModule()). The Slurm module never touches the
+  // filesystem itself (docs/MFF-Module-SLURM_slurm-config.md) - workDir
+  // must already exist with those files in place before it's called, so
+  // that's this module's job, not core's or the Slurm module's. Every
+  // active:false workspace reason (not_configured - no WORKSPACE_BASE_DIR
+  // set on this deployment, or forbidden - this user's own
+  // workspace_storage_enabled checkbox in Users & Groups is off, or a
+  // filesystem error) maps to the same generic 503, matching the
+  // convention core's own docs establish.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
@@ -315,10 +341,17 @@ module.exports = function buildRouter(coreApi) {
         return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
       }
 
+      const workDir = job.output_dir;
+      try {
+        await fs.mkdir(workDir, { recursive: true });
+        await fs.writeFile(path.join(workDir, SUBMIT_SCRIPT_FILENAME), scriptContent, 'utf8');
+        await fs.writeFile(path.join(workDir, job.input_json_filename), job.input_json, 'utf8');
+      } catch (fsErr) {
+        return res.status(502).json({ error: 'Failed to prepare job directory', message: fsErr.message });
+      }
+
       const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
-        userWorkspacePath: workspace.path,
-        scriptContent,
-        inputFiles: [{ filename: job.input_json_filename, content: job.input_json }],
+        workDir,
         jobName: job.name
       });
 
@@ -368,8 +401,15 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // GET /api/abcfold/jobs/:id/files - filenames currently in the job's
-  // Slurm working directory (slurmClient.listJobFiles()).
+  // GET /api/abcfold/jobs/:id/files - filenames currently in the job's own
+  // workDir (job.output_dir), read straight off disk. The Slurm module
+  // provides no file-listing route at all anymore - it never reads workDir,
+  // so it can't serve its contents back (docs/MFF-Module-SLURM_slurm-config.md).
+  // This module wrote workDir in the first place (POST /jobs/:id/submit),
+  // so it's the one that reads it back. Recurses one level of subfolders
+  // (the abcfold CLI's own output/ subfolder in particular) so predicted
+  // structures show up alongside submit.sh/slurm.out/slurm.err, not just
+  // the top-level entries.
   router.get('/jobs/:id/files', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
@@ -378,7 +418,18 @@ module.exports = function buildRouter(coreApi) {
       const job = jobRows[0];
       if (!job.slurm_job_id) return res.json([]);
 
-      res.json(await slurmClient.listJobFiles(coreApi, req.headers.authorization, job.slurm_job_id));
+      try {
+        const entries = await fs.readdir(job.output_dir, { recursive: true });
+        const filenames = [];
+        for (const entry of entries) {
+          const stat = await fs.stat(path.join(job.output_dir, entry));
+          if (stat.isFile()) filenames.push(entry);
+        }
+        res.json(filenames);
+      } catch (fsErr) {
+        if (fsErr.code === 'ENOENT') return res.json([]);
+        throw fsErr;
+      }
     } catch (err) {
       res.status(500).json({ error: 'Failed to list job files', message: err.message });
     } finally {
@@ -386,13 +437,19 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // GET /api/abcfold/jobs/:id/files/:filename - hands back one file's raw
-  // content (slurmClient.downloadJobFile()). Filename is validated to a
-  // plain name (no path separators) before use, same rule submitJob's own
-  // inputFiles already follow - both guards against path traversal and
+  // GET /api/abcfold/jobs/:id/download?file=<relative path> - hands back
+  // one file's raw content, read straight off disk from job.output_dir
+  // (see GET /jobs/:id/files above - same reasoning, the Slurm module
+  // provides no download route either). A query param, not a URL path
+  // segment, because `file` can include a subfolder (e.g. "output/model.cif")
+  // and Express 5's own path-segment wildcard syntax isn't worth fighting
+  // for this. isSafeRelativePath() rejects anything but a plain relative
+  // path, and the resolved path is double-checked to still be inside
+  // output_dir before reading, guarding against path traversal and
   // Content-Disposition header injection.
-  router.get('/jobs/:id/files/:filename', coreApi.authenticateToken, async (req, res) => {
-    if (!/^[\w.-]+$/.test(req.params.filename)) {
+  router.get('/jobs/:id/download', coreApi.authenticateToken, async (req, res) => {
+    const file = req.query.file;
+    if (typeof file !== 'string' || !isSafeRelativePath(file)) {
       return res.status(400).json({ error: 'Invalid filename' });
     }
 
@@ -403,10 +460,20 @@ module.exports = function buildRouter(coreApi) {
       const job = jobRows[0];
       if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
-      const content = await slurmClient.downloadJobFile(coreApi, req.headers.authorization, job.slurm_job_id, req.params.filename);
-      if (content === null) return res.status(502).json({ error: 'Failed to download file' });
+      const resolvedDir = path.resolve(job.output_dir);
+      const resolvedFile = path.resolve(job.output_dir, file);
+      if (resolvedFile !== resolvedDir && !resolvedFile.startsWith(resolvedDir + path.sep)) {
+        return res.status(400).json({ error: 'Invalid filename' });
+      }
 
-      res.setHeader('Content-Disposition', `attachment; filename="${req.params.filename}"`);
+      let content;
+      try {
+        content = await fs.readFile(resolvedFile);
+      } catch (fsErr) {
+        return res.status(404).json({ error: 'File not found', message: fsErr.message });
+      }
+
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file)}"`);
       res.send(content);
     } catch (err) {
       res.status(500).json({ error: 'Failed to download job file', message: err.message });

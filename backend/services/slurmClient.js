@@ -21,9 +21,15 @@ async function listGpuPartitions(coreApi, token) {
   return r.ok ? r.data : [];
 }
 
-async function submitJob(coreApi, token, { userWorkspacePath, scriptContent, inputFiles, jobName }) {
+// workDir must already exist on disk and already contain a submit.sh
+// script plus any input files the job needs, written there by the CALLER
+// (this module - see abcfoldRoutes.js's POST /jobs/:id/submit) before this
+// is ever called. The Slurm module treats workDir as an opaque string,
+// passed straight to `sbatch --chdir` - it never creates, writes into, or
+// reads it itself (docs/MFF-Module-SLURM_slurm-config.md).
+async function submitJob(coreApi, token, { workDir, jobName }) {
   const r = await coreApi.callModule(token, 'slurm', 'POST', '/external/jobs', {
-    body: { userWorkspacePath, scriptContent, inputFiles, jobName }
+    body: { workDir, jobName }
   });
   if (!r.ok) return { success: false, error: r.error, status: r.status };
   return { success: true, jobId: r.data.jobId };
@@ -35,15 +41,10 @@ async function getJobStatus(coreApi, token, jobId) {
   return { success: true, ...r.data };
 }
 
-async function listJobFiles(coreApi, token, jobId) {
-  const r = await coreApi.callModule(token, 'slurm', 'GET', `/external/jobs/${jobId}/files`);
-  return r.ok ? r.data : [];
-}
+// No listJobFiles/downloadJobFile here anymore - the Slurm module provides
+// no file-listing/download routes at all (it never reads workDir's
+// contents, so it can't serve them back). Since this module is the one
+// that wrote workDir in the first place, it reads its own files straight
+// off disk itself - see abcfoldRoutes.js's GET /jobs/:id/files[/:filename].
 
-async function downloadJobFile(coreApi, token, jobId, filename) {
-  const r = await coreApi.callModule(token, 'slurm', 'GET', `/external/jobs/${jobId}/files/${filename}`);
-  if (!r.ok) return null;
-  return r.data; // Buffer for binary files, string for text/JSON - callModule's own content-type handling
-}
-
-module.exports = { getResourceProfile, listGpuPartitions, submitJob, getJobStatus, listJobFiles, downloadJobFile };
+module.exports = { getResourceProfile, listGpuPartitions, submitJob, getJobStatus };

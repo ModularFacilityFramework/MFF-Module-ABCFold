@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   owner_id BIGINT NOT NULL,
   -- Per-owner sequential number (1, 2, 3, ...) - NOT the same as id, which
   -- is global across every user. Shown to the user as "J<job_number>" and
-  -- used to name that job's own output folder under the user's workspace
+  -- used to name that job's own workDir under the user's workspace
   -- (see abcfoldRoutes.js's POST /jobs: MAX(job_number)+1 for this owner_id).
   job_number INT NOT NULL,
   name VARCHAR(255) NOT NULL,
@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- identifier, needed for every status/files/download call after that.
   slurm_job_id VARCHAR(100) NULL,
   models_selected VARCHAR(100) NOT NULL,
+  -- This job's workDir - an absolute, on-disk path under the user's core
+  -- workspace (coreApi.getUserWorkspacePath). Not created until
+  -- POST /jobs/:id/submit actually writes submit.sh + the input JSON here
+  -- (a plain draft has no files on disk yet) and hands this same path to
+  -- the Slurm module, which requires it to already exist with those files
+  -- in place - the Slurm module never creates, writes into, or reads any
+  -- directory itself (docs/MFF-Module-SLURM_slurm-config.md). This module
+  -- also reads its own file listing/downloads straight back off this path,
+  -- since the Slurm module provides no route for that anymore either.
   output_dir VARCHAR(500) NOT NULL,
   input_json_filename VARCHAR(255) NOT NULL,
   input_json LONGTEXT NOT NULL,
