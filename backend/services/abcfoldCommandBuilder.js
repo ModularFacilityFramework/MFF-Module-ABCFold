@@ -48,6 +48,10 @@ function buildAbcfoldCommand({
   if (modelParamsPath) parts.push('--model_params', modelParamsPath);
   if (override) parts.push('--override');
   if (noVisuals) parts.push('--no_visuals');
+  // Always on, not user-configurable - a cluster job has no interactive
+  // terminal to serve a UI to, and a known-working reference script for
+  // this cluster always includes it.
+  parts.push('--no_server');
 
   return parts.join(' ');
 }

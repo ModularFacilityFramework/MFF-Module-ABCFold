@@ -273,6 +273,15 @@ module.exports = function buildRouter(coreApi) {
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
 
+      // The Setup/Run tabs generate this module's own best-effort script, but
+      // this cluster has real, site-specific requirements (env vars, module
+      // loads) this module doesn't know how to generate yet - so until it
+      // does, the user can hand-edit the script in the Results tab before
+      // submitting, and whatever they submit is what actually runs.
+      const scriptContent = (typeof req.body?.scriptContent === 'string' && req.body.scriptContent.trim())
+        ? req.body.scriptContent
+        : job.sbatch_script;
+
       const workspace = await coreApi.getUserWorkspacePath(req.user);
       if (!workspace.active) {
         return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
@@ -280,7 +289,7 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
         userWorkspacePath: workspace.path,
-        scriptContent: job.sbatch_script,
+        scriptContent,
         inputFiles: [{ filename: job.input_json_filename, content: job.input_json }],
         jobName: job.name
       });
@@ -289,7 +298,13 @@ module.exports = function buildRouter(coreApi) {
         return res.status(result.status || 502).json({ error: 'Failed to submit job', message: result.error });
       }
 
-      await conn.query('UPDATE abcfold_jobs SET status = ?, slurm_job_id = ? WHERE id = ?', ['SUBMITTED', result.jobId, job.id]);
+      // Persist whatever was actually submitted, so the stored record (and
+      // what the Results tab shows afterwards) matches reality, not just the
+      // auto-generated version this module started with.
+      await conn.query(
+        'UPDATE abcfold_jobs SET status = ?, slurm_job_id = ?, sbatch_script = ? WHERE id = ?',
+        ['SUBMITTED', result.jobId, scriptContent, job.id]
+      );
       const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
       res.json(updated[0]);
     } catch (err) {
