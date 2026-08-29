@@ -41,23 +41,40 @@ function slugify(text) {
 // entry matching req.user.id to get the current user's own email.
 // resourceProfile: from the Slurm module via slurmClient.getResourceProfile()
 // (coreApi.callModule() under the hood) - null if no Slurm module is
-// installed, or it couldn't answer right now.
+// installed, or it couldn't answer right now. This is admin-configured
+// policy keyed by gpuCount (partition/gres/cpus/mem/time an admin decided
+// for "a job asking for N GPUs") - a user doesn't pick a partition
+// directly, they pick how many GPUs they want and this resolves the rest.
 // workspace: coreApi.getUserWorkspacePath(req.user) - { active, path, reason }.
 // active:false (not_configured on this deployment, or forbidden - this
 // user's own workspace_storage_enabled checkbox in Users & Groups is off,
 // or a filesystem error) means this module has nowhere to write job output,
 // so job creation and submission are both refused - see POST /jobs and
 // /jobs/:id/submit below.
-async function getRequestContext(coreApi, req) {
+async function getRequestContext(coreApi, req, gpuCount = 1) {
   const account = req.user.username;
   const users = await coreApi.listUsers();
   const currentUser = users.find(u => u.id === req.user.id);
   const email = currentUser ? currentUser.email : undefined;
 
-  const resourceProfile = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, 1);
+  const resourceProfile = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, gpuCount);
   const workspace = await coreApi.getUserWorkspacePath(req.user);
 
   return { account, email, resourceProfile, workspace };
+}
+
+// Shared by GET, PUT, and POST /settings/preview - normalizes an arbitrary
+// request body into a full settings object (every field either the caller's
+// own value or DEFAULT_SETTINGS' fallback), the same way PUT's own upsert
+// values do. Pulled out so POST /settings/preview can reuse it without
+// duplicating PUT's validation.
+function normalizeSettings(body) {
+  const values = {};
+  for (const field of SETTINGS_FIELDS) {
+    values[field] = body[field] !== undefined ? body[field] : DEFAULT_SETTINGS[field];
+  }
+  if (!ENV_MANAGERS.includes(values.env_manager)) values.env_manager = DEFAULT_SETTINGS.env_manager;
+  return values;
 }
 
 // Shared by GET and PUT /settings - the settings row plus everything the
@@ -114,11 +131,7 @@ module.exports = function buildRouter(coreApi) {
 
   // PUT /api/abcfold/settings - upsert on owner_id
   router.put('/settings', coreApi.authenticateToken, async (req, res) => {
-    const values = {};
-    for (const field of SETTINGS_FIELDS) {
-      values[field] = req.body[field] !== undefined ? req.body[field] : DEFAULT_SETTINGS[field];
-    }
-    if (!ENV_MANAGERS.includes(values.env_manager)) values.env_manager = DEFAULT_SETTINGS.env_manager;
+    const values = normalizeSettings(req.body);
 
     const conn = await coreApi.pool.getConnection();
     try {
@@ -136,6 +149,18 @@ module.exports = function buildRouter(coreApi) {
       res.status(500).json({ error: 'Failed to save settings', message: err.message });
     } finally {
       conn.release();
+    }
+  });
+
+  // POST /api/abcfold/settings/preview - regenerates the sbatch preview from
+  // whatever's currently in the Setup tab's form, without saving anything.
+  // Lets the preview update live as the user edits fields, instead of only
+  // refreshing after a real Save.
+  router.post('/settings/preview', coreApi.authenticateToken, async (req, res) => {
+    try {
+      res.json(await buildSettingsResponse(coreApi, req, normalizeSettings(req.body)));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to build preview', message: err.message });
     }
   });
 
@@ -182,7 +207,7 @@ module.exports = function buildRouter(coreApi) {
       mmseqs2, templates, customTemplatePath,
       ligandSmiles, ligandCcd, ligandChain,
       modelParamsPath, override, noVisuals,
-      outputDirOverride
+      outputDirOverride, gpuCount
     } = req.body;
 
     if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
@@ -192,10 +217,11 @@ module.exports = function buildRouter(coreApi) {
     if (!Array.isArray(models) || models.length === 0) {
       return res.status(400).json({ error: 'at least one model must be selected' });
     }
+    const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
 
     const conn = await coreApi.pool.getConnection();
     try {
-      const { account, email, resourceProfile, workspace } = await getRequestContext(coreApi, req);
+      const { account, email, resourceProfile, workspace } = await getRequestContext(coreApi, req, requestedGpuCount);
       if (!workspace.active) {
         return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
       }

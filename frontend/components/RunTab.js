@@ -1,8 +1,7 @@
 // Run tab - collects one or more protein sequences and zero or more ligand
 // SMILES/CCD entries, plus model selection, and creates a job draft
-// (POST /abcfold/jobs). No submission to Slurm happens here - coreApi has
-// no job-submission hand-off to a Slurm module yet, so this only ever
-// creates a job draft (see backend/routes/abcfoldRoutes.js's POST /jobs).
+// (POST /abcfold/jobs). No submission to Slurm happens here - that's a
+// separate step in the Results tab, once a draft exists.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 
@@ -39,6 +38,7 @@ function RunTab({ coreApi, onJobCreated }) {
   const [override, setOverride] = useState(false);
   const [noVisuals, setNoVisuals] = useState(false);
   const [outputDirOverride, setOutputDirOverride] = useState('');
+  const [gpuCount, setGpuCount] = useState(1);
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -105,7 +105,8 @@ function RunTab({ coreApi, onJobCreated }) {
       modelParamsPath: modelParamsPath || undefined,
       override,
       noVisuals,
-      outputDirOverride: outputDirOverride || undefined
+      outputDirOverride: outputDirOverride || undefined,
+      gpuCount
     };
 
     api.post('/abcfold/jobs', payload)
@@ -118,15 +119,26 @@ function RunTab({ coreApi, onJobCreated }) {
     <form className={styles.form} onSubmit={handleSubmit}>
       {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}
       <p className={styles.hint}>
-        Partition, GPU, CPUs, memory, and wall time aren&apos;t configurable here — they&apos;re pulled from
-        the Slurm module automatically, and currently unavailable (the Slurm module isn&apos;t installed),
-        so the generated sbatch script will contain clearly-marked placeholders until it is. Your
-        account and notification email are also pulled automatically, from your core account.
+        Partition, GPU model, CPUs, memory, and wall time aren&apos;t picked directly — an administrator
+        sets a resource policy per GPU count on the Slurm module&apos;s side, so choosing a GPU count below
+        resolves the rest automatically. If the Slurm module isn&apos;t reachable right now, the generated
+        sbatch script will contain clearly-marked placeholders instead. Your account and notification
+        email are also pulled automatically, from your core account.
       </p>
 
       <label className={styles.field}>
         <span>Job name</span>
         <input type="text" value={jobName} onChange={e => setJobName(e.target.value)} />
+      </label>
+
+      <label className={styles.field}>
+        <span>GPU count</span>
+        <input
+          type="number"
+          min="1"
+          value={gpuCount}
+          onChange={e => setGpuCount(Math.max(1, parseInt(e.target.value, 10) || 1))}
+        />
       </label>
 
       <h4 className={styles.sectionTitle}>Sequences</h4>

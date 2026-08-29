@@ -41,6 +41,23 @@ function SetupTab({ coreApi }) {
       .finally(() => setLoading(false));
   }, [api]);
 
+  // Live preview: regenerate the sbatch preview shortly after any editable
+  // field changes, without waiting for Save - POST /settings/preview builds
+  // the same response GET/PUT do, but never touches the database. Only
+  // sbatchPreview gets pulled from the response; nothing else in `form`
+  // (read-only fields like account/workspace/partitions can't change from
+  // typing anyway) gets overwritten, so this can't clobber an in-progress edit.
+  useEffect(() => {
+    if (!form) return undefined;
+    const timer = setTimeout(() => {
+      api.post('/abcfold/settings/preview', form)
+        .then(res => setForm(f => (f ? { ...f, sbatchPreview: res.data.sbatchPreview } : f)))
+        .catch(() => {});
+    }, 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, form?.env_manager, form?.env_name, form?.slurm_mail_type, form?.default_mmseqs2, form?.default_templates, form?.default_no_visuals]);
+
   function updateField(key, value) {
     setForm(f => ({ ...f, [key]: value }));
     setSaved(false);
@@ -67,11 +84,12 @@ function SetupTab({ coreApi }) {
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
-        Cluster resources (partition, GPU, CPUs, memory, wall time) below are pulled automatically
-        from the Slurm module when a job draft is created, and currently unavailable (the Slurm
-        module isn&apos;t installed) — generated sbatch scripts will show clearly-marked placeholders
-        for those values until it is. Account, email, and each job&apos;s output directory are also
-        pulled automatically, from your core account and core-provisioned workspace.
+        Cluster resources (partition, GPU, CPUs, memory, wall time) below are admin-configured policy,
+        pulled automatically from the Slurm module for a 1-GPU job as a preview (choose a different GPU
+        count in the Run tab for an actual job). If the fields below are blank, the Slurm module isn&apos;t
+        reachable from here right now — generated sbatch scripts will show clearly-marked placeholders
+        instead of failing silently. Account, email, and each job&apos;s output directory are also pulled
+        automatically, from your core account and core-provisioned workspace.
       </p>
 
       {!workspace.active && (
@@ -145,7 +163,7 @@ function SetupTab({ coreApi }) {
               type="text"
               value={(form.resourceProfile && form.resourceProfile[field.key]) ?? ''}
               disabled
-              placeholder="Not available yet"
+              placeholder="Slurm module not reachable"
             />
           </label>
         ))}
@@ -176,7 +194,7 @@ function SetupTab({ coreApi }) {
           </table>
         </div>
       ) : (
-        <p className={styles.empty}>Not available yet - the Slurm module isn&apos;t installed.</p>
+        <p className={styles.empty}>Empty because the Slurm module isn&apos;t reachable from here right now.</p>
       )}
 
       {error && <p className={styles.fieldError}>{error}</p>}
