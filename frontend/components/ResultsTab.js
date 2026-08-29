@@ -29,6 +29,7 @@ function ResultsTab({ coreApi }) {
   const [error, setError] = useState('');
   const [selectedJob, setSelectedJob] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [scriptDraft, setScriptDraft] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -75,6 +76,7 @@ function ResultsTab({ coreApi }) {
     api.get(`/abcfold/jobs/${id}`)
       .then(res => {
         setSelectedJob(res.data);
+        setScriptDraft(res.data.sbatch_script);
         if (res.data.status !== 'draft') {
           refreshStatus(id);
           refreshFiles(id);
@@ -87,9 +89,10 @@ function ResultsTab({ coreApi }) {
   function submitJob() {
     setSubmitting(true);
     setSubmitError('');
-    api.post(`/abcfold/jobs/${selectedJob.id}/submit`)
+    api.post(`/abcfold/jobs/${selectedJob.id}/submit`, { scriptContent: scriptDraft })
       .then(res => {
         setSelectedJob(res.data);
+        setScriptDraft(res.data.sbatch_script);
         refreshStatus(res.data.id);
         refreshFiles(res.data.id);
       })
@@ -184,7 +187,23 @@ function ResultsTab({ coreApi }) {
         <pre className={styles.pre}>{selectedJob.abcfold_command}</pre>
 
         <h5>sbatch script</h5>
-        <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>
+        {isDraft ? (
+          <>
+            <p className={styles.hint}>
+              This module can&apos;t generate every cluster-specific line yet (environment
+              modules, GPU driver workarounds, etc.) - edit the script below before
+              submitting if yours needs any. Whatever&apos;s in this box is exactly what gets submitted.
+            </p>
+            <textarea
+              className={styles.scriptEditor}
+              value={scriptDraft}
+              onChange={e => setScriptDraft(e.target.value)}
+              spellCheck={false}
+            />
+          </>
+        ) : (
+          <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>
+        )}
       </div>
     );
   }

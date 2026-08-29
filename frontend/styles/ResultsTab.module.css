@@ -7,6 +7,12 @@
   padding: 20px;
 }
 
+.hint {
+  font-size: 14px;
+  color: #666;
+  margin: 0 0 8px;
+}
+
 .empty {
   padding: 20px;
   color: #999;
@@ -105,6 +111,20 @@
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.scriptEditor {
+  width: 100%;
+  min-height: 320px;
+  background: #f8f9fa;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 12px;
+  font-size: 12px;
+  font-family: monospace;
+  white-space: pre;
+  box-sizing: border-box;
+  resize: vertical;
 }
 
 .fieldError {
