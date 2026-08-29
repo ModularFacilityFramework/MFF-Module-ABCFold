@@ -11,16 +11,16 @@ const slurmClient = require('../services/slurmClient');
 // returns something PUT can upsert without the frontend special-casing
 // "no settings saved yet" vs "existing settings". Cluster resources (and
 // the available-partitions list) are NOT here - they come from the Slurm
-// module via backend/services/slurmClient.js. Account and email aren't
-// here either, but for a different reason: both come straight from coreApi
-// (req.user.username, and coreApi.listUsers() for email) at request time,
-// so there's nothing to store in a per-user settings row for them - see
-// getAccountEmailResourceProfile() below.
+// module via backend/services/slurmClient.js. Account, email, and the
+// output-directory base aren't here either, all for the same reason: they
+// come straight from coreApi at request time (req.user.username,
+// coreApi.listUsers() for email, coreApi.getUserWorkspacePath() for the
+// workspace path), so there's nothing to store in a per-user settings row
+// for them - see getRequestContext() below.
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
   env_manager: 'micromamba',
   env_name: 'abcfold',
-  output_base_dir: '',
   default_mmseqs2: 1,
   default_templates: 0,
   default_no_visuals: 0
@@ -40,26 +40,34 @@ function slugify(text) {
 // resourceProfile: from the Slurm module via slurmClient.getResourceProfile()
 // (coreApi.callModule() under the hood) - null if no Slurm module is
 // installed, or it couldn't answer right now.
-async function getAccountEmailResourceProfile(coreApi, req) {
+// workspace: coreApi.getUserWorkspacePath(req.user) - { active, path, reason }.
+// active:false (not_configured on this deployment, or forbidden - this
+// user's own workspace_storage_enabled checkbox in Users & Groups is off,
+// or a filesystem error) means this module has nowhere to write job output,
+// so job creation and submission are both refused - see POST /jobs and
+// /jobs/:id/submit below.
+async function getRequestContext(coreApi, req) {
   const account = req.user.username;
   const users = await coreApi.listUsers();
   const currentUser = users.find(u => u.id === req.user.id);
   const email = currentUser ? currentUser.email : undefined;
 
   const resourceProfile = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, 1);
+  const workspace = await coreApi.getUserWorkspacePath(req.user);
 
-  return { account, email, resourceProfile };
+  return { account, email, resourceProfile, workspace };
 }
 
 // Shared by GET and PUT /settings - the settings row plus everything the
-// Setup tab needs to show read-only (account/email/cluster resources) and a
-// preview of the sbatch script those settings would currently produce.
+// Setup tab needs to show read-only (account/email/workspace/cluster
+// resources) and a preview of the sbatch script those settings would
+// currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
-  const { account, email, resourceProfile } = await getAccountEmailResourceProfile(coreApi, req);
+  const { account, email, resourceProfile, workspace } = await getRequestContext(coreApi, req);
   const partitions = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
 
   const previewSlug = 'preview';
-  const previewOutputDir = settings.output_base_dir || '.';
+  const previewOutputDir = workspace.active ? workspace.path : '.';
   const previewCommand = buildAbcfoldCommand({
     inputJsonFilename: `${previewSlug}.input.json`,
     outputDir: previewOutputDir,
@@ -78,7 +86,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     resourceProfile
   });
 
-  return { ...settings, account, email, resourceProfile, partitions, sbatchPreview };
+  return { ...settings, account, email, resourceProfile, workspace, partitions, sbatchPreview };
 }
 
 module.exports = function buildRouter(coreApi) {
@@ -182,6 +190,11 @@ module.exports = function buildRouter(coreApi) {
 
     const conn = await coreApi.pool.getConnection();
     try {
+      const { account, email, resourceProfile, workspace } = await getRequestContext(coreApi, req);
+      if (!workspace.active) {
+        return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
+      }
+
       const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
       const settings = settingsRows[0] || DEFAULT_SETTINGS;
 
@@ -192,10 +205,8 @@ module.exports = function buildRouter(coreApi) {
 
       const slug = `${slugify(name)}-${Date.now()}`;
       const outputDir = (outputDirOverride && outputDirOverride.trim())
-        || `${settings.output_base_dir || '.'}/${slug}`.replace(/\/+/g, '/');
+        || `${workspace.path}/${slug}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
-
-      const { account, email, resourceProfile } = await getAccountEmailResourceProfile(coreApi, req);
 
       const abcfoldCommand = buildAbcfoldCommand({
         inputJsonFilename,
@@ -235,10 +246,12 @@ module.exports = function buildRouter(coreApi) {
   // on coreApi.callModule()). userWorkspacePath comes from
   // coreApi.getUserWorkspacePath(req.user) - a real, core-provisioned
   // per-user directory (see docs/MFF-Core_module-core-api.md) - never from
-  // this module's own settings; every active:false reason (not configured,
-  // disabled, forbidden) maps to the same generic 503, matching the
-  // convention core's own docs establish and the Slurm module's own /jobs
-  // route already follows.
+  // this module's own settings; every active:false reason (not_configured -
+  // no WORKSPACE_BASE_DIR set on this deployment, or forbidden - this user's
+  // own workspace_storage_enabled checkbox in Users & Groups is off, or a
+  // filesystem error) maps to the same generic 503, matching the convention
+  // core's own docs establish and the Slurm module's own /jobs route already
+  // follows.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
