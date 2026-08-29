@@ -35,6 +35,15 @@ const DEV_USERS = [
 async function listRoles() { return DEV_ROLES; }
 async function listUsers() { return DEV_USERS; }
 
+// coreApi.callModule() - always "not installed" in this harness, since no
+// Slurm module (or any other module) exists here to actually call. This
+// matches today's real state honestly (no Slurm module exists anywhere
+// yet) rather than faking a working one - and matches real core's own
+// never-throws contract: { ok: false, ... }, never an exception.
+async function callModule(token, moduleId, method, path, opts) {
+  return { ok: false, status: 404, data: null, error: `Module '${moduleId}' not installed` };
+}
+
 // Vendored copy of core's real checkRole logic (pure function, no DB/JWT
 // dependency) - intentionally duplicated, not "fixed once at the source",
 // because this file only ever runs in the throwaway dev harness. The actual
@@ -69,6 +78,7 @@ module.exports = {
   checkRole,
   listRoles,
   listUsers,
+  callModule,
   pool,
   apiBasePath: '/api',
   config: {

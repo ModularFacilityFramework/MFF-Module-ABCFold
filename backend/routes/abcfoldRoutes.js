@@ -5,17 +5,17 @@ const express = require('express');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
+const slurmClient = require('../services/slurmClient');
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
 // "no settings saved yet" vs "existing settings". Cluster resources (and
-// the available-partitions list) are NOT here - they depend on
-// coreApi.slurm.getResourceProfile()/listPartitions(), neither of which
-// exist yet. Account and email aren't here either, but for a different
-// reason: both come straight from coreApi (req.user.username, and
-// coreApi.listUsers() for email) at request time, so there's nothing to
-// store in a per-user settings row for them - see
-// getAccountEmailResourceProfile() and listSlurmPartitions() below.
+// the available-partitions list) are NOT here - they come from the Slurm
+// module via backend/services/slurmClient.js. Account and email aren't
+// here either, but for a different reason: both come straight from coreApi
+// (req.user.username, and coreApi.listUsers() for email) at request time,
+// so there's nothing to store in a per-user settings row for them - see
+// getAccountEmailResourceProfile() below.
 const DEFAULT_SETTINGS = {
   slurm_mail_type: '',
   env_manager: 'micromamba',
@@ -37,56 +37,18 @@ function slugify(text) {
 // email: req.user itself has no email field, but coreApi.listUsers()
 // (system-wide list, {id, username, email, ...} per entry) does - find the
 // entry matching req.user.id to get the current user's own email.
-// resourceProfile: not available yet - no coreApi.slurm.* lookup exists.
-// Stays null (rather than throwing) until coreApi ships one.
+// resourceProfile: from the Slurm module via slurmClient.getResourceProfile()
+// (coreApi.callModule() under the hood) - null if no Slurm module is
+// installed, or it couldn't answer right now.
 async function getAccountEmailResourceProfile(coreApi, req) {
   const account = req.user.username;
   const users = await coreApi.listUsers();
   const currentUser = users.find(u => u.id === req.user.id);
   const email = currentUser ? currentUser.email : undefined;
 
-  let resourceProfile = null;
-  try {
-    if (coreApi.slurm && typeof coreApi.slurm.getResourceProfile === 'function') {
-      resourceProfile = await coreApi.slurm.getResourceProfile({ gpuCount: 1 });
-    }
-  } catch (err) {
-    resourceProfile = null; // present but errored - same "not available yet" bucket
-  }
+  const resourceProfile = await slurmClient.getResourceProfile(coreApi, req.headers.authorization, 1);
 
   return { account, email, resourceProfile };
-}
-
-// Proposed, does not exist in coreApi today (same status as
-// coreApi.slurm.getResourceProfile() above - see
-// backend/services/sbatchTemplateBuilder.js's file header for that one):
-//
-//   coreApi.slurm.listPartitions() -> Promise<Array<{
-//     name: string,        // partition name, e.g. 'gpu'
-//     nodes: number,       // node count in this partition
-//     gpusPerNode: number, // GPUs per node
-//     gpuMemoryGB: number, // GPU memory per GPU, in GB
-//     gres: string         // this cluster's own --gres value for one GPU on this partition
-//   }>>
-//   Resolves to [] (never throws) when unavailable - "no Slurm module
-//   installed" and "installed but can't answer this" are the same "not
-//   available yet" case to this module, so it never has to distinguish them.
-//
-// Why this module needs it: the Setup tab shows which GPU partitions/nodes
-// actually exist so a user can see what they're working with before
-// creating a job - this module has no business knowing a cluster's own
-// partition layout or GPU memory sizes, only the Slurm module installed
-// alongside it does. Called fresh on every GET/PUT /settings, never cached
-// here, same as getResourceProfile() above.
-async function listSlurmPartitions(coreApi) {
-  try {
-    if (coreApi.slurm && typeof coreApi.slurm.listPartitions === 'function') {
-      return await coreApi.slurm.listPartitions();
-    }
-  } catch (err) {
-    // present but errored - same "not available yet" bucket
-  }
-  return [];
 }
 
 // Shared by GET and PUT /settings - the settings row plus everything the
@@ -94,7 +56,7 @@ async function listSlurmPartitions(coreApi) {
 // preview of the sbatch script those settings would currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
   const { account, email, resourceProfile } = await getAccountEmailResourceProfile(coreApi, req);
-  const partitions = await listSlurmPartitions(coreApi);
+  const partitions = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
 
   const previewSlug = 'preview';
   const previewOutputDir = settings.output_base_dir || '.';
@@ -199,10 +161,8 @@ module.exports = function buildRouter(coreApi) {
   });
 
   // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
-  // and sbatch script, and persists them as a draft. No submission happens
-  // here or anywhere else in this module yet - coreApi has no job-submission
-  // hand-off to a Slurm module yet (no coreApi.slurm.*, no shared job-queue
-  // table), so this only ever produces a draft.
+  // and sbatch script, and persists them as a draft. Still just a draft
+  // after this - actual submission is a separate step, POST /jobs/:id/submit.
   router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
     const {
       name, sequences, modelSeeds, models,
@@ -265,6 +225,116 @@ module.exports = function buildRouter(coreApi) {
       res.status(201).json(rows[0]);
     } catch (err) {
       res.status(500).json({ error: 'Failed to create job', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // POST /api/abcfold/jobs/:id/submit - hands a draft's script + input off
+  // to the Slurm module for real submission (slurmClient.submitJob(), built
+  // on coreApi.callModule()). userWorkspacePath is this module's own
+  // responsibility to construct (callModule has no opinion on it) - using
+  // the caller's configured output_base_dir, the closest existing concept
+  // this module has to "this user's own workspace path".
+  router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = jobRows[0];
+
+      const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
+      const settings = settingsRows[0] || DEFAULT_SETTINGS;
+
+      const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
+        userWorkspacePath: settings.output_base_dir,
+        scriptContent: job.sbatch_script,
+        inputFiles: [{ filename: job.input_json_filename, content: job.input_json }],
+        jobName: job.name
+      });
+
+      if (!result.success) {
+        return res.status(result.status || 502).json({ error: 'Failed to submit job', message: result.error });
+      }
+
+      await conn.query('UPDATE abcfold_jobs SET status = ?, slurm_job_id = ? WHERE id = ?', ['SUBMITTED', result.jobId, job.id]);
+      const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
+      res.json(updated[0]);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to submit job', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/status - live status from the Slurm module
+  // (slurmClient.getJobStatus()), and refreshes this job's cached status
+  // column so the list view stays reasonably fresh without polling Slurm
+  // for every job every time.
+  router.get('/jobs/:id/status', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = jobRows[0];
+      if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
+
+      const result = await slurmClient.getJobStatus(coreApi, req.headers.authorization, job.slurm_job_id);
+      if (!result.success) {
+        return res.status(result.status || 502).json({ error: 'Failed to fetch job status', message: result.error });
+      }
+
+      await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to fetch job status', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/files - filenames currently in the job's
+  // Slurm working directory (slurmClient.listJobFiles()).
+  router.get('/jobs/:id/files', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = jobRows[0];
+      if (!job.slurm_job_id) return res.json([]);
+
+      res.json(await slurmClient.listJobFiles(coreApi, req.headers.authorization, job.slurm_job_id));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to list job files', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/files/:filename - hands back one file's raw
+  // content (slurmClient.downloadJobFile()). Filename is validated to a
+  // plain name (no path separators) before use, same rule submitJob's own
+  // inputFiles already follow - both guards against path traversal and
+  // Content-Disposition header injection.
+  router.get('/jobs/:id/files/:filename', coreApi.authenticateToken, async (req, res) => {
+    if (!/^[\w.-]+$/.test(req.params.filename)) {
+      return res.status(400).json({ error: 'Invalid filename' });
+    }
+
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = jobRows[0];
+      if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
+
+      const content = await slurmClient.downloadJobFile(coreApi, req.headers.authorization, job.slurm_job_id, req.params.filename);
+      if (content === null) return res.status(502).json({ error: 'Failed to download file' });
+
+      res.setHeader('Content-Disposition', `attachment; filename="${req.params.filename}"`);
+      res.send(content);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to download job file', message: err.message });
     } finally {
       conn.release();
     }

@@ -13,9 +13,10 @@
 -- throwaway <id>_dev database instead - a separate, non-interacting system.
 
 -- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
--- defaults only - cluster resources (partition/gres/cpus/mem/time) need a
--- coreApi.slurm.getResourceProfile() that doesn't exist yet, and
--- account/email both come straight from coreApi at request time
+-- defaults only - cluster resources (partition/gres/cpus/mem/time) come
+-- from the Slurm module via backend/services/slurmClient.js
+-- (coreApi.callModule() under the hood - see docs/MFF-Core_module-core-api.md),
+-- and account/email both come straight from coreApi at request time
 -- (req.user.username, coreApi.listUsers() for email) - neither is cached
 -- in this module's own table.
 CREATE TABLE IF NOT EXISTS abcfold_settings (
@@ -42,18 +43,21 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
 
 -- One row per created job draft. Structured columns for cheap list
 -- rendering; the generated AF3 input JSON, abcfold CLI command, and sbatch
--- script are stored as full text snapshots - coreApi has no job-submission
--- hand-off to a Slurm module yet (no coreApi.slurm.*, no shared job-queue
--- table), so this module has no submission path, and a draft's artifacts
--- never change after creation today.
+-- script are stored as full text snapshots. status starts 'draft' and, once
+-- submitted (POST /jobs/:id/submit), tracks the Slurm module's own state
+-- vocabulary verbatim (PENDING/RUNNING/COMPLETED/FAILED/CANCELLED/etc,
+-- refreshed on every GET /jobs/:id/status poll) - see
+-- backend/services/slurmClient.js.
 CREATE TABLE IF NOT EXISTS abcfold_jobs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
   name VARCHAR(255) NOT NULL,
-  -- Free-form, not ENUM: always 'draft' today, but a future Slurm module
-  -- writing back real statuses (queued/running/completed/failed) shouldn't
-  -- require a schema migration - this file has no migrations, ever.
+  -- Free-form, not ENUM: this file has no migrations, ever, and the Slurm
+  -- module owns this vocabulary, not this module.
   status VARCHAR(20) NOT NULL DEFAULT 'draft',
+  -- NULL until POST /jobs/:id/submit succeeds - the Slurm module's own job
+  -- identifier, needed for every status/files/download call after that.
+  slurm_job_id VARCHAR(100) NULL,
   models_selected VARCHAR(100) NOT NULL,
   output_dir VARCHAR(500) NOT NULL,
   input_json_filename VARCHAR(255) NOT NULL,
