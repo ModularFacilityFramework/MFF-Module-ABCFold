@@ -11,11 +11,10 @@ const FIELDS = [
 
 // This module's own resource request - not looked up from anywhere, just
 // what an ABCFold job actually needs to run (see backend/db/schema.sql's
-// abcfold_settings table comment). default_partition is only used if live
-// cluster detection can't find a GPU partition on its own; the other three
-// are always used as-is.
+// abcfold_settings table comment). Partition is handled separately, as a
+// dropdown built from live cluster data when there is any (see the
+// Partition field below) - these three are always used as typed.
 const RESOURCE_FIELDS = [
-  { key: 'default_partition', label: 'Partition (used only if live detection fails)', type: 'text' },
   { key: 'default_cpus_per_task', label: 'CPUs per task', type: 'number' },
   { key: 'default_mem', label: 'Memory (e.g. 64G)', type: 'text' },
   { key: 'default_time', label: 'Wall time (e.g. 24:00:00)', type: 'text' }
@@ -37,7 +36,18 @@ function SetupTab({ coreApi }) {
 
   useEffect(() => {
     api.get('/abcfold/settings')
-      .then(res => setForm(res.data))
+      .then(res => {
+        const data = res.data;
+        // If the saved default_partition isn't one of the live cluster's
+        // real partitions at all, default the dropdown to a GPU-capable
+        // one instead of showing a stale/invalid selection - this only
+        // changes what's shown, not what's saved, until Save is clicked.
+        const partitions = data.partitions || [];
+        const gpuPartitions = partitions.filter(p => p.gpusPerNode > 0);
+        const isValid = partitions.some(p => p.name === data.default_partition);
+        const resolvedDefaultPartition = (!isValid && gpuPartitions.length > 0) ? gpuPartitions[0].name : data.default_partition;
+        setForm({ ...data, default_partition: resolvedDefaultPartition });
+      })
       .catch(err => setError(err.message))
       .finally(() => setLoading(false));
   }, [api]);
@@ -102,12 +112,11 @@ function SetupTab({ coreApi }) {
     <form className={styles.form} onSubmit={handleSubmit}>
       <p className={styles.submissionNote}>
         Partition/CPUs/memory/wall time below are this module&apos;s own resource request for an ABCFold
-        job - real defaults, not something waiting on any external configuration. The partition is
-        cross-checked against this cluster&apos;s actual GPU partitions live (see &quot;Resolved for the
-        next job&quot; below); the default above is only used if that check itself can&apos;t reach the
-        Slurm module. GRES scales with the GPU count you choose in the Run tab. Account, email, and each
-        job&apos;s output directory are pulled automatically, from your core account and core-provisioned
-        workspace.
+        job - real defaults, not something waiting on any external configuration. Partition is a dropdown
+        of this cluster&apos;s actual GPU partitions when that data is available, defaulting to one that
+        actually has GPUs; otherwise it&apos;s a plain field you can type into yourself. GRES scales with
+        the GPU count you choose in the Run tab. Account, email, and each job&apos;s output directory are
+        pulled automatically, from your core account and core-provisioned workspace.
       </p>
 
       {form.slurmError && (
@@ -147,6 +156,25 @@ function SetupTab({ coreApi }) {
 
       <h4 className={styles.sectionTitle}>Resource request</h4>
       <div className={styles.grid}>
+        <label className={styles.field}>
+          <span>Partition</span>
+          {form.partitions && form.partitions.length > 0 ? (
+            <select value={form.default_partition ?? ''} onChange={e => updateField('default_partition', e.target.value)}>
+              {form.partitions.map(p => (
+                <option key={p.name} value={p.name}>
+                  {p.name}{p.gpusPerNode > 0 ? ` (${p.gpusPerNode} GPUs/node)` : ''}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={form.default_partition ?? ''}
+              onChange={e => updateField('default_partition', e.target.value)}
+              placeholder={form.slurmError ? slurmMessage : ''}
+            />
+          )}
+        </label>
         {RESOURCE_FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
             <span>{field.label}</span>
@@ -195,47 +223,15 @@ function SetupTab({ coreApi }) {
 
       <h4 className={styles.sectionTitle}>Resolved for the next job</h4>
       <p className={styles.hint}>
-        What a 1-GPU job would actually request right now - partition picked live from the cluster&apos;s
-        real GPU partitions below (or the default above, if that check failed), GRES computed from GPU count.
+        GRES a 1-GPU job would actually request right now, computed from GPU count (choose a different
+        count in the Run tab for an actual job).
       </p>
       <div className={styles.grid}>
-        <label className={styles.field}>
-          <span>Partition</span>
-          <input type="text" value={form.partition ?? ''} disabled />
-        </label>
         <label className={styles.field}>
           <span>GRES (GPU)</span>
           <input type="text" value={form.gres ?? ''} disabled />
         </label>
       </div>
-
-      <h4 className={styles.sectionTitle}>Available Slurm partitions</h4>
-      {form.partitions && form.partitions.length > 0 ? (
-        <div className={styles.tableWrapper}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Partition</th>
-                <th>Nodes</th>
-                <th>GPUs/node</th>
-                <th>GPU memory</th>
-              </tr>
-            </thead>
-            <tbody>
-              {form.partitions.map(p => (
-                <tr key={p.name}>
-                  <td>{p.name}</td>
-                  <td>{p.nodes}</td>
-                  <td>{p.gpusPerNode}</td>
-                  <td>{p.gpuMemoryGB} GB</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className={styles.empty}>{form.slurmError ? slurmMessage : 'No GPU partitions configured on this cluster.'}</p>
-      )}
 
       {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}
