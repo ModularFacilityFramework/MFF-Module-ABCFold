@@ -27,7 +27,9 @@ function RunTab({ coreApi, onJobCreated }) {
   const [jobName, setJobName] = useState('');
   const [entries, setEntries] = useState([newProteinEntry()]);
   const [modelSeeds, setModelSeeds] = useState('1');
-  const [models, setModels] = useState({ alphafold3: true });
+  const [models, setModels] = useState({
+    alphafold3: true, boltz: true, chai1: true, openfold3: true, protenix: true, rosettafold3: true
+  });
   const [mmseqs2, setMmseqs2] = useState(true);
   const [templates, setTemplates] = useState(false);
   const [customTemplatePath, setCustomTemplatePath] = useState('');
@@ -37,7 +39,6 @@ function RunTab({ coreApi, onJobCreated }) {
   const [modelParamsPath, setModelParamsPath] = useState('');
   const [override, setOverride] = useState(false);
   const [noVisuals, setNoVisuals] = useState(false);
-  const [outputDirOverride, setOutputDirOverride] = useState('');
   const [gpuCount, setGpuCount] = useState(1);
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
@@ -105,7 +106,6 @@ function RunTab({ coreApi, onJobCreated }) {
       modelParamsPath: modelParamsPath || undefined,
       override,
       noVisuals,
-      outputDirOverride: outputDirOverride || undefined,
       gpuCount
     };
 
@@ -245,11 +245,6 @@ function RunTab({ coreApi, onJobCreated }) {
           <span>Skip visualizations</span>
         </label>
       </div>
-      <label className={styles.field}>
-        <span>Output directory override (optional)</span>
-        <input type="text" value={outputDirOverride} onChange={e => setOutputDirOverride(e.target.value)} />
-      </label>
-
       {error && <p className={styles.fieldError}>{error}</p>}
 
       <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
