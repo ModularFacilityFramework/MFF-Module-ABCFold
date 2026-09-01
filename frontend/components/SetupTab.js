@@ -221,18 +221,6 @@ function SetupTab({ coreApi }) {
         </label>
       </div>
 
-      <h4 className={styles.sectionTitle}>Resolved for the next job</h4>
-      <p className={styles.hint}>
-        GRES a 1-GPU job would actually request right now, computed from GPU count (choose a different
-        count in the Run tab for an actual job).
-      </p>
-      <div className={styles.grid}>
-        <label className={styles.field}>
-          <span>GRES (GPU)</span>
-          <input type="text" value={form.gres ?? ''} disabled />
-        </label>
-      </div>
-
       {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}
 

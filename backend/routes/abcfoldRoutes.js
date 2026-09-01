@@ -165,7 +165,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
   });
 
   return {
-    ...settings, account, email, partition, gres,
+    ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
     workspace, partitions, sbatchPreview
   };
