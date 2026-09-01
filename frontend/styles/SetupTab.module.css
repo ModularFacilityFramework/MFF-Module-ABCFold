@@ -68,6 +68,31 @@
   word-break: break-word;
 }
 
+.scriptEditor {
+  width: 100%;
+  min-height: 320px;
+  background: #f8f9fa;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 12px;
+  font-size: 12px;
+  font-family: monospace;
+  white-space: pre;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.resetButton {
+  padding: 4px 10px;
+  color: white;
+  background-color: #6c757d;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
 .tableWrapper {
   border: 1px solid #ddd;
   border-radius: 4px;

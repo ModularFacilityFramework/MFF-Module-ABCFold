@@ -33,6 +33,11 @@ function SetupTab({ coreApi }) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // Once the user directly edits the preview textarea, the live-refresh
+  // effect below stops overwriting it - otherwise every keystroke in an
+  // unrelated field 400ms later would silently clobber a manual edit.
+  // "Reset to generated preview" is the explicit way back to live-synced.
+  const [previewEdited, setPreviewEdited] = useState(false);
 
   useEffect(() => {
     api.get('/abcfold/settings')
@@ -52,23 +57,24 @@ function SetupTab({ coreApi }) {
       .finally(() => setLoading(false));
   }, [api]);
 
+  function refreshPreview() {
+    return api.post('/abcfold/settings/preview', form)
+      .then(res => setForm(f => (f ? { ...f, sbatchPreview: res.data.sbatchPreview } : f)))
+      .catch(() => {});
+  }
+
   // Live preview: regenerate the sbatch preview shortly after any editable
   // field changes, without waiting for Save - POST /settings/preview builds
-  // the same response GET/PUT do, but never touches the database. Only
-  // sbatchPreview gets pulled from the response; nothing else in `form`
-  // (read-only fields like account/workspace/partitions can't change from
-  // typing anyway) gets overwritten, so this can't clobber an in-progress edit.
+  // the same response GET/PUT do, but never touches the database. Skipped
+  // entirely once the user has directly edited the preview textarea
+  // (previewEdited) - see its declaration above.
   useEffect(() => {
-    if (!form) return undefined;
-    const timer = setTimeout(() => {
-      api.post('/abcfold/settings/preview', form)
-        .then(res => setForm(f => (f ? { ...f, sbatchPreview: res.data.sbatchPreview } : f)))
-        .catch(() => {});
-    }, 400);
+    if (!form || previewEdited) return undefined;
+    const timer = setTimeout(refreshPreview, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    api, form?.env_manager, form?.env_name, form?.slurm_mail_type,
+    api, previewEdited, form?.env_manager, form?.env_name, form?.slurm_mail_type,
     form?.default_partition, form?.default_cpus_per_task, form?.default_mem, form?.default_time,
     form?.default_mmseqs2, form?.default_templates, form?.default_no_visuals
   ]);
@@ -231,9 +237,27 @@ function SetupTab({ coreApi }) {
       <h4 className={styles.sectionTitle}>sbatch script preview</h4>
       <p className={styles.hint}>
         Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
-        actual jobs created in the Run tab will differ based on what you enter there.
+        actual jobs created in the Run tab will differ based on what you enter there. Editable - edit
+        it directly to try out changes; use Reset to go back to what these settings actually generate.
       </p>
-      <pre className={styles.pre}>{form.sbatchPreview}</pre>
+      {previewEdited && (
+        <button
+          type="button"
+          className={styles.resetButton}
+          onClick={() => { setPreviewEdited(false); refreshPreview(); }}
+        >
+          Reset to generated preview
+        </button>
+      )}
+      <textarea
+        className={styles.scriptEditor}
+        value={form.sbatchPreview ?? ''}
+        onChange={e => {
+          setPreviewEdited(true);
+          setForm(f => ({ ...f, sbatchPreview: e.target.value }));
+        }}
+        spellCheck={false}
+      />
     </form>
   );
 }
