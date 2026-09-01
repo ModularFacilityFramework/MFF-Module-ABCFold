@@ -108,7 +108,13 @@ async function getRequestContext(coreApi, req) {
 // job creation, since default_partition always provides a real value.
 async function resolveClusterResources(coreApi, req, settings, gpuCount) {
   const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
-  const partitions = partitionsResult.data;
+  // Array.isArray guard: slurmClient.js hard-codes [] on a failed call, but
+  // a "successful" (2xx) response with an unexpected body shape from the
+  // Slurm module is still possible and has never been exercised against a
+  // real deployment in this repo's own dev harness (its mock callModule()
+  // always returns ok:false) - without this guard that shape would throw
+  // straight out of the .filter() below.
+  const partitions = Array.isArray(partitionsResult.data) ? partitionsResult.data : [];
   const slurmError = partitionsResult.status === 403 ? 'no_slurm_access' : (partitionsResult.error ? 'unreachable' : null);
   const slurmErrorStatus = partitionsResult.status;
   const slurmErrorMessage = partitionsResult.error;
@@ -169,6 +175,112 @@ async function buildSettingsResponse(coreApi, req, settings) {
     slurmError, slurmErrorStatus, slurmErrorMessage,
     workspace, partitions, sbatchPreview
   };
+}
+
+// Shared by POST /jobs and POST /jobs/preview - validates a job-definition
+// request body and, if valid, builds the AF3 input JSON, abcfold command,
+// and sbatch script text those fields would produce. Never touches the
+// database beyond a read (settings lookup) and never touches the
+// filesystem - callers decide what to do with the result. Returns
+// { error: { status, body } } on any validation failure (matching an
+// Express handler's own res.status(status).json(body) shape, so callers
+// can just forward it), or the generated artifacts with error: null.
+async function buildJobArtifacts(coreApi, req, conn, body) {
+  const {
+    name, sequences, modelSeeds, models,
+    mmseqs2, templates, customTemplatePath,
+    ligandSmiles, ligandCcd, ligandChain,
+    modelParamsPath, override, noVisuals,
+    gpuCount
+  } = body;
+
+  if (!name || !name.trim()) return { error: { status: 400, body: { error: 'name is required' } } };
+  if (!Array.isArray(sequences) || sequences.length === 0) {
+    return { error: { status: 400, body: { error: 'at least one sequence entry is required' } } };
+  }
+  if (!Array.isArray(models) || models.length === 0) {
+    return { error: { status: 400, body: { error: 'at least one model must be selected' } } };
+  }
+  const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
+
+  const { account, email, workspace } = await getRequestContext(coreApi, req);
+  if (!workspace.active) {
+    return { error: { status: 503, body: { error: 'Workspace storage is not available for this user.' } } };
+  }
+
+  const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
+  const settings = settingsRows[0] || DEFAULT_SETTINGS;
+  const { partition, gres } = await resolveClusterResources(coreApi, req, settings, requestedGpuCount);
+
+  const seeds = (modelSeeds && modelSeeds.length > 0) ? modelSeeds : [1];
+  const af3Input = buildAf3Input({ name, sequences, modelSeeds: seeds });
+  const inputErrors = validateAf3Input(af3Input);
+  if (inputErrors.length > 0) {
+    return { error: { status: 400, body: { error: 'Invalid job input', details: inputErrors } } };
+  }
+
+  const slug = `${slugify(name)}-${Date.now()}`;
+  const inputJsonFilename = `${slug}.input.json`;
+
+  const abcfoldCommand = buildAbcfoldCommand({
+    inputJsonFilename,
+    outputDir: ABCFOLD_OUTPUT_SUBDIR,
+    models,
+    mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
+    templates: templates !== undefined ? !!templates : !!settings.default_templates,
+    customTemplatePath,
+    ligandSmiles,
+    ligandCcd,
+    ligandChain,
+    modelParamsPath,
+    override: !!override,
+    noVisuals: noVisuals !== undefined ? !!noVisuals : !!settings.default_no_visuals
+  });
+
+  const sbatchScript = buildSbatchScript({
+    slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, account, email,
+    resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
+  });
+
+  return { error: null, name, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
+}
+
+// Shared by POST /jobs (the one automatic attempt right after creation) and
+// POST /jobs/:id/submit (retry, for when that first attempt failed) -
+// writes this job's submit.sh + input JSON onto disk at its own workDir
+// (job.output_dir), then hands workDir to the Slurm module for real
+// submission. Always uses job.sbatch_script exactly as already stored -
+// whatever was in the Run tab's script box at creation time is what a job
+// runs, with no separate edit opportunity at submit or retry time. The
+// Slurm module never touches the filesystem itself
+// (docs/MFF-Module-SLURM_slurm-config.md) - workDir must already exist
+// with those files in place before it's called, so that's this module's
+// job, not core's or the Slurm module's.
+async function submitJobToSlurm(coreApi, req, conn, job) {
+  const workspace = await coreApi.getUserWorkspacePath(req.user);
+  if (!workspace.active) {
+    return { success: false, status: 503, error: 'Workspace storage is not available for this user.' };
+  }
+
+  try {
+    await fs.mkdir(job.output_dir, { recursive: true });
+    await fs.writeFile(path.join(job.output_dir, SUBMIT_SCRIPT_FILENAME), job.sbatch_script, 'utf8');
+    await fs.writeFile(path.join(job.output_dir, job.input_json_filename), job.input_json, 'utf8');
+  } catch (fsErr) {
+    return { success: false, status: 502, error: fsErr.message };
+  }
+
+  const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
+    workDir: job.output_dir,
+    jobName: job.name
+  });
+  if (!result.success) {
+    return { success: false, status: result.status || 502, error: result.error };
+  }
+
+  await conn.query('UPDATE abcfold_jobs SET status = ?, slurm_job_id = ? WHERE id = ?', ['SUBMITTED', result.jobId, job.id]);
+  const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
+  return { success: true, job: updated[0] };
 }
 
 module.exports = function buildRouter(coreApi) {
@@ -258,42 +370,50 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
-  // and sbatch script, and persists them as a draft. Still just a draft
-  // after this - actual submission is a separate step, POST /jobs/:id/submit.
-  router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
-    const {
-      name, sequences, modelSeeds, models,
-      mmseqs2, templates, customTemplatePath,
-      ligandSmiles, ligandCcd, ligandChain,
-      modelParamsPath, override, noVisuals,
-      gpuCount
-    } = req.body;
-
-    if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
-    if (!Array.isArray(sequences) || sequences.length === 0) {
-      return res.status(400).json({ error: 'at least one sequence entry is required' });
-    }
-    if (!Array.isArray(models) || models.length === 0) {
-      return res.status(400).json({ error: 'at least one model must be selected' });
-    }
-    const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
-
+  // POST /api/abcfold/jobs/preview - same validation and generation as
+  // POST /jobs, but touches neither the database nor the filesystem. Lets
+  // the Run tab show (and let the user edit) a real sbatch script before
+  // ever creating a job, the same live-preview pattern already used by
+  // POST /settings/preview on the Setup tab.
+  router.post('/jobs/preview', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const { account, email, workspace } = await getRequestContext(coreApi, req);
-      if (!workspace.active) {
-        return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
-      }
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
+      if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
+      res.json({
+        inputJson: JSON.stringify(artifacts.af3Input, null, 2),
+        abcfoldCommand: artifacts.abcfoldCommand,
+        sbatchScript: artifacts.sbatchScript
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to build preview', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
 
-      const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
-      const settings = settingsRows[0] || DEFAULT_SETTINGS;
-      const { partition, gres } = await resolveClusterResources(coreApi, req, settings, requestedGpuCount);
+  // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
+  // and sbatch script, persists them, and immediately submits to Slurm in
+  // the same request - no separate draft-review step. req.body.scriptContent,
+  // if present, is stored and used exactly as given (the Run tab's preview
+  // box, edited or not - there is no "was it edited" distinction anywhere
+  // in this module, whatever's in that box is what runs); otherwise the
+  // freshly generated script is used. If the submit step fails (workspace
+  // gone, fs error, Slurm unreachable), the job row still exists with
+  // status='draft' - that status now only ever means "created but failed
+  // to submit", never an intentional pause - and the response includes it
+  // so the caller can route straight to it. POST /jobs/:id/submit is the
+  // retry path for exactly that case.
+  router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
+      if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
+      const { name, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
-      const seeds = (modelSeeds && modelSeeds.length > 0) ? modelSeeds : [1];
-      const af3Input = buildAf3Input({ name, sequences, modelSeeds: seeds });
-      const inputErrors = validateAf3Input(af3Input);
-      if (inputErrors.length > 0) return res.status(400).json({ error: 'Invalid job input', details: inputErrors });
+      const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
+        ? req.body.scriptContent
+        : sbatchScript;
 
       // Per-owner sequential number (1, 2, 3, ...), not the row's own global
       // id - shown to the user as "J<jobNumber>" and used to name this job's
@@ -305,46 +425,29 @@ module.exports = function buildRouter(coreApi) {
         [req.user.id]
       );
       const jobNumber = numberRows[0].nextNumber;
-
-      const slug = `${slugify(name)}-${Date.now()}`;
       // workDir: the real, absolute directory this job's submit.sh + input
-      // JSON get written into at submit time (see POST /jobs/:id/submit),
-      // and what gets handed to the Slurm module as workDir - it must
-      // already exist with those files in place before that module will
-      // touch it (docs/MFF-Module-SLURM_slurm-config.md). Not created here
-      // yet - job creation is still just a draft, no files exist until submit.
+      // JSON get written into (see submitJobToSlurm()), and what gets
+      // handed to the Slurm module as workDir - it must already exist with
+      // those files in place before that module will touch it
+      // (docs/MFF-Module-SLURM_slurm-config.md).
       const workDir = `${workspace.path}/module-ABCFold/J${jobNumber}`.replace(/\/+/g, '/');
-      const inputJsonFilename = `${slug}.input.json`;
-
-      const abcfoldCommand = buildAbcfoldCommand({
-        inputJsonFilename,
-        outputDir: ABCFOLD_OUTPUT_SUBDIR,
-        models,
-        mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
-        templates: templates !== undefined ? !!templates : !!settings.default_templates,
-        customTemplatePath,
-        ligandSmiles,
-        ligandCcd,
-        ligandChain,
-        modelParamsPath,
-        override: !!override,
-        noVisuals: noVisuals !== undefined ? !!noVisuals : !!settings.default_no_visuals
-      });
-
-      const sbatchScript = buildSbatchScript({
-        slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, account, email,
-        resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
-      });
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
           (owner_id, job_number, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
          VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
+        [req.user.id, jobNumber, name, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
       );
-
       const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);
-      res.status(201).json(rows[0]);
+      const job = rows[0];
+
+      const submitResult = await submitJobToSlurm(coreApi, req, conn, job);
+      if (!submitResult.success) {
+        return res.status(submitResult.status).json({
+          error: 'Job created but failed to submit to Slurm', message: submitResult.error, job
+        });
+      }
+      res.status(201).json(submitResult.job);
     } catch (err) {
       res.status(500).json({ error: 'Failed to create job', message: err.message });
     } finally {
@@ -352,66 +455,27 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs/:id/submit - writes this job's submit.sh + input
-  // JSON onto disk at its own workDir (job.output_dir), then hands workDir
-  // to the Slurm module for real submission (slurmClient.submitJob(), built
-  // on coreApi.callModule()). The Slurm module never touches the
-  // filesystem itself (docs/MFF-Module-SLURM_slurm-config.md) - workDir
-  // must already exist with those files in place before it's called, so
-  // that's this module's job, not core's or the Slurm module's. Every
-  // active:false workspace reason (not_configured - no WORKSPACE_BASE_DIR
-  // set on this deployment, or forbidden - this user's own
-  // workspace_storage_enabled checkbox in Users & Groups is off, or a
-  // filesystem error) maps to the same generic 503, matching the
-  // convention core's own docs establish.
+  // POST /api/abcfold/jobs/:id/submit - retry path only, for a job stuck in
+  // status='draft' because POST /jobs's own automatic submit attempt
+  // failed (workspace gone, fs error, Slurm unreachable). Always resubmits
+  // job.sbatch_script exactly as already stored - there's no second
+  // editing opportunity here, whatever was in the Run tab's box at
+  // creation time is what a retry submits too, same as the first attempt.
+  // 409s if this job already has a slurm_job_id, so a stale tab / double
+  // click can't submit the same job twice.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
+      if (job.slurm_job_id) return res.status(409).json({ error: 'Job has already been submitted' });
 
-      // The Setup/Run tabs generate this module's own best-effort script, but
-      // this cluster has real, site-specific requirements (env vars, module
-      // loads) this module doesn't know how to generate yet - so until it
-      // does, the user can hand-edit the script in the Results tab before
-      // submitting, and whatever they submit is what actually runs.
-      const scriptContent = (typeof req.body?.scriptContent === 'string' && req.body.scriptContent.trim())
-        ? req.body.scriptContent
-        : job.sbatch_script;
-
-      const workspace = await coreApi.getUserWorkspacePath(req.user);
-      if (!workspace.active) {
-        return res.status(503).json({ error: 'Workspace storage is not available for this user.' });
+      const submitResult = await submitJobToSlurm(coreApi, req, conn, job);
+      if (!submitResult.success) {
+        return res.status(submitResult.status).json({ error: 'Failed to submit job', message: submitResult.error });
       }
-
-      const workDir = job.output_dir;
-      try {
-        await fs.mkdir(workDir, { recursive: true });
-        await fs.writeFile(path.join(workDir, SUBMIT_SCRIPT_FILENAME), scriptContent, 'utf8');
-        await fs.writeFile(path.join(workDir, job.input_json_filename), job.input_json, 'utf8');
-      } catch (fsErr) {
-        return res.status(502).json({ error: 'Failed to prepare job directory', message: fsErr.message });
-      }
-
-      const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
-        workDir,
-        jobName: job.name
-      });
-
-      if (!result.success) {
-        return res.status(result.status || 502).json({ error: 'Failed to submit job', message: result.error });
-      }
-
-      // Persist whatever was actually submitted, so the stored record (and
-      // what the Results tab shows afterwards) matches reality, not just the
-      // auto-generated version this module started with.
-      await conn.query(
-        'UPDATE abcfold_jobs SET status = ?, slurm_job_id = ?, sbatch_script = ? WHERE id = ?',
-        ['SUBMITTED', result.jobId, scriptContent, job.id]
-      );
-      const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
-      res.json(updated[0]);
+      res.json(submitResult.job);
     } catch (err) {
       res.status(500).json({ error: 'Failed to submit job', message: err.message });
     } finally {

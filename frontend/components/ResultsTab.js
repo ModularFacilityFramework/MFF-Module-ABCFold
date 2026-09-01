@@ -1,19 +1,17 @@
-// Results tab - lists job drafts, submits them to Slurm, and shows live
-// status/files once submitted. Submission goes through
-// backend/routes/abcfoldRoutes.js's POST /jobs/:id/submit
-// (backend/services/slurmClient.js, built on coreApi.callModule() - see
-// docs/MFF-Core_module-core-api.md's callModule section) - it fails with a
-// clear error if no Slurm module is installed/reachable, rather than
-// pretending to work.
+// Results tab - a card per job (POST /abcfold/jobs creates AND submits in
+// one request now, see RunTab.js - there's no more draft-review step), each
+// opening into a tabbed detail view. status='draft' only ever means "created
+// but failed to submit to Slurm" from here on - never an intentional pause -
+// so it's shown as an error state with a retry action, not a normal one.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/ResultsTab.module.css';
 
 // Chip color by status intent, per core's Module UI Guide (green/red/info/
-// neutral). 'draft'/'SUBMITTED' are this module's own states; the rest are
-// the Slurm module's own state vocabulary, passed through verbatim from
+// neutral). 'draft' is this module's own error state; the rest are the
+// Slurm module's own state vocabulary, passed through verbatim from
 // GET /jobs/:id/status - not invented here.
 const STATUS_COLORS = {
-  draft: '#6c757d',
+  draft: '#dc3545',
   SUBMITTED: '#17a2b8',
   PENDING: '#6c757d',
   RUNNING: '#17a2b8',
@@ -22,6 +20,15 @@ const STATUS_COLORS = {
   CANCELLED: '#dc3545'
 };
 
+const TABS = [
+  { key: 'script', label: 'sbatch script' },
+  { key: 'stdout', label: 'stdout' },
+  { key: 'stderr', label: 'stderr' },
+  { key: 'report', label: 'Report' },
+  { key: 'definition', label: 'Job definition' },
+  { key: 'files', label: 'Files' }
+];
+
 function ResultsTab({ coreApi }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
@@ -29,16 +36,36 @@ function ResultsTab({ coreApi }) {
   const [error, setError] = useState('');
   const [selectedJob, setSelectedJob] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [scriptDraft, setScriptDraft] = useState('');
+  const [activeTab, setActiveTab] = useState('script');
 
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState('');
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState('');
+
   const [statusInfo, setStatusInfo] = useState(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState('');
+
+  // null = not fetched yet, '' = fetched and genuinely empty - distinct
+  // states so the tab can tell "still loading" apart from "loaded, nothing
+  // there".
+  const [stdout, setStdout] = useState(null);
+  const [stdoutLoading, setStdoutLoading] = useState(false);
+  const [stdoutError, setStdoutError] = useState('');
+  const [stderrText, setStderrText] = useState(null);
+  const [stderrLoading, setStderrLoading] = useState(false);
+  const [stderrError, setStderrError] = useState('');
+
   const [files, setFiles] = useState([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
+
+  // reportUrl: an object URL for the blob-rebuilt HTML report, or null if
+  // not loaded/no report exists. reportError 'none' is a sentinel for "no
+  // .html file found in this job's output" - distinct from a real fetch
+  // failure, so the tab can show an accurate empty-state message either way.
+  const [reportUrl, setReportUrl] = useState(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState('');
 
   function loadJobs() {
     setLoading(true);
@@ -49,6 +76,10 @@ function ResultsTab({ coreApi }) {
   }
 
   useEffect(loadJobs, [api]);
+
+  // Object URLs don't get garbage-collected on their own - revoke whenever
+  // the report changes or this component unmounts.
+  useEffect(() => () => { if (reportUrl) URL.revokeObjectURL(reportUrl); }, [reportUrl]);
 
   function refreshStatus(id) {
     setStatusLoading(true);
@@ -62,22 +93,83 @@ function ResultsTab({ coreApi }) {
   function refreshFiles(id) {
     setFilesLoading(true);
     setFilesError('');
-    api.get(`/abcfold/jobs/${id}/files`)
-      .then(res => setFiles(res.data))
-      .catch(err => setFilesError(err.response?.data?.message || err.message))
+    return api.get(`/abcfold/jobs/${id}/files`)
+      .then(res => { setFiles(res.data); return res.data; })
+      .catch(err => { setFilesError(err.response?.data?.message || err.message); return []; })
       .finally(() => setFilesLoading(false));
   }
 
+  // Shared by the stdout/stderr tabs - both are just a named file read
+  // straight from the job's own workDir, same as everything else in
+  // "Files", just fetched eagerly as text instead of downloaded on click.
+  // A 404 (job hasn't produced that file yet) reads as "nothing there",
+  // not an error.
+  function loadTextFile(id, filename, setContent, setLoadingState, setErrorState) {
+    setLoadingState(true);
+    setErrorState('');
+    api.get(`/abcfold/jobs/${id}/download`, { params: { file: filename }, responseType: 'text' })
+      .then(res => setContent(typeof res.data === 'string' ? res.data : ''))
+      .catch(err => {
+        if (err.response?.status === 404) setContent('');
+        else setErrorState('Failed to load file');
+      })
+      .finally(() => setLoadingState(false));
+  }
+
+  function loadReport(id, currentFiles) {
+    const htmlFile = currentFiles.find(f => f.toLowerCase().endsWith('.html'));
+    if (!htmlFile) {
+      setReportError('none');
+      return;
+    }
+    setReportLoading(true);
+    setReportError('');
+    api.get(`/abcfold/jobs/${id}/download`, { params: { file: htmlFile }, responseType: 'blob' })
+      .then(res => {
+        // Content-Type on the raw download is always application/octet-stream
+        // (the /download route never sets one) - rebuild explicitly as
+        // text/html so the browser actually renders it instead of offering
+        // to save it.
+        const blob = new Blob([res.data], { type: 'text/html' });
+        setReportUrl(URL.createObjectURL(blob));
+      })
+      .catch(() => setReportError('Failed to load report'))
+      .finally(() => setReportLoading(false));
+  }
+
+  function selectTab(tab) {
+    setActiveTab(tab);
+    if (tab === 'stdout' && stdout === null) loadTextFile(selectedJob.id, 'slurm.out', setStdout, setStdoutLoading, setStdoutError);
+    if (tab === 'stderr' && stderrText === null) loadTextFile(selectedJob.id, 'slurm.err', setStderrText, setStderrLoading, setStderrError);
+    // Report isn't triggered here directly - it needs `files` to already be
+    // loaded to know whether a .html file exists at all, and that fetch may
+    // still be in flight (kicked off by viewJob) when this tab is clicked.
+    // The effect below reacts once filesLoading actually clears, instead of
+    // this concluding "no report" prematurely off an empty in-flight list.
+  }
+
+  useEffect(() => {
+    if (!selectedJob || activeTab !== 'report' || filesLoading || reportUrl !== null || reportError) return;
+    loadReport(selectedJob.id, files);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJob, activeTab, filesLoading, files, reportUrl, reportError]);
+
   function viewJob(id) {
     setDetailLoading(true);
-    setSubmitError('');
+    setRetryError('');
+    setActiveTab('script');
     setStatusInfo(null);
+    setStdout(null);
+    setStdoutError('');
+    setStderrText(null);
+    setStderrError('');
     setFiles([]);
+    setReportUrl(null);
+    setReportError('');
     api.get(`/abcfold/jobs/${id}`)
       .then(res => {
         setSelectedJob(res.data);
-        setScriptDraft(res.data.sbatch_script);
-        if (res.data.status !== 'draft') {
+        if (res.data.slurm_job_id) {
           refreshStatus(id);
           refreshFiles(id);
         }
@@ -86,18 +178,17 @@ function ResultsTab({ coreApi }) {
       .finally(() => setDetailLoading(false));
   }
 
-  function submitJob() {
-    setSubmitting(true);
-    setSubmitError('');
-    api.post(`/abcfold/jobs/${selectedJob.id}/submit`, { scriptContent: scriptDraft })
+  function retrySubmit() {
+    setRetrying(true);
+    setRetryError('');
+    api.post(`/abcfold/jobs/${selectedJob.id}/submit`)
       .then(res => {
         setSelectedJob(res.data);
-        setScriptDraft(res.data.sbatch_script);
         refreshStatus(res.data.id);
         refreshFiles(res.data.id);
       })
-      .catch(err => setSubmitError(err.response?.data?.message || err.message))
-      .finally(() => setSubmitting(false));
+      .catch(err => setRetryError(err.response?.data?.message || err.message))
+      .finally(() => setRetrying(false));
   }
 
   function downloadFile(filename) {
@@ -134,18 +225,17 @@ function ResultsTab({ coreApi }) {
         {isDraft ? (
           <>
             <p className={styles.submissionNote}>
-              This job hasn&apos;t been submitted yet. Submitting requires a Slurm module to be
-              installed and reachable — if it isn&apos;t, submission will fail with an error below rather
-              than silently doing nothing.
+              This job failed to submit to Slurm. Fix whatever&apos;s wrong (check the error below, or
+              the Setup/Run tab settings) and retry - the exact same script and input file get resubmitted,
+              no re-editing.
             </p>
-            <button type="button" className={styles.submitButton} onClick={submitJob} disabled={submitting}>
-              {submitting ? 'Submitting...' : 'Submit to Slurm'}
+            <button type="button" className={styles.submitButton} onClick={retrySubmit} disabled={retrying}>
+              {retrying ? 'Retrying...' : 'Retry submission'}
             </button>
-            {submitError && <p className={styles.fieldError}>{submitError}</p>}
+            {retryError && <p className={styles.fieldError}>{retryError}</p>}
           </>
         ) : (
           <>
-            <h5>Slurm status</h5>
             <button type="button" className={styles.refreshButton} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
               {statusLoading ? 'Refreshing...' : 'Refresh status'}
             </button>
@@ -160,50 +250,73 @@ function ResultsTab({ coreApi }) {
                 {statusInfo.endedAt && <><dt>Ended</dt><dd>{new Date(statusInfo.endedAt).toLocaleString()}</dd></>}
               </dl>
             )}
-
-            <h5>Files</h5>
-            {filesError && <p className={styles.fieldError}>{filesError}</p>}
-            {filesLoading ? (
-              <p className={styles.loading}>Loading...</p>
-            ) : files.length === 0 ? (
-              <p className={styles.empty}>No files yet.</p>
-            ) : (
-              <ul className={styles.fileList}>
-                {files.map(f => (
-                  <li key={f}>
-                    <span>{f}</span>
-                    <button type="button" className={styles.viewButton} onClick={() => downloadFile(f)}>Download</button>
-                  </li>
-                ))}
-              </ul>
-            )}
           </>
         )}
 
-        <h5>Input JSON</h5>
-        <pre className={styles.pre}>{selectedJob.input_json}</pre>
+        <div className={styles.tabBar}>
+          {TABS.map(tab => (
+            <button
+              key={tab.key}
+              type="button"
+              className={activeTab === tab.key ? styles.tabButtonActive : styles.tabButton}
+              onClick={() => selectTab(tab.key)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
 
-        <h5>abcfold command</h5>
-        <pre className={styles.pre}>{selectedJob.abcfold_command}</pre>
+        <div className={styles.tabPanel}>
+          {activeTab === 'script' && <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>}
 
-        <h5>sbatch script</h5>
-        {isDraft ? (
-          <>
-            <p className={styles.hint}>
-              This module can&apos;t generate every cluster-specific line yet (environment
-              modules, GPU driver workarounds, etc.) - edit the script below before
-              submitting if yours needs any. Whatever&apos;s in this box is exactly what gets submitted.
-            </p>
-            <textarea
-              className={styles.scriptEditor}
-              value={scriptDraft}
-              onChange={e => setScriptDraft(e.target.value)}
-              spellCheck={false}
-            />
-          </>
-        ) : (
-          <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>
-        )}
+          {activeTab === 'stdout' && (
+            stdoutLoading ? <p className={styles.loading}>Loading...</p>
+              : stdoutError ? <p className={styles.fieldError}>{stdoutError}</p>
+                : !stdout ? <p className={styles.empty}>No output yet.</p>
+                  : <pre className={styles.pre}>{stdout}</pre>
+          )}
+
+          {activeTab === 'stderr' && (
+            stderrLoading ? <p className={styles.loading}>Loading...</p>
+              : stderrError ? <p className={styles.fieldError}>{stderrError}</p>
+                : !stderrText ? <p className={styles.empty}>No error output.</p>
+                  : <pre className={styles.pre}>{stderrText}</pre>
+          )}
+
+          {activeTab === 'report' && (
+            reportLoading ? <p className={styles.loading}>Loading...</p>
+              : reportError === 'none' ? <p className={styles.empty}>No HTML report found for this job yet.</p>
+                : reportError ? <p className={styles.fieldError}>{reportError}</p>
+                  : reportUrl
+                    ? <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-same-origin" title="ABCFold report" />
+                    : <p className={styles.empty}>No HTML report found for this job yet.</p>
+          )}
+
+          {activeTab === 'definition' && (
+            <>
+              <h5>Input JSON</h5>
+              <pre className={styles.pre}>{selectedJob.input_json}</pre>
+              <h5>abcfold command</h5>
+              <pre className={styles.pre}>{selectedJob.abcfold_command}</pre>
+            </>
+          )}
+
+          {activeTab === 'files' && (
+            filesError ? <p className={styles.fieldError}>{filesError}</p>
+              : filesLoading ? <p className={styles.loading}>Loading...</p>
+                : files.length === 0 ? <p className={styles.empty}>No files yet.</p>
+                  : (
+                    <ul className={styles.fileList}>
+                      {files.map(f => (
+                        <li key={f}>
+                          <span>{f}</span>
+                          <button type="button" className={styles.viewButton} onClick={() => downloadFile(f)}>Download</button>
+                        </li>
+                      ))}
+                    </ul>
+                  )
+          )}
+        </div>
       </div>
     );
   }
@@ -214,37 +327,27 @@ function ResultsTab({ coreApi }) {
   return (
     <div className={styles.list}>
       {jobs.length === 0 ? (
-        <p className={styles.empty}>No draft jobs yet — create one in the Run tab.</p>
+        <p className={styles.empty}>No jobs yet — create one in the Run tab.</p>
       ) : (
-        <div className={styles.tableWrapper}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Job</th>
-                <th>Name</th>
-                <th>Models</th>
-                <th>Status</th>
-                <th>Created</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map(job => (
-                <tr key={job.id}>
-                  <td>{`J${job.job_number}`}</td>
-                  <td>{job.name}</td>
-                  <td>{job.models_selected}</td>
-                  <td>{statusBadge(job.status)}</td>
-                  <td>{new Date(job.created_at).toLocaleString()}</td>
-                  <td>
-                    <button type="button" className={styles.viewButton} onClick={() => viewJob(job.id)} disabled={detailLoading}>View</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className={styles.cardGrid}>
+          {jobs.map(job => (
+            <div
+              key={job.id}
+              className={styles.card}
+              role="button"
+              tabIndex={0}
+              onClick={() => viewJob(job.id)}
+              onKeyDown={e => { if (e.key === 'Enter') viewJob(job.id); }}
+            >
+              <div className={styles.cardTitle}>{`J${job.job_number} — ${job.name}`}</div>
+              {statusBadge(job.status)}
+              <div className={styles.cardMeta}>{job.models_selected}</div>
+              <div className={styles.cardMeta}>{new Date(job.created_at).toLocaleString()}</div>
+            </div>
+          ))}
         </div>
       )}
+      {detailLoading && <p className={styles.loading}>Loading...</p>}
     </div>
   );
 }
