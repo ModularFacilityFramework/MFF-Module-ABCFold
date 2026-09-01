@@ -1,7 +1,9 @@
 // Run tab - collects one or more protein sequences and zero or more ligand
-// SMILES/CCD entries, plus model selection, and creates a job draft
-// (POST /abcfold/jobs). No submission to Slurm happens here - that's a
-// separate step in the Results tab, once a draft exists.
+// SMILES/CCD entries, plus model selection, and runs the job: POST /abcfold/jobs
+// creates AND submits to Slurm in one request, no separate draft/submit steps.
+// Whatever's in the sbatch script preview box below - regenerated live as
+// fields change, or hand-edited - is exactly what gets sent and run; there's
+// no "was it edited" distinction anywhere in this module.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 
@@ -44,6 +46,12 @@ function RunTab({ coreApi, onJobCreated }) {
   const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [scriptPreview, setScriptPreview] = useState('');
+  // Guards only the live-refresh below from overwriting a manual edit
+  // mid-typing - it has no bearing on what gets submitted. Whatever's in
+  // scriptPreview at "Run job" time is sent, full stop, regardless of
+  // this flag.
+  const [previewEdited, setPreviewEdited] = useState(false);
 
   useEffect(() => {
     api.get('/abcfold/settings').then(res => {
@@ -57,6 +65,47 @@ function RunTab({ coreApi, onJobCreated }) {
       }
     }).catch(() => {});
   }, [api]);
+
+  function buildPayload() {
+    return {
+      name: jobName,
+      sequences: entries.map(e => (e.type === 'protein'
+        ? { type: 'protein', id: e.id, sequence: e.sequence }
+        : { type: 'ligand', id: e.id, smiles: e.smiles || undefined, ccd: e.ccd || undefined })),
+      modelSeeds: modelSeeds.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !Number.isNaN(n)),
+      models: Object.keys(models).filter(k => models[k]),
+      mmseqs2,
+      templates,
+      customTemplatePath: customTemplatePath || undefined,
+      ligandSmiles: ligandSmilesAffinity || undefined,
+      ligandCcd: ligandCcdAffinity || undefined,
+      ligandChain: ligandChainAffinity || undefined,
+      modelParamsPath: modelParamsPath || undefined,
+      override,
+      noVisuals,
+      gpuCount
+    };
+  }
+
+  function refreshPreview() {
+    return api.post('/abcfold/jobs/preview', buildPayload())
+      .then(res => setScriptPreview(res.data.sbatchScript))
+      .catch(() => {});
+  }
+
+  // Live preview: regenerate the sbatch script shortly after any field
+  // changes - same debounced-refresh pattern already used by the Setup
+  // tab's own preview. Skipped once the user has directly edited the box,
+  // same as there too.
+  useEffect(() => {
+    if (previewEdited) return undefined;
+    const timer = setTimeout(refreshPreview, 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    previewEdited, jobName, entries, modelSeeds, models, mmseqs2, templates, customTemplatePath,
+    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, modelParamsPath, override, noVisuals, gpuCount
+  ]);
 
   function updateEntry(key, field, value) {
     setEntries(list => list.map(e => (e.key === key ? { ...e, [field]: value } : e)));
@@ -90,28 +139,14 @@ function RunTab({ coreApi, onJobCreated }) {
     setError('');
     setSubmitting(true);
 
-    const payload = {
-      name: jobName,
-      sequences: entries.map(e => (e.type === 'protein'
-        ? { type: 'protein', id: e.id, sequence: e.sequence }
-        : { type: 'ligand', id: e.id, smiles: e.smiles || undefined, ccd: e.ccd || undefined })),
-      modelSeeds: modelSeeds.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !Number.isNaN(n)),
-      models: Object.keys(models).filter(k => models[k]),
-      mmseqs2,
-      templates,
-      customTemplatePath: customTemplatePath || undefined,
-      ligandSmiles: ligandSmilesAffinity || undefined,
-      ligandCcd: ligandCcdAffinity || undefined,
-      ligandChain: ligandChainAffinity || undefined,
-      modelParamsPath: modelParamsPath || undefined,
-      override,
-      noVisuals,
-      gpuCount
-    };
+    // scriptPreview is sent unconditionally - whatever's in the box right
+    // now (live-generated, or hand-edited) is what runs. No "was it
+    // edited" check anywhere.
+    const payload = { ...buildPayload(), scriptContent: scriptPreview || undefined };
 
     api.post('/abcfold/jobs', payload)
       .then(() => onJobCreated())
-      .catch(err => setError(err.response?.data?.error || err.message))
+      .catch(err => setError(err.response?.data?.message || err.response?.data?.error || err.message))
       .finally(() => setSubmitting(false));
   }
 
@@ -245,10 +280,34 @@ function RunTab({ coreApi, onJobCreated }) {
           <span>Skip visualizations</span>
         </label>
       </div>
+      <h4 className={styles.sectionTitle}>sbatch script</h4>
+      <p className={styles.hint}>
+        Regenerated live as fields above change. Editable - whatever&apos;s in this box when you click
+        Run job is exactly what gets submitted and saved into the job&apos;s own folder.
+      </p>
+      {previewEdited && (
+        <button
+          type="button"
+          className={styles.resetButton}
+          onClick={() => { setPreviewEdited(false); refreshPreview(); }}
+        >
+          Reset to generated script
+        </button>
+      )}
+      <textarea
+        className={styles.scriptEditor}
+        value={scriptPreview}
+        onChange={e => {
+          setPreviewEdited(true);
+          setScriptPreview(e.target.value);
+        }}
+        spellCheck={false}
+      />
+
       {error && <p className={styles.fieldError}>{error}</p>}
 
       <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
-        {submitting ? 'Creating...' : 'Create draft job'}
+        {submitting ? 'Running...' : 'Run job'}
       </button>
     </form>
   );

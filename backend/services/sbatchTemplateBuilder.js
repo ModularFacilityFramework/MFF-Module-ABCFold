@@ -42,12 +42,17 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account,
     `#SBATCH --gres=${resources.gres}`,
     `#SBATCH --cpus-per-task=${resources.cpusPerTask}`,
     `#SBATCH --mem=${resources.mem}`,
-    `#SBATCH --time=${resources.time}`
+    `#SBATCH --time=${resources.time}`,
+    // Relative paths - workDir is already this job's cwd (see file header
+    // comment). The Slurm module's own submission always passes explicit
+    // --output/--error to sbatch itself, which takes precedence over
+    // these every time a job runs through this module's normal flow
+    // (docs/MFF-Module-SLURM_slurm-config.md) - included anyway so this
+    // script stays correct and self-documenting if it's ever copied out
+    // and run directly with a plain `sbatch submit.sh`.
+    '#SBATCH --output=slurm.out',
+    '#SBATCH --error=slurm.err'
   ];
-
-  // No --output/--error here on purpose - the Slurm module always writes
-  // fixed slurm.out/slurm.err in the job's own working directory regardless
-  // of what this script says, so setting these would just be ignored.
 
   if (email) {
     lines.push(`#SBATCH --mail-user=${email}`);

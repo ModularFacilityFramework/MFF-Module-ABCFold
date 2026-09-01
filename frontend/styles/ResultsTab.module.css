@@ -30,32 +30,38 @@
   margin: 10px 0;
 }
 
-.tableWrapper {
-  border: 1px solid #ddd;
+.cardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  background: #ffffff;
+  border: 1px solid #dee2e6;
   border-radius: 4px;
-  overflow: auto;
+  padding: 20px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
+.card:hover,
+.card:focus {
+  border-color: #007bff;
+  outline: none;
+}
+
+.cardTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: #333;
+}
+
+.cardMeta {
   font-size: 13px;
-}
-
-.table thead {
-  background-color: #f8f9fa;
-}
-
-.table th {
-  padding: 12px;
-  text-align: left;
-  border-bottom: 1px solid #ddd;
-}
-
-.table td {
-  padding: 12px;
-  text-align: left;
-  border-bottom: 1px solid #eee;
+  color: #666;
 }
 
 .viewButton {
@@ -113,18 +119,39 @@
   word-break: break-word;
 }
 
-.scriptEditor {
+.tabBar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid #dee2e6;
+  margin: 16px 0 0;
+}
+
+.tabButton,
+.tabButtonActive {
+  padding: 8px 14px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  color: #666;
+  border-bottom: 2px solid transparent;
+}
+
+.tabButtonActive {
+  color: #007bff;
+  border-bottom-color: #007bff;
+  font-weight: 600;
+}
+
+.tabPanel {
+  padding: 16px 0;
+}
+
+.reportFrame {
   width: 100%;
-  min-height: 320px;
-  background: #f8f9fa;
+  min-height: 500px;
   border: 1px solid #ddd;
   border-radius: 4px;
-  padding: 12px;
-  font-size: 12px;
-  font-family: monospace;
-  white-space: pre;
-  box-sizing: border-box;
-  resize: vertical;
 }
 
 .fieldError {
