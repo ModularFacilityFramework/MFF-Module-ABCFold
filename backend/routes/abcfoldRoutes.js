@@ -267,7 +267,7 @@ module.exports = function buildRouter(coreApi) {
       mmseqs2, templates, customTemplatePath,
       ligandSmiles, ligandCcd, ligandChain,
       modelParamsPath, override, noVisuals,
-      outputDirOverride, gpuCount
+      gpuCount
     } = req.body;
 
     if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
@@ -313,8 +313,7 @@ module.exports = function buildRouter(coreApi) {
       // already exist with those files in place before that module will
       // touch it (docs/MFF-Module-SLURM_slurm-config.md). Not created here
       // yet - job creation is still just a draft, no files exist until submit.
-      const workDir = (outputDirOverride && outputDirOverride.trim())
-        || `${workspace.path}/module-ABCFold/J${jobNumber}`.replace(/\/+/g, '/');
+      const workDir = `${workspace.path}/module-ABCFold/J${jobNumber}`.replace(/\/+/g, '/');
       const inputJsonFilename = `${slug}.input.json`;
 
       const abcfoldCommand = buildAbcfoldCommand({
