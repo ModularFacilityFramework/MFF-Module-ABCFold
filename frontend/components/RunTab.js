@@ -39,8 +39,8 @@ function RunTab({ coreApi, onJobCreated }) {
   const [ligandCcdAffinity, setLigandCcdAffinity] = useState('');
   const [ligandChainAffinity, setLigandChainAffinity] = useState('');
   const [modelParamsPath, setModelParamsPath] = useState('');
-  const [override, setOverride] = useState(false);
-  const [noVisuals, setNoVisuals] = useState(false);
+  const [override, setOverride] = useState(true);
+  const [noVisuals, setNoVisuals] = useState(true);
   const [gpuCount, setGpuCount] = useState(1);
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
