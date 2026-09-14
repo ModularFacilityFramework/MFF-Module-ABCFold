@@ -43,7 +43,7 @@ const DEFAULT_SETTINGS = {
   default_time: '24:00:00',
   default_mmseqs2: 1,
   default_templates: 0,
-  default_no_visuals: 0
+  default_no_visuals: 1
 };
 const SETTINGS_FIELDS = Object.keys(DEFAULT_SETTINGS);
 const ENV_MANAGERS = ['micromamba', 'conda'];
