@@ -165,7 +165,6 @@ async function buildSettingsResponse(coreApi, req, settings) {
     settings,
     abcfoldCommand: previewCommand,
     outputDir: ABCFOLD_OUTPUT_SUBDIR,
-    account,
     email,
     resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
   });
@@ -203,7 +202,7 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
   }
   const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
 
-  const { account, email, workspace } = await getRequestContext(coreApi, req);
+  const { email, workspace } = await getRequestContext(coreApi, req);
   if (!workspace.active) {
     return { error: { status: 503, body: { error: 'Workspace storage is not available for this user.' } } };
   }
@@ -238,7 +237,7 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
   });
 
   const sbatchScript = buildSbatchScript({
-    slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, account, email,
+    slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email,
     resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
   });
 
