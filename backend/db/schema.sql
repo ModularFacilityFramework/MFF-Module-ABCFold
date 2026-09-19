@@ -71,7 +71,16 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- is global across every user. Shown to the user as "J<job_number>" and
   -- used to name that job's own workDir under the user's workspace
   -- (see abcfoldRoutes.js's POST /jobs: MAX(job_number)+1 for this owner_id).
-  job_number INT NOT NULL,
+  -- DEFAULT 0 exists only so mff-core's schema-diffing ADD COLUMN can add
+  -- this column to an already-populated table (it refuses a NOT NULL
+  -- column with no DEFAULT on a non-empty table, on purpose - see
+  -- docs/MFF-Core_module-database-provisioning.md's "Schema diffing"
+  -- section) - every row inserted through this module's own code always
+  -- supplies a real value explicitly, this default is never relied on
+  -- going forward. Pre-existing rows backfilled this way all read job_number=0
+  -- ("J0") until a real admin decides they're worth renumbering by hand -
+  -- schema diffing only adds columns, never backfills meaningful values.
+  job_number INT NOT NULL DEFAULT 0,
   name VARCHAR(255) NOT NULL,
   -- Free-form, not ENUM: this file has no migrations, ever, and the Slurm
   -- module owns this vocabulary, not this module.
