@@ -20,7 +20,11 @@ const NTASKS = 1;
 
 function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, resources }) {
   const lines = [
-    '#!/bin/bash',
+    // -i (interactive): needed for the micromamba/conda shell hook below to
+    // actually define the `micromamba`/`conda` shell function - non-interactive
+    // bash skips that setup, so a later `micromamba activate ...` would fail
+    // with "command not found" without this.
+    '#!/bin/bash -i',
     // sbatch splits #SBATCH directive values on whitespace, so the raw job
     // name (which may contain spaces) can't be used here - slug is already
     // sanitized to a single dash-separated token.
