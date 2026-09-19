@@ -50,9 +50,14 @@ function ABCFoldTab({ coreApi }) {
   if (!currentTab) return <div className={styles.loading}>You don&apos;t have access to any tab in this module.</div>;
 
   const ActiveComponent = currentTab.component;
-  // RunTab is the one tab that needs an extra prop (to jump to Results
-  // after creating a job) - every other tab just gets coreApi.
-  const extraProps = currentTab.key === 'run' ? { onJobCreated: () => setActiveTab('results') } : {};
+  // RunTab and ResultsTab are the two tabs that need an extra prop, both
+  // for the same reason: jumping to another tab is plain React state here,
+  // not routing - RunTab needs to land on Results after creating a job,
+  // ResultsTab needs a way back to Setup (e.g. to adjust resource/
+  // environment settings before resubmitting a failed job).
+  let extraProps = {};
+  if (currentTab.key === 'run') extraProps = { onJobCreated: () => setActiveTab('results') };
+  if (currentTab.key === 'results') extraProps = { onGoToSetup: () => setActiveTab('setup') };
 
   return (
     <div className={styles.container}>

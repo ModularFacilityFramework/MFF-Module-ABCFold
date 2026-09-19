@@ -2,7 +2,13 @@
 // one request now, see RunTab.js - there's no more draft-review step), each
 // opening into a tabbed detail view. status='draft' only ever means "created
 // but failed to submit to Slurm" from here on - never an intentional pause -
-// so it's shown as an error state with a retry action, not a normal one.
+// so it's shown as an error state with a Resubmit action, not a normal one.
+// A job that reached Slurm and then finished (TERMINAL_STATES below -
+// failed, cancelled, or even completed) gets the same Resubmit action, plus
+// a shortcut back to Setup - both non-'draft' cases are otherwise ordinary,
+// successfully-submitted jobs. Both the list view and an open job's detail
+// view auto-poll GET /jobs/:id/status for anything still in flight, so a
+// job failing (or finishing) shows up without a manual refresh.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -17,8 +23,21 @@ const STATUS_COLORS = {
   RUNNING: '#17a2b8',
   COMPLETED: '#28a745',
   FAILED: '#dc3545',
-  CANCELLED: '#dc3545'
+  CANCELLED: '#dc3545',
+  TIMEOUT: '#dc3545',
+  NODE_FAIL: '#dc3545',
+  OUT_OF_MEMORY: '#dc3545',
+  PREEMPTED: '#dc3545',
+  DEADLINE: '#dc3545',
+  BOOT_FAIL: '#dc3545'
 };
+
+// Slurm's own standard job-state vocabulary that means a job is done and
+// safe to resubmit - as opposed to still queued/running. Duplicated in
+// backend/routes/abcfoldRoutes.js (frontend and backend can't share a JS
+// module directly in this architecture) - keep both lists in sync if this
+// ever changes.
+const TERMINAL_STATES = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'NODE_FAIL', 'OUT_OF_MEMORY', 'PREEMPTED', 'DEADLINE', 'BOOT_FAIL'];
 
 const TABS = [
   { key: 'script', label: 'sbatch script' },
@@ -29,7 +48,7 @@ const TABS = [
   { key: 'files', label: 'Files' }
 ];
 
-function ResultsTab({ coreApi }) {
+function ResultsTab({ coreApi, onGoToSetup }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -67,15 +86,38 @@ function ResultsTab({ coreApi }) {
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState('');
 
+  // Cards only ever show whatever status was last fetched - a job that
+  // finishes (or fails) between one load and the next otherwise just sits
+  // showing stale SUBMITTED/PENDING/RUNNING forever until someone happens
+  // to open it. After the list loads, re-check every job that isn't
+  // already 'draft' or terminal, updating each card in place as answers
+  // come back - a handful of individual GET .../status calls, fine at the
+  // scale of one person's own job list.
+  function refreshJobsNeedingStatus(jobList) {
+    jobList
+      .filter(job => job.status !== 'draft' && !TERMINAL_STATES.includes(job.status))
+      .forEach(job => {
+        api.get(`/abcfold/jobs/${job.id}/status`)
+          .then(res => setJobs(current => current.map(j => (j.id === job.id ? { ...j, status: res.data.state } : j))))
+          .catch(() => {});
+      });
+  }
+
   function loadJobs() {
     setLoading(true);
     api.get('/abcfold/jobs')
-      .then(res => setJobs(res.data))
+      .then(res => {
+        setJobs(res.data);
+        refreshJobsNeedingStatus(res.data);
+      })
       .catch(err => setError(err.message))
       .finally(() => setLoading(false));
   }
 
-  useEffect(loadJobs, [api]);
+  useEffect(() => {
+    loadJobs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
 
   // Object URLs don't get garbage-collected on their own - revoke whenever
   // the report changes or this component unmounts.
@@ -85,7 +127,15 @@ function ResultsTab({ coreApi }) {
     setStatusLoading(true);
     setStatusError('');
     api.get(`/abcfold/jobs/${id}/status`)
-      .then(res => setStatusInfo(res.data))
+      .then(res => {
+        setStatusInfo(res.data);
+        // The badge (and the polling stop-condition below) read
+        // selectedJob.status, not statusInfo - without this, a refresh
+        // that finds a job just finished would update the detail grid but
+        // leave the badge (and polling) stuck on the old in-flight status.
+        setSelectedJob(current => (current ? { ...current, status: res.data.state } : current));
+        setJobs(current => current.map(j => (j.id === id ? { ...j, status: res.data.state } : j)));
+      })
       .catch(err => setStatusError(err.response?.data?.message || err.message))
       .finally(() => setStatusLoading(false));
   }
@@ -154,6 +204,20 @@ function ResultsTab({ coreApi }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedJob, activeTab, filesLoading, files, reportUrl, reportError]);
 
+  // Auto-poll while the open job is still in flight, so a job that fails
+  // (or finishes) while someone's looking at it updates on its own instead
+  // of needing a manual "Refresh status" click. Stops itself the moment
+  // the status is 'draft' or terminal - depends on id/status specifically
+  // (not the whole selectedJob object, which refreshStatus replaces on
+  // every poll) so the interval isn't torn down and rebuilt every 15s for
+  // no reason.
+  useEffect(() => {
+    if (!selectedJob || selectedJob.status === 'draft' || TERMINAL_STATES.includes(selectedJob.status)) return undefined;
+    const interval = setInterval(() => refreshStatus(selectedJob.id), 15000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJob?.id, selectedJob?.status]);
+
   function viewJob(id) {
     setDetailLoading(true);
     setRetryError('');
@@ -181,9 +245,20 @@ function ResultsTab({ coreApi }) {
   function retrySubmit() {
     setRetrying(true);
     setRetryError('');
+    // Resetting the tab caches: a resubmit of a job that already ran once
+    // (as opposed to a plain draft-that-never-ran retry) overwrites its old
+    // slurm.out/slurm.err/output/ - without this, those tabs would keep
+    // showing the previous run's content until manually reloaded.
+    setStdout(null);
+    setStdoutError('');
+    setStderrText(null);
+    setStderrError('');
+    setReportUrl(null);
+    setReportError('');
     api.post(`/abcfold/jobs/${selectedJob.id}/submit`)
       .then(res => {
         setSelectedJob(res.data);
+        setJobs(current => current.map(j => (j.id === res.data.id ? { ...j, status: res.data.status } : j)));
         refreshStatus(res.data.id);
         refreshFiles(res.data.id);
       })
@@ -216,25 +291,14 @@ function ResultsTab({ coreApi }) {
 
   if (selectedJob) {
     const isDraft = selectedJob.status === 'draft';
+    const isTerminal = TERMINAL_STATES.includes(selectedJob.status);
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
         {statusBadge(selectedJob.status)}
 
-        {isDraft ? (
-          <>
-            <p className={styles.submissionNote}>
-              This job failed to submit to Slurm. Fix whatever&apos;s wrong (check the error below, or
-              the Setup/Run tab settings) and retry - the exact same script and input file get resubmitted,
-              no re-editing.
-            </p>
-            <button type="button" className={styles.submitButton} onClick={retrySubmit} disabled={retrying}>
-              {retrying ? 'Retrying...' : 'Retry submission'}
-            </button>
-            {retryError && <p className={styles.fieldError}>{retryError}</p>}
-          </>
-        ) : (
+        {!isDraft && (
           <>
             <button type="button" className={styles.refreshButton} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
               {statusLoading ? 'Refreshing...' : 'Refresh status'}
@@ -250,6 +314,25 @@ function ResultsTab({ coreApi }) {
                 {statusInfo.endedAt && <><dt>Ended</dt><dd>{new Date(statusInfo.endedAt).toLocaleString()}</dd></>}
               </dl>
             )}
+          </>
+        )}
+
+        {(isDraft || isTerminal) && (
+          <>
+            <p className={styles.submissionNote}>
+              {isDraft
+                ? "This job failed to submit to Slurm. Fix whatever's wrong (check the error below, or the Setup tab's settings) and resubmit - the exact same script and input file get resubmitted, no re-editing."
+                : `This job has finished (${selectedJob.status}). Resubmit to run it again with the same script and input, or go to Setup first to adjust resource/environment settings.`}
+            </p>
+            <button type="button" className={styles.submitButton} onClick={retrySubmit} disabled={retrying}>
+              {retrying ? 'Resubmitting...' : 'Resubmit'}
+            </button>
+            {onGoToSetup && (
+              <button type="button" className={styles.refreshButton} onClick={onGoToSetup}>
+                Go to Setup
+              </button>
+            )}
+            {retryError && <p className={styles.fieldError}>{retryError}</p>}
           </>
         )}
 
