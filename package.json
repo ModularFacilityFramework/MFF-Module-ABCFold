@@ -22,7 +22,6 @@
   "devDependencies": {
     "axios": "^1.12.2",
     "concurrently": "^9.0.0",
-    "cors": "^2.8.6",
     "cross-env": "^7.0.3",
     "eslint": "^8.57.0",
     "eslint-config-react-app": "^7.0.1",
@@ -32,5 +31,10 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.18.2"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true },
+    "react-dom": { "optional": true },
+    "react-router-dom": { "optional": true }
   }
 }
