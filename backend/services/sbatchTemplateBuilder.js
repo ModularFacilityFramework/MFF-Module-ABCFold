@@ -18,16 +18,21 @@
 const NODES = 1;
 const NTASKS = 1;
 
-function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, account, email, resources }) {
+function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, resources }) {
   const lines = [
     '#!/bin/bash',
     // sbatch splits #SBATCH directive values on whitespace, so the raw job
     // name (which may contain spaces) can't be used here - slug is already
     // sanitized to a single dash-separated token.
     `#SBATCH --job-name=${slug}`,
-    // account is always present - req.user.username, documented in
-    // docs/MFF-Core_module-core-api.md as "the core app login user".
-    `#SBATCH --account=${account}`,
+    // No --account here - confirmed live via sacctmgr on this cluster that
+    // this module's own core login username is a Slurm USER, not a Slurm
+    // ACCOUNT (e.g. user "user1" belongs to account "groupname" - the two are
+    // different values in Slurm's own accounting model, see
+    // `sacctmgr show assoc`). Which real person a job is attributed to is
+    // however the Slurm module itself invokes `sbatch` on the calling
+    // user's behalf - not something this generated script can or should
+    // declare via a directive.
     `#SBATCH --nodes=${NODES}`,
     `#SBATCH --ntasks=${NTASKS}`,
     // partition/gres: partition comes from live cluster detection
