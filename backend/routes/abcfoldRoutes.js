@@ -18,6 +18,15 @@ const SUBMIT_SCRIPT_FILENAME = 'submit.sh';
 // workDir's own existence, which the Slurm module already requires.
 const ABCFOLD_OUTPUT_SUBDIR = 'output';
 
+// Slurm's own standard job-state vocabulary (from `sacct`, passed through
+// verbatim by slurmClient.getJobStatus() - this module invents none of
+// it) that means a job is done and safe to resubmit - as opposed to still
+// queued/running, where resubmitting would double-run it. Duplicated in
+// frontend/components/ResultsTab.js (frontend and backend can't share a
+// JS module directly in this architecture) - keep both lists in sync if
+// this ever changes.
+const TERMINAL_STATES = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'NODE_FAIL', 'OUT_OF_MEMORY', 'PREEMPTED', 'DEADLINE', 'BOOT_FAIL'];
+
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
 // "no settings saved yet" vs "existing settings". default_partition/
@@ -454,21 +463,27 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs/:id/submit - retry path only, for a job stuck in
-  // status='draft' because POST /jobs's own automatic submit attempt
-  // failed (workspace gone, fs error, Slurm unreachable). Always resubmits
-  // job.sbatch_script exactly as already stored - there's no second
-  // editing opportunity here, whatever was in the Run tab's box at
-  // creation time is what a retry submits too, same as the first attempt.
-  // 409s if this job already has a slurm_job_id, so a stale tab / double
-  // click can't submit the same job twice.
+  // POST /api/abcfold/jobs/:id/submit - resubmit path, for either a job
+  // stuck in status='draft' (POST /jobs's own automatic submit attempt
+  // failed - workspace gone, fs error, Slurm unreachable) or a job that
+  // already reached Slurm and finished (TERMINAL_STATES below - failed,
+  // was cancelled, or even completed successfully and someone wants to
+  // run it again). Always resubmits job.sbatch_script exactly as already
+  // stored - there's no second editing opportunity here, whatever was in
+  // the Run tab's box at creation time is what every resubmit runs too,
+  // same as the first attempt. 409s only while a job is genuinely still
+  // in flight (has a slurm_job_id AND its cached status isn't terminal
+  // yet) - resubmitting that would double-run it; a stale tab / double
+  // click on an in-flight job still can't submit it twice.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
-      if (job.slurm_job_id) return res.status(409).json({ error: 'Job has already been submitted' });
+      if (job.slurm_job_id && !TERMINAL_STATES.includes(job.status)) {
+        return res.status(409).json({ error: 'Job is still in progress' });
+      }
 
       const submitResult = await submitJobToSlurm(coreApi, req, conn, job);
       if (!submitResult.success) {
