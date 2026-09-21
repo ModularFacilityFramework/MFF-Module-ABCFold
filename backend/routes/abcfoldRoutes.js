@@ -391,7 +391,14 @@ module.exports = function buildRouter(coreApi) {
       res.json({
         inputJson: JSON.stringify(artifacts.af3Input, null, 2),
         abcfoldCommand: artifacts.abcfoldCommand,
-        sbatchScript: artifacts.sbatchScript
+        sbatchScript: artifacts.sbatchScript,
+        // The Run tab must send this back unchanged alongside scriptContent
+        // at create time - see POST /jobs's own comment for why (the
+        // filename baked into this preview's sbatchScript/abcfoldCommand
+        // text has to match the filename the input JSON actually gets
+        // written under, and a second, independent buildJobArtifacts() call
+        // at create time would otherwise mint a different one).
+        inputJsonFilename: artifacts.inputJsonFilename
       });
     } catch (err) {
       res.status(500).json({ error: 'Failed to build preview', message: err.message });
@@ -417,11 +424,30 @@ module.exports = function buildRouter(coreApi) {
     try {
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+      const { name, models, workspace, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
       const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
         ? req.body.scriptContent
         : sbatchScript;
+      // buildJobArtifacts() above mints its own fresh inputJsonFilename
+      // (name-Date.now()-based) on every call, independent of any earlier
+      // call the Run tab already made via POST /jobs/preview. When the
+      // client sends back scriptContent from that earlier preview, the
+      // filename actually referenced inside its abcfoldCommand line is
+      // whatever preview call minted - NOT artifacts.inputJsonFilename from
+      // this request's own, separate call. Using the fresh one here while
+      // storing the stale scriptContent verbatim silently writes the input
+      // JSON under a name the stored script never asks for, so the job
+      // fails on the cluster with "Input file does not exist". The Run tab
+      // threads its preview's inputJsonFilename back through alongside
+      // scriptContent for exactly this reason - honor it whenever both are
+      // present and they travel together; only fall back to this request's
+      // own freshly generated name when no scriptContent override is in
+      // play (or a non-UI caller sent scriptContent with no filename to
+      // match it, which is no worse than before this fix).
+      const inputJsonFilename = (scriptContent === sbatchScript || typeof req.body.inputJsonFilename !== 'string' || !req.body.inputJsonFilename.trim())
+        ? artifacts.inputJsonFilename
+        : req.body.inputJsonFilename;
 
       // Per-owner sequential number (1, 2, 3, ...), not the row's own global
       // id - shown to the user as "J<jobNumber>" and used to name this job's

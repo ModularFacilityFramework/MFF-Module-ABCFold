@@ -47,6 +47,14 @@ function RunTab({ coreApi, onJobCreated }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [scriptPreview, setScriptPreview] = useState('');
+  // The exact input-JSON filename baked into scriptPreview's abcfoldCommand
+  // line by the preview call that generated it - must travel with
+  // scriptContent at submit time (POST /jobs), otherwise the backend would
+  // mint a fresh, different filename for the actual file it writes to disk
+  // while the (possibly several seconds older) script text still asks for
+  // the one from this preview, and the job fails on the cluster looking
+  // for a file that was never created under that name.
+  const [inputJsonFilename, setInputJsonFilename] = useState('');
   // Guards only the live-refresh below from overwriting a manual edit
   // mid-typing - it has no bearing on what gets submitted. Whatever's in
   // scriptPreview at "Run job" time is sent, full stop, regardless of
@@ -89,7 +97,10 @@ function RunTab({ coreApi, onJobCreated }) {
 
   function refreshPreview() {
     return api.post('/abcfold/jobs/preview', buildPayload())
-      .then(res => setScriptPreview(res.data.sbatchScript))
+      .then(res => {
+        setScriptPreview(res.data.sbatchScript);
+        setInputJsonFilename(res.data.inputJsonFilename);
+      })
       .catch(() => {});
   }
 
@@ -141,8 +152,13 @@ function RunTab({ coreApi, onJobCreated }) {
 
     // scriptPreview is sent unconditionally - whatever's in the box right
     // now (live-generated, or hand-edited) is what runs. No "was it
-    // edited" check anywhere.
-    const payload = { ...buildPayload(), scriptContent: scriptPreview || undefined };
+    // edited" check anywhere. inputJsonFilename must travel alongside it -
+    // see its own declaration above for why.
+    const payload = {
+      ...buildPayload(),
+      scriptContent: scriptPreview || undefined,
+      inputJsonFilename: scriptPreview ? inputJsonFilename : undefined
+    };
 
     api.post('/abcfold/jobs', payload)
       .then(() => onJobCreated())
