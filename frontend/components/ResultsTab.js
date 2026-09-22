@@ -9,6 +9,16 @@
 // successfully-submitted jobs. Both the list view and an open job's detail
 // view auto-poll GET /jobs/:id/status for anything still in flight, so a
 // job failing (or finishing) shows up without a manual refresh.
+//
+// Resubmit and Clone both hand a job's own job.json (see
+// abcfoldRoutes.js's JOB_PARAMS_FILENAME - the exact Run tab fields it was
+// submitted with, read back via the existing GET /jobs/:id/download route,
+// same as stdout/stderr) up to ABCFoldTab.js, which switches to the Run tab
+// pre-filled with them - a real chance to review or edit before it runs
+// again, not a blind rerun. They differ only in what happens on submit:
+// Resubmit reuses this same job's row/workDir (POST /jobs/:id/submit,
+// which wipes it clean first), Clone always creates a brand new one
+// (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -48,7 +58,7 @@ const TABS = [
   { key: 'files', label: 'Files' }
 ];
 
-function ResultsTab({ coreApi, onGoToSetup }) {
+function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -57,8 +67,12 @@ function ResultsTab({ coreApi, onGoToSetup }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('script');
 
-  const [retrying, setRetrying] = useState(false);
-  const [retryError, setRetryError] = useState('');
+  // Loading state shared by both Resubmit and Clone while job.json is
+  // being fetched, before handing off to ABCFoldTab.js and switching away
+  // from this tab entirely - there's nothing left to show once that
+  // happens, so one flag/error pair covers both actions.
+  const [paramsLoading, setParamsLoading] = useState(false);
+  const [paramsError, setParamsError] = useState('');
 
   const [statusInfo, setStatusInfo] = useState(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -220,7 +234,7 @@ function ResultsTab({ coreApi, onGoToSetup }) {
 
   function viewJob(id) {
     setDetailLoading(true);
-    setRetryError('');
+    setParamsError('');
     setActiveTab('script');
     setStatusInfo(null);
     setStdout(null);
@@ -242,28 +256,43 @@ function ResultsTab({ coreApi, onGoToSetup }) {
       .finally(() => setDetailLoading(false));
   }
 
-  function retrySubmit() {
-    setRetrying(true);
-    setRetryError('');
-    // Resetting the tab caches: a resubmit of a job that already ran once
-    // (as opposed to a plain draft-that-never-ran retry) overwrites its old
-    // slurm.out/slurm.err/output/ - without this, those tabs would keep
-    // showing the previous run's content until manually reloaded.
-    setStdout(null);
-    setStdoutError('');
-    setStderrText(null);
-    setStderrError('');
-    setReportUrl(null);
-    setReportError('');
-    api.post(`/abcfold/jobs/${selectedJob.id}/submit`)
+  // Reads a job's own job.json back (written by submitJobToSlurm() next to
+  // submit.sh/the input JSON - see abcfoldRoutes.js) via the same generic
+  // download route everything else in this tab already uses. Not gated on
+  // slurm_job_id having ever been set - a job stuck in 'draft' because the
+  // Slurm call itself failed can still have a real job.json on disk from
+  // before that call. A 404 (job predates this feature, or never got far
+  // enough to write it) resolves to null rather than rejecting - callers
+  // hand that straight to the Run tab as "nothing to restore", not an error.
+  function loadJobParams(id) {
+    return api.get(`/abcfold/jobs/${id}/download`, { params: { file: 'job.json' }, responseType: 'text' })
       .then(res => {
-        setSelectedJob(res.data);
-        setJobs(current => current.map(j => (j.id === res.data.id ? { ...j, status: res.data.status } : j)));
-        refreshStatus(res.data.id);
-        refreshFiles(res.data.id);
+        try {
+          return JSON.parse(res.data);
+        } catch (parseErr) {
+          return null;
+        }
       })
-      .catch(err => setRetryError(err.response?.data?.message || err.message))
-      .finally(() => setRetrying(false));
+      .catch(() => null);
+  }
+
+  function handleResubmit() {
+    setParamsLoading(true);
+    setParamsError('');
+    const id = selectedJob.id;
+    loadJobParams(id)
+      .then(params => onEditJob(params, id))
+      .catch(err => setParamsError(err.message))
+      .finally(() => setParamsLoading(false));
+  }
+
+  function handleClone() {
+    setParamsLoading(true);
+    setParamsError('');
+    loadJobParams(selectedJob.id)
+      .then(params => onCloneJob(params))
+      .catch(err => setParamsError(err.message))
+      .finally(() => setParamsLoading(false));
   }
 
   function downloadFile(filename) {
@@ -321,20 +350,30 @@ function ResultsTab({ coreApi, onGoToSetup }) {
           <>
             <p className={styles.submissionNote}>
               {isDraft
-                ? "This job failed to submit to Slurm. Fix whatever's wrong (check the error below, or the Setup tab's settings) and resubmit - the exact same script and input file get resubmitted, no re-editing."
-                : `This job has finished (${selectedJob.status}). Resubmit to run it again with the same script and input, or go to Setup first to adjust resource/environment settings.`}
+                ? 'This job failed to submit to Slurm. Resubmit takes you to the Run tab with its original parameters, so you can fix whatever\'s wrong before it tries again.'
+                : `This job has finished (${selectedJob.status}). Resubmit takes you to the Run tab with its original parameters to review or edit, then runs it again in this same job's folder - or go to Setup first to adjust resource/environment settings.`}
             </p>
-            <button type="button" className={styles.submitButton} onClick={retrySubmit} disabled={retrying}>
-              {retrying ? 'Resubmitting...' : 'Resubmit'}
+            <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
+              {paramsLoading ? 'Loading...' : 'Resubmit'}
             </button>
             {onGoToSetup && (
               <button type="button" className={styles.refreshButton} onClick={onGoToSetup}>
                 Go to Setup
               </button>
             )}
-            {retryError && <p className={styles.fieldError}>{retryError}</p>}
           </>
         )}
+
+        <p className={styles.submissionNote}>
+          Clone takes you to the Run tab with this job&apos;s parameters, but running it creates a
+          brand new job instead of touching this one - use it to try a variant without waiting for
+          this job to finish.
+        </p>
+        <button type="button" className={styles.refreshButton} onClick={handleClone} disabled={paramsLoading}>
+          {paramsLoading ? 'Loading...' : 'Clone'}
+        </button>
+
+        {paramsError && <p className={styles.fieldError}>{paramsError}</p>}
 
         <div className={styles.tabBar}>
           {TABS.map(tab => (

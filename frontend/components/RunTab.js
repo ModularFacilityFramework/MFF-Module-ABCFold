@@ -24,7 +24,7 @@ function newLigandEntry() {
   return { key: nextEntryKey++, type: 'ligand', id: '', smiles: '', ccd: '' };
 }
 
-function RunTab({ coreApi, onJobCreated }) {
+function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
   const { api } = coreApi;
   const [jobName, setJobName] = useState('');
   const [entries, setEntries] = useState([newProteinEntry()]);
@@ -73,6 +73,37 @@ function RunTab({ coreApi, onJobCreated }) {
       }
     }).catch(() => {});
   }, [api]);
+
+  // prefill: a job's own job.json (see abcfoldRoutes.js's JOB_PARAMS_FILENAME),
+  // handed down by ABCFoldTab.js after ResultsTab.js's Resubmit or Clone
+  // action loads it - restores every field below to that job's own values,
+  // ready to edit before running again. Keyed on the prefill object's own
+  // identity (a fresh object every time Resubmit/Clone fires, see
+  // ResultsTab.js), not on any one field of it, so it only re-applies when
+  // a genuinely new prefill request comes in - not on every keystroke
+  // afterwards, which would stomp whatever's being typed.
+  useEffect(() => {
+    if (!prefill) return;
+    setJobName(prefill.name || '');
+    const restoredEntries = (prefill.sequences || []).map(s => (s.type === 'protein'
+      ? { key: nextEntryKey++, type: 'protein', id: s.id || '', sequence: s.sequence || '' }
+      : { key: nextEntryKey++, type: 'ligand', id: s.id || '', smiles: s.smiles || '', ccd: s.ccd || '' }));
+    setEntries(restoredEntries.length > 0 ? restoredEntries : [newProteinEntry()]);
+    setModelSeeds((prefill.modelSeeds && prefill.modelSeeds.length > 0 ? prefill.modelSeeds : [1]).join(','));
+    const restoredModels = prefill.models || [];
+    setModels(Object.keys(MODEL_LABELS).reduce((acc, key) => ({ ...acc, [key]: restoredModels.includes(key) }), {}));
+    setMmseqs2(!!prefill.mmseqs2);
+    setTemplates(!!prefill.templates);
+    setCustomTemplatePath(prefill.customTemplatePath || '');
+    setLigandSmilesAffinity(prefill.ligandSmiles || '');
+    setLigandCcdAffinity(prefill.ligandCcd || '');
+    setLigandChainAffinity(prefill.ligandChain || '');
+    setModelParamsPath(prefill.modelParamsPath || '');
+    setOverride(prefill.override !== undefined ? !!prefill.override : true);
+    setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : true);
+    setGpuCount(prefill.gpuCount || 1);
+    setPreviewEdited(false);
+  }, [prefill]);
 
   function buildPayload() {
     return {
@@ -160,7 +191,16 @@ function RunTab({ coreApi, onJobCreated }) {
       inputJsonFilename: scriptPreview ? inputJsonFilename : undefined
     };
 
-    api.post('/abcfold/jobs', payload)
+    // editingJobId set (Resubmit, from ResultsTab.js) means this is the
+    // same job running again in its own existing workDir - POST to it
+    // directly. Unset (a plain new job, or Clone) always goes through
+    // POST /jobs, which creates its own new job/workDir regardless of
+    // whether the fields on screen came from a clone's prefill.
+    const request = editingJobId
+      ? api.post(`/abcfold/jobs/${editingJobId}/submit`, payload)
+      : api.post('/abcfold/jobs', payload);
+
+    request
       .then(() => onJobCreated())
       .catch(err => setError(err.response?.data?.message || err.response?.data?.error || err.message))
       .finally(() => setSubmitting(false));
@@ -168,6 +208,12 @@ function RunTab({ coreApi, onJobCreated }) {
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
+      {editingJobId && (
+        <p className={styles.hint}>
+          Editing job {editingJobId} — Resubmit runs it again in its own folder (which gets cleared
+          first), overwriting its previous attempt.
+        </p>
+      )}
       {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}
       <p className={styles.hint}>
         Partition is picked automatically from this cluster&apos;s real GPU partitions (see the Setup tab);
@@ -323,7 +369,7 @@ function RunTab({ coreApi, onJobCreated }) {
       {error && <p className={styles.fieldError}>{error}</p>}
 
       <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
-        {submitting ? 'Running...' : 'Run job'}
+        {submitting ? 'Running...' : (editingJobId ? 'Resubmit' : 'Run job')}
       </button>
     </form>
   );

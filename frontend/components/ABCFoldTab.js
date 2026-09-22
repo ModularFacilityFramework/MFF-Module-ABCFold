@@ -32,6 +32,12 @@ function ABCFoldTab({ coreApi }) {
   const { canManageUsers, roles: userRoles } = useRoles(userData);
   const [access, setAccess] = useState(null);
   const [activeTab, setActiveTab] = useState(null);
+  // Run tab prefill, and which job (if any) it's editing in place - see
+  // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
+  // editingJobId props. null editingJobId with a non-null prefill is
+  // Clone (pre-filled, but still creates a brand new job on submit).
+  const [runPrefill, setRunPrefill] = useState(null);
+  const [editingJobId, setEditingJobId] = useState(null);
 
   useEffect(() => {
     api.get('/abcfold/page-access')
@@ -50,14 +56,30 @@ function ABCFoldTab({ coreApi }) {
   if (!currentTab) return <div className={styles.loading}>You don&apos;t have access to any tab in this module.</div>;
 
   const ActiveComponent = currentTab.component;
-  // RunTab and ResultsTab are the two tabs that need an extra prop, both
-  // for the same reason: jumping to another tab is plain React state here,
-  // not routing - RunTab needs to land on Results after creating a job,
+  // RunTab and ResultsTab are the two tabs that need extra props, all for
+  // the same reason: jumping to another tab is plain React state here, not
+  // routing. RunTab needs to land on Results after creating/resubmitting a
+  // job, plus whatever prefill/editingJobId Results handed it (if any).
   // ResultsTab needs a way back to Setup (e.g. to adjust resource/
-  // environment settings before resubmitting a failed job).
+  // environment settings), and a way to push a job's own parameters into
+  // Run tab state before switching there (Resubmit edits that same job in
+  // place, Clone always starts a new one - see RunTab.js's own handling of
+  // editingJobId).
   let extraProps = {};
-  if (currentTab.key === 'run') extraProps = { onJobCreated: () => setActiveTab('results') };
-  if (currentTab.key === 'results') extraProps = { onGoToSetup: () => setActiveTab('setup') };
+  if (currentTab.key === 'run') {
+    extraProps = {
+      prefill: runPrefill,
+      editingJobId,
+      onJobCreated: () => { setRunPrefill(null); setEditingJobId(null); setActiveTab('results'); }
+    };
+  }
+  if (currentTab.key === 'results') {
+    extraProps = {
+      onGoToSetup: () => setActiveTab('setup'),
+      onEditJob: (params, jobId) => { setRunPrefill(params); setEditingJobId(jobId); setActiveTab('run'); },
+      onCloneJob: params => { setRunPrefill(params); setEditingJobId(null); setActiveTab('run'); }
+    };
+  }
 
   return (
     <div className={styles.container}>
