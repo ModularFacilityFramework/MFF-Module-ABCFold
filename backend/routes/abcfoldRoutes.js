@@ -17,6 +17,36 @@ const SUBMIT_SCRIPT_FILENAME = 'submit.sh';
 // predicted structures into - just an argument to `abcfold`, unrelated to
 // workDir's own existence, which the Slurm module already requires.
 const ABCFOLD_OUTPUT_SUBDIR = 'output';
+// Snapshot of the exact Run tab fields a job was (re)submitted with -
+// written into workDir alongside submit.sh/the input JSON on every real
+// submit attempt (see submitJobToSlurm()), purely as a plain file this
+// module already owns writing into its own job folder. Lets ResultsTab.js's
+// Resubmit/Clone actions restore a job's own parameters back into the Run
+// tab later - deliberately NOT a database column (this module's own DB
+// schema is a bigger, riskier surface to change than a file only this
+// module ever reads/writes) and NOT reconstructed by parsing the AF3 input
+// JSON or the abcfold command string back apart (both are one-way, lossy
+// translations of these same fields - see af3InputBuilder.js/
+// abcfoldCommandBuilder.js - re-deriving from them would be guesswork).
+const JOB_PARAMS_FILENAME = 'job.json';
+// The Run tab fields that fully describe a job, independent of any
+// generated artifact (AF3 input JSON, abcfold command, sbatch script) -
+// exactly what RunTab.js's own buildPayload() sends. Whitelisted (not
+// req.body verbatim) so scriptContent/inputJsonFilename overrides never
+// leak into the saved snapshot - job.json always reflects the job's real
+// parameters, never a hand-edited script's incidental content.
+const RUN_PARAM_FIELDS = [
+  'name', 'sequences', 'modelSeeds', 'models', 'mmseqs2', 'templates',
+  'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
+  'modelParamsPath', 'override', 'noVisuals', 'gpuCount'
+];
+function extractRunParams(body) {
+  const params = {};
+  RUN_PARAM_FIELDS.forEach(field => {
+    if (body[field] !== undefined) params[field] = body[field];
+  });
+  return params;
+}
 
 // Slurm's own standard job-state vocabulary (from `sacct`, passed through
 // verbatim by slurmClient.getJobStatus() - this module invents none of
@@ -254,26 +284,34 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
 }
 
 // Shared by POST /jobs (the one automatic attempt right after creation) and
-// POST /jobs/:id/submit (retry, for when that first attempt failed) -
-// writes this job's submit.sh + input JSON onto disk at its own workDir
-// (job.output_dir), then hands workDir to the Slurm module for real
-// submission. Always uses job.sbatch_script exactly as already stored -
-// whatever was in the Run tab's script box at creation time is what a job
-// runs, with no separate edit opportunity at submit or retry time. The
-// Slurm module never touches the filesystem itself
+// POST /jobs/:id/submit (resubmit, reusing the same job's own workDir) -
+// writes this job's submit.sh + input JSON + job.json onto disk at its own
+// workDir (job.output_dir), then hands workDir to the Slurm module for real
+// submission. job.sbatch_script/job.input_json are whatever the caller
+// already resolved (and saved to the row) before calling this - a plain
+// create writes freshly generated ones, a resubmit writes freshly
+// regenerated ones from the (possibly edited) Run tab fields it was called
+// with. The Slurm module never touches the filesystem itself
 // (docs/MFF-Module-SLURM_slurm-config.md) - workDir must already exist
 // with those files in place before it's called, so that's this module's
 // job, not core's or the Slurm module's.
-async function submitJobToSlurm(coreApi, req, conn, job) {
+async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
   const workspace = await coreApi.getUserWorkspacePath(req.user);
   if (!workspace.active) {
     return { success: false, status: 503, error: 'Workspace storage is not available for this user.' };
   }
 
   try {
+    // A resubmit reuses this same job's workDir - wipe it clean first, so
+    // nothing an earlier attempt left behind (old slurm.out/err, the
+    // abcfold CLI's own output/ subfolder, an old job.json) survives into
+    // this attempt. Safe on a brand-new job too: removing a path that
+    // doesn't exist yet is a no-op with force:true.
+    await fs.rm(job.output_dir, { recursive: true, force: true });
     await fs.mkdir(job.output_dir, { recursive: true });
     await fs.writeFile(path.join(job.output_dir, SUBMIT_SCRIPT_FILENAME), job.sbatch_script, 'utf8');
     await fs.writeFile(path.join(job.output_dir, job.input_json_filename), job.input_json, 'utf8');
+    await fs.writeFile(path.join(job.output_dir, JOB_PARAMS_FILENAME), JSON.stringify(runParams, null, 2), 'utf8');
   } catch (fsErr) {
     return { success: false, status: 502, error: fsErr.message };
   }
@@ -475,7 +513,7 @@ module.exports = function buildRouter(coreApi) {
       const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);
       const job = rows[0];
 
-      const submitResult = await submitJobToSlurm(coreApi, req, conn, job);
+      const submitResult = await submitJobToSlurm(coreApi, req, conn, job, extractRunParams(req.body));
       if (!submitResult.success) {
         return res.status(submitResult.status).json({
           error: 'Job created but failed to submit to Slurm', message: submitResult.error, job
@@ -494,26 +532,61 @@ module.exports = function buildRouter(coreApi) {
   // failed - workspace gone, fs error, Slurm unreachable) or a job that
   // already reached Slurm and finished (TERMINAL_STATES below - failed,
   // was cancelled, or even completed successfully and someone wants to
-  // run it again). Always resubmits job.sbatch_script exactly as already
-  // stored - there's no second editing opportunity here, whatever was in
-  // the Run tab's box at creation time is what every resubmit runs too,
-  // same as the first attempt. 409s only while a job is genuinely still
-  // in flight (has a slurm_job_id AND its cached status isn't terminal
-  // yet) - resubmitting that would double-run it; a stale tab / double
-  // click on an in-flight job still can't submit it twice.
+  // run it again). Unlike the original create-only flow, this now takes a
+  // full body (same shape as POST /jobs's) and regenerates everything from
+  // it via buildJobArtifacts() - the Run tab always routes a resubmit
+  // through itself first (pre-filled from this job's own job.json, see
+  // GET /jobs/:id/download?file=job.json), so someone gets a real chance to
+  // edit sequences/models/settings before it runs again, not just a blind
+  // rerun of whatever was stored at creation time. Reuses this same job's
+  // row and workDir (job_number/output_dir are never reassigned - a
+  // resubmit is still "this job, again", not a new one; see submitJobToSlurm
+  // for the workDir-cleaning step that makes reusing it safe) - creating an
+  // actually-new job from the same starting parameters is what "Clone" in
+  // ResultsTab.js is for instead, via the ordinary POST /jobs. 409s only
+  // while a job is genuinely still in flight (has a slurm_job_id AND its
+  // cached status isn't terminal yet) - resubmitting that would double-run
+  // it; a stale tab / double click on an in-flight job still can't submit
+  // it twice.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = jobRows[0];
-      if (job.slurm_job_id && !TERMINAL_STATES.includes(job.status)) {
+      const existingJob = jobRows[0];
+      if (existingJob.slurm_job_id && !TERMINAL_STATES.includes(existingJob.status)) {
         return res.status(409).json({ error: 'Job is still in progress' });
       }
 
-      const submitResult = await submitJobToSlurm(coreApi, req, conn, job);
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
+      if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
+      const { name, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+
+      const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
+        ? req.body.scriptContent
+        : sbatchScript;
+      // Same reasoning as POST /jobs: when scriptContent is a preview the
+      // Run tab generated earlier, the input filename actually referenced
+      // inside it is whatever that earlier preview minted, not this
+      // request's own fresh one - honor the filename the Run tab threads
+      // back through req.body.inputJsonFilename so the two never disagree.
+      const inputJsonFilename = (scriptContent === sbatchScript || typeof req.body.inputJsonFilename !== 'string' || !req.body.inputJsonFilename.trim())
+        ? artifacts.inputJsonFilename
+        : req.body.inputJsonFilename;
+
+      await conn.query(
+        `UPDATE abcfold_jobs
+          SET name = ?, status = 'draft', slurm_job_id = NULL, models_selected = ?,
+              input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
+         WHERE id = ?`,
+        [name, models.join(','), inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
+      );
+      const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [existingJob.id]);
+      const job = rows[0];
+
+      const submitResult = await submitJobToSlurm(coreApi, req, conn, job, extractRunParams(req.body));
       if (!submitResult.success) {
-        return res.status(submitResult.status).json({ error: 'Failed to submit job', message: submitResult.error });
+        return res.status(submitResult.status).json({ error: 'Failed to submit job', message: submitResult.error, job });
       }
       res.json(submitResult.job);
     } catch (err) {
@@ -557,14 +630,19 @@ module.exports = function buildRouter(coreApi) {
   // so it's the one that reads it back. Recurses one level of subfolders
   // (the abcfold CLI's own output/ subfolder in particular) so predicted
   // structures show up alongside submit.sh/slurm.out/slurm.err, not just
-  // the top-level entries.
+  // the top-level entries. Not gated on job.slurm_job_id: submitJobToSlurm()
+  // writes submit.sh/the input JSON/job.json before it ever calls the Slurm
+  // module, so a job stuck in status='draft' because that later call
+  // failed can still have real files on disk (job.json in particular -
+  // ResultsTab.js's Resubmit/Clone need to read it for exactly that job).
+  // fs.readdir's own ENOENT handling below already covers the case where
+  // nothing was written at all.
   router.get('/jobs/:id/files', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
-      if (!job.slurm_job_id) return res.json([]);
 
       try {
         const entries = await fs.readdir(job.output_dir, { recursive: true });
@@ -588,13 +666,15 @@ module.exports = function buildRouter(coreApi) {
   // GET /api/abcfold/jobs/:id/download?file=<relative path> - hands back
   // one file's raw content, read straight off disk from job.output_dir
   // (see GET /jobs/:id/files above - same reasoning, the Slurm module
-  // provides no download route either). A query param, not a URL path
-  // segment, because `file` can include a subfolder (e.g. "output/model.cif")
-  // and Express 5's own path-segment wildcard syntax isn't worth fighting
-  // for this. isSafeRelativePath() rejects anything but a plain relative
-  // path, and the resolved path is double-checked to still be inside
-  // output_dir before reading, guarding against path traversal and
-  // Content-Disposition header injection.
+  // provides no download route either, and the same not-gated-on-
+  // slurm_job_id reasoning - a 'draft' job's own job.json must stay
+  // readable). A query param, not a URL path segment, because `file` can
+  // include a subfolder (e.g. "output/model.cif") and Express 5's own
+  // path-segment wildcard syntax isn't worth fighting for this.
+  // isSafeRelativePath() rejects anything but a plain relative path, and
+  // the resolved path is double-checked to still be inside output_dir
+  // before reading, guarding against path traversal and Content-Disposition
+  // header injection.
   router.get('/jobs/:id/download', coreApi.authenticateToken, async (req, res) => {
     const file = req.query.file;
     if (typeof file !== 'string' || !isSafeRelativePath(file)) {
@@ -606,7 +686,6 @@ module.exports = function buildRouter(coreApi) {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
-      if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
       const resolvedDir = path.resolve(job.output_dir);
       const resolvedFile = path.resolve(job.output_dir, file);
