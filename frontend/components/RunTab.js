@@ -138,9 +138,16 @@ function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
   // Live preview: regenerate the sbatch script shortly after any field
   // changes - same debounced-refresh pattern already used by the Setup
   // tab's own preview. Skipped once the user has directly edited the box,
-  // same as there too.
+  // same as there too. Also skipped while the form doesn't even clear
+  // buildJobArtifacts's own minimum bar (name + at least one entry id) -
+  // without this, a blank/fresh mount (the default state, and what a
+  // Retry/Clone with no saved parameters to restore leaves the form at)
+  // fires a guaranteed-to-400 preview call every time, self-swallowed by
+  // refreshPreview()'s own .catch(() => {}) but still a real, pointless
+  // failed request on every single Run tab visit.
   useEffect(() => {
     if (previewEdited) return undefined;
+    if (!jobName.trim() || entries.every(e => !e.id.trim())) return undefined;
     const timer = setTimeout(refreshPreview, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
