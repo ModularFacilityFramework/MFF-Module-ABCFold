@@ -21,7 +21,7 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 // written into workDir alongside submit.sh/the input JSON on every real
 // submit attempt (see submitJobToSlurm()), purely as a plain file this
 // module already owns writing into its own job folder. Lets ResultsTab.js's
-// Resubmit/Clone actions restore a job's own parameters back into the Run
+// Retry/Clone actions restore a job's own parameters back into the Run
 // tab later - deliberately NOT a database column (this module's own DB
 // schema is a bigger, riskier surface to change than a file only this
 // module ever reads/writes) and NOT reconstructed by parsing the AF3 input
@@ -50,8 +50,8 @@ function extractRunParams(body) {
 
 // Slurm's own standard job-state vocabulary (from `sacct`, passed through
 // verbatim by slurmClient.getJobStatus() - this module invents none of
-// it) that means a job is done and safe to resubmit - as opposed to still
-// queued/running, where resubmitting would double-run it. Duplicated in
+// it) that means a job is done and safe to retry - as opposed to still
+// queued/running, where retryting would double-run it. Duplicated in
 // frontend/components/ResultsTab.js (frontend and backend can't share a
 // JS module directly in this architecture) - keep both lists in sync if
 // this ever changes.
@@ -288,12 +288,12 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
 }
 
 // Shared by POST /jobs (the one automatic attempt right after creation) and
-// POST /jobs/:id/submit (resubmit, reusing the same job's own workDir) -
+// POST /jobs/:id/submit (retry, reusing the same job's own workDir) -
 // writes this job's submit.sh + input JSON + job.json onto disk at its own
 // workDir (job.output_dir), then hands workDir to the Slurm module for real
 // submission. job.sbatch_script/job.input_json are whatever the caller
 // already resolved (and saved to the row) before calling this - a plain
-// create writes freshly generated ones, a resubmit writes freshly
+// create writes freshly generated ones, a retry writes freshly
 // regenerated ones from the (possibly edited) Run tab fields it was called
 // with. The Slurm module never touches the filesystem itself
 // (docs/MFF-Module-SLURM_slurm-config.md) - workDir must already exist
@@ -306,7 +306,7 @@ async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
   }
 
   try {
-    // A resubmit reuses this same job's workDir - wipe it clean first, so
+    // A retry reuses this same job's workDir - wipe it clean first, so
     // nothing an earlier attempt left behind (old slurm.out/err, the
     // abcfold CLI's own output/ subfolder, an old job.json) survives into
     // this attempt. Safe on a brand-new job too: removing a path that
@@ -531,25 +531,25 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs/:id/submit - resubmit path, for either a job
+  // POST /api/abcfold/jobs/:id/submit - retry path, for either a job
   // stuck in status='draft' (POST /jobs's own automatic submit attempt
   // failed - workspace gone, fs error, Slurm unreachable) or a job that
   // already reached Slurm and finished (TERMINAL_STATES below - failed,
   // was cancelled, or even completed successfully and someone wants to
   // run it again). Unlike the original create-only flow, this now takes a
   // full body (same shape as POST /jobs's) and regenerates everything from
-  // it via buildJobArtifacts() - the Run tab always routes a resubmit
+  // it via buildJobArtifacts() - the Run tab always routes a retry
   // through itself first (pre-filled from this job's own job.json, see
   // GET /jobs/:id/download?file=job.json), so someone gets a real chance to
   // edit sequences/models/settings before it runs again, not just a blind
   // rerun of whatever was stored at creation time. Reuses this same job's
   // row and workDir (job_number/output_dir are never reassigned - a
-  // resubmit is still "this job, again", not a new one; see submitJobToSlurm
+  // retry is still "this job, again", not a new one; see submitJobToSlurm
   // for the workDir-cleaning step that makes reusing it safe) - creating an
   // actually-new job from the same starting parameters is what "Clone" in
   // ResultsTab.js is for instead, via the ordinary POST /jobs. 409s only
   // while a job is genuinely still in flight (has a slurm_job_id AND its
-  // cached status isn't terminal yet) - resubmitting that would double-run
+  // cached status isn't terminal yet) - retryting that would double-run
   // it; a stale tab / double click on an in-flight job still can't submit
   // it twice.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
@@ -638,7 +638,7 @@ module.exports = function buildRouter(coreApi) {
   // writes submit.sh/the input JSON/job.json before it ever calls the Slurm
   // module, so a job stuck in status='draft' because that later call
   // failed can still have real files on disk (job.json in particular -
-  // ResultsTab.js's Resubmit/Clone need to read it for exactly that job).
+  // ResultsTab.js's Retry/Clone need to read it for exactly that job).
   // fs.readdir's own ENOENT handling below already covers the case where
   // nothing was written at all.
   router.get('/jobs/:id/files', coreApi.authenticateToken, async (req, res) => {

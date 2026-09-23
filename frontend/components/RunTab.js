@@ -82,14 +82,14 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   }, [api]);
 
   // prefill: a job's own job.json (see abcfoldRoutes.js's JOB_PARAMS_FILENAME),
-  // handed down by ABCFoldTab.js after ResultsTab.js's Resubmit or Clone
+  // handed down by ABCFoldTab.js after ResultsTab.js's Retry or Clone
   // action loads it - restores every field below to that job's own values,
   // ready to edit before running again. Only runs when prefillStatus is
   // 'found' - 'not_found' (the job predates saved parameters) deliberately
   // leaves every field untouched (there's nothing to restore) and just
   // raises restoreBanner instead; null (an ordinary fresh Run tab, no
   // restore attempted at all) does nothing here. Keyed on prefillStatus/
-  // prefill's own identity (a fresh pair every time Resubmit/Clone fires,
+  // prefill's own identity (a fresh pair every time Retry/Clone fires,
   // see ResultsTab.js/ABCFoldTab.js), not on any one field of it, so it
   // only re-applies when a genuinely new prefill request comes in - not on
   // every keystroke afterwards, which would stomp whatever's being typed.
@@ -214,7 +214,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       inputJsonFilename: scriptPreview ? inputJsonFilename : undefined
     };
 
-    // editingJobId set (Resubmit, from ResultsTab.js) means this is the
+    // editingJobId set (Retry, from ResultsTab.js) means this is the
     // same job running again in its own existing workDir - POST to it
     // directly. Unset (a plain new job, or Clone) always goes through
     // POST /jobs, which creates its own new job/workDir regardless of
@@ -233,7 +233,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
     <form className={styles.form} onSubmit={handleSubmit}>
       {editingJobId && (
         <p className={styles.hint}>
-          Editing job {editingJobId} — Resubmit runs it again in its own folder (which gets cleared
+          Editing job {editingJobId} — Retry runs it again in its own folder (which gets cleared
           first), overwriting its previous attempt.
         </p>
       )}
@@ -403,7 +403,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       {error && <p className={styles.fieldError}>{error}</p>}
 
       <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
-        {submitting ? 'Running...' : (editingJobId ? 'Resubmit' : 'Run job')}
+        {submitting ? 'Running...' : (editingJobId ? 'Retry' : 'Run job')}
       </button>
     </form>
   );

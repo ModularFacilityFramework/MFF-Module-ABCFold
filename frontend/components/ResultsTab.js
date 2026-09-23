@@ -2,21 +2,21 @@
 // one request now, see RunTab.js - there's no more draft-review step), each
 // opening into a tabbed detail view. status='draft' only ever means "created
 // but failed to submit to Slurm" from here on - never an intentional pause -
-// so it's shown as an error state with a Resubmit action, not a normal one.
+// so it's shown as an error state with a Retry action, not a normal one.
 // A job that reached Slurm and then finished (TERMINAL_STATES below -
-// failed, cancelled, or even completed) gets the same Resubmit action, plus
+// failed, cancelled, or even completed) gets the same Retry action, plus
 // a shortcut back to Setup - both non-'draft' cases are otherwise ordinary,
 // successfully-submitted jobs. Both the list view and an open job's detail
 // view auto-poll GET /jobs/:id/status for anything still in flight, so a
 // job failing (or finishing) shows up without a manual refresh.
 //
-// Resubmit and Clone both hand a job's own job.json (see
+// Retry and Clone both hand a job's own job.json (see
 // abcfoldRoutes.js's JOB_PARAMS_FILENAME - the exact Run tab fields it was
 // submitted with, read back via the existing GET /jobs/:id/download route,
 // same as stdout/stderr) up to ABCFoldTab.js, which switches to the Run tab
 // pre-filled with them - a real chance to review or edit before it runs
 // again, not a blind rerun. They differ only in what happens on submit:
-// Resubmit reuses this same job's row/workDir (POST /jobs/:id/submit,
+// Retry reuses this same job's row/workDir (POST /jobs/:id/submit,
 // which wipes it clean first), Clone always creates a brand new one
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useState } from 'react';
@@ -43,7 +43,7 @@ const STATUS_COLORS = {
 };
 
 // Slurm's own standard job-state vocabulary that means a job is done and
-// safe to resubmit - as opposed to still queued/running. Duplicated in
+// safe to retry - as opposed to still queued/running. Duplicated in
 // backend/routes/abcfoldRoutes.js (frontend and backend can't share a JS
 // module directly in this architecture) - keep both lists in sync if this
 // ever changes.
@@ -67,7 +67,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('script');
 
-  // Loading state shared by both Resubmit and Clone while job.json is
+  // Loading state shared by both Retry and Clone while job.json is
   // being fetched, before handing off to ABCFoldTab.js and switching away
   // from this tab entirely - there's nothing left to show once that
   // happens, so one flag/error pair covers both actions.
@@ -283,7 +283,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
       });
   }
 
-  function handleResubmit() {
+  function handleRetry() {
     setParamsLoading(true);
     setParamsError('');
     const id = selectedJob.id;
@@ -357,11 +357,11 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
           <>
             <p className={styles.submissionNote}>
               {isDraft
-                ? 'This job failed to submit to Slurm. Resubmit takes you to the Run tab with its original parameters, so you can fix whatever\'s wrong before it tries again.'
-                : `This job has finished (${selectedJob.status}). Resubmit takes you to the Run tab with its original parameters to review or edit, then runs it again in this same job's folder - or go to Setup first to adjust resource/environment settings.`}
+                ? 'This job failed to submit to Slurm. Retry takes you to the Run tab with its original parameters, so you can fix whatever\'s wrong before it tries again.'
+                : `This job has finished (${selectedJob.status}). Retry takes you to the Run tab with its original parameters to review or edit, then runs it again in this same job's folder - or go to Setup first to adjust resource/environment settings.`}
             </p>
-            <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
-              {paramsLoading ? 'Loading...' : 'Resubmit'}
+            <button type="button" className={styles.submitButton} onClick={handleRetry} disabled={paramsLoading}>
+              {paramsLoading ? 'Loading...' : 'Retry'}
             </button>
             {onGoToSetup && (
               <button type="button" className={styles.refreshButton} onClick={onGoToSetup}>
