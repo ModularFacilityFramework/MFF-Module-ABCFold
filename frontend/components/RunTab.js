@@ -24,7 +24,7 @@ function newLigandEntry() {
   return { key: nextEntryKey++, type: 'ligand', id: '', smiles: '', ccd: '' };
 }
 
-function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
+function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId }) {
   const { api } = coreApi;
   const [jobName, setJobName] = useState('');
   const [entries, setEntries] = useState([newProteinEntry()]);
@@ -60,6 +60,13 @@ function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
   // scriptPreview at "Run job" time is sent, full stop, regardless of
   // this flag.
   const [previewEdited, setPreviewEdited] = useState(false);
+  // Mirrors prefillStatus into local state so it can be dismissed (the
+  // 'found' case) without the parent needing to track that too - null
+  // means no restore was attempted (an ordinary fresh Run tab), 'found'
+  // means fields below were just populated from a real job.json, 'not_found'
+  // means a Retry/Clone was requested but this job predates saved
+  // parameters (see ABCFoldTab.js's onEditJob/onCloneJob).
+  const [restoreBanner, setRestoreBanner] = useState(null);
 
   useEffect(() => {
     api.get('/abcfold/settings').then(res => {
@@ -77,13 +84,21 @@ function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
   // prefill: a job's own job.json (see abcfoldRoutes.js's JOB_PARAMS_FILENAME),
   // handed down by ABCFoldTab.js after ResultsTab.js's Resubmit or Clone
   // action loads it - restores every field below to that job's own values,
-  // ready to edit before running again. Keyed on the prefill object's own
-  // identity (a fresh object every time Resubmit/Clone fires, see
-  // ResultsTab.js), not on any one field of it, so it only re-applies when
-  // a genuinely new prefill request comes in - not on every keystroke
-  // afterwards, which would stomp whatever's being typed.
+  // ready to edit before running again. Only runs when prefillStatus is
+  // 'found' - 'not_found' (the job predates saved parameters) deliberately
+  // leaves every field untouched (there's nothing to restore) and just
+  // raises restoreBanner instead; null (an ordinary fresh Run tab, no
+  // restore attempted at all) does nothing here. Keyed on prefillStatus/
+  // prefill's own identity (a fresh pair every time Resubmit/Clone fires,
+  // see ResultsTab.js/ABCFoldTab.js), not on any one field of it, so it
+  // only re-applies when a genuinely new prefill request comes in - not on
+  // every keystroke afterwards, which would stomp whatever's being typed.
   useEffect(() => {
-    if (!prefill) return;
+    if (prefillStatus === 'not_found') {
+      setRestoreBanner('not_found');
+      return;
+    }
+    if (prefillStatus !== 'found' || !prefill) return;
     setJobName(prefill.name || '');
     const restoredEntries = (prefill.sequences || []).map(s => (s.type === 'protein'
       ? { key: nextEntryKey++, type: 'protein', id: s.id || '', sequence: s.sequence || '' }
@@ -103,7 +118,8 @@ function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
     setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : true);
     setGpuCount(prefill.gpuCount || 1);
     setPreviewEdited(false);
-  }, [prefill]);
+    setRestoreBanner('found');
+  }, [prefillStatus, prefill]);
 
   function buildPayload() {
     return {
@@ -219,6 +235,17 @@ function RunTab({ coreApi, onJobCreated, prefill, editingJobId }) {
         <p className={styles.hint}>
           Editing job {editingJobId} — Resubmit runs it again in its own folder (which gets cleared
           first), overwriting its previous attempt.
+        </p>
+      )}
+      {restoreBanner === 'found' && (
+        <div className={styles.restoreConfirm}>
+          <span>Parameters restored from this job&apos;s last run.</span>
+          <button type="button" onClick={() => setRestoreBanner(null)} aria-label="Dismiss">×</button>
+        </div>
+      )}
+      {restoreBanner === 'not_found' && (
+        <p className={styles.warning}>
+          Couldn&apos;t find saved parameters for this job — fill in the form manually.
         </p>
       )}
       {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}

@@ -262,18 +262,25 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // slurm_job_id having ever been set - a job stuck in 'draft' because the
   // Slurm call itself failed can still have a real job.json on disk from
   // before that call. A 404 (job predates this feature, or never got far
-  // enough to write it) resolves to null rather than rejecting - callers
-  // hand that straight to the Run tab as "nothing to restore", not an error.
+  // enough to write it) resolves { status: 'not_found' } rather than
+  // rejecting - that's a legitimate, expected outcome the Run tab needs to
+  // show a real "couldn't restore, fill in manually" message for, not
+  // silence. A genuine failure (network error, 500, anything that isn't
+  // "this file doesn't exist") still rejects, so it surfaces through
+  // paramsError below instead of being mistaken for "nothing to restore".
   function loadJobParams(id) {
     return api.get(`/abcfold/jobs/${id}/download`, { params: { file: 'job.json' }, responseType: 'text' })
       .then(res => {
         try {
-          return JSON.parse(res.data);
+          return { status: 'found', params: JSON.parse(res.data) };
         } catch (parseErr) {
-          return null;
+          return { status: 'not_found' };
         }
       })
-      .catch(() => null);
+      .catch(err => {
+        if (err.response?.status === 404) return { status: 'not_found' };
+        throw err;
+      });
   }
 
   function handleResubmit() {
@@ -281,8 +288,8 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     setParamsError('');
     const id = selectedJob.id;
     loadJobParams(id)
-      .then(params => onEditJob(params, id))
-      .catch(err => setParamsError(err.message))
+      .then(result => onEditJob(result, id))
+      .catch(err => setParamsError(err.response?.data?.message || err.message))
       .finally(() => setParamsLoading(false));
   }
 
@@ -290,8 +297,8 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     setParamsLoading(true);
     setParamsError('');
     loadJobParams(selectedJob.id)
-      .then(params => onCloneJob(params))
-      .catch(err => setParamsError(err.message))
+      .then(result => onCloneJob(result))
+      .catch(err => setParamsError(err.response?.data?.message || err.message))
       .finally(() => setParamsLoading(false));
   }
 
