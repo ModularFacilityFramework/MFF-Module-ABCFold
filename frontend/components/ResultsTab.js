@@ -74,6 +74,14 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const [paramsLoading, setParamsLoading] = useState(false);
   const [paramsError, setParamsError] = useState('');
 
+  // Delete has its own inline two-step confirm (no modal library exists
+  // anywhere in this codebase) - confirmingDelete just tracks whether the
+  // "Really delete?" step is showing, reset on every fresh viewJob() so it
+  // never carries over from one job's detail view into another's.
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
   const [statusInfo, setStatusInfo] = useState(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState('');
@@ -235,6 +243,8 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   function viewJob(id) {
     setDetailLoading(true);
     setParamsError('');
+    setConfirmingDelete(false);
+    setDeleteError('');
     setActiveTab('script');
     setStatusInfo(null);
     setStdout(null);
@@ -300,6 +310,24 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
       .then(result => onCloneJob(result))
       .catch(err => setParamsError(err.response?.data?.message || err.message))
       .finally(() => setParamsLoading(false));
+  }
+
+  function handleDelete() {
+    setDeleting(true);
+    setDeleteError('');
+    const id = selectedJob.id;
+    api.delete(`/abcfold/jobs/${id}`)
+      .then(() => { setSelectedJob(null); loadJobs(); })
+      .catch(err => {
+        setConfirmingDelete(false);
+        setDeleteError(err.response?.data?.message || err.response?.data?.error || err.message);
+        // 409 means this detail view's own cached status is stale - the
+        // job actually started running again since it was last checked.
+        // Refresh so the badge (and the isDraft/isTerminal gate that
+        // showed the Delete button at all) catch up to reality.
+        if (err.response?.status === 409) refreshStatus(id);
+      })
+      .finally(() => setDeleting(false));
   }
 
   function downloadFile(filename) {
@@ -381,6 +409,26 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         </button>
 
         {paramsError && <p className={styles.fieldError}>{paramsError}</p>}
+
+        {(isDraft || isTerminal) && (
+          <div>
+            {confirmingDelete ? (
+              <>
+                <button type="button" className={styles.dangerButton} onClick={handleDelete} disabled={deleting}>
+                  {deleting ? 'Deleting...' : `Really delete J${selectedJob.job_number}?`}
+                </button>
+                <button type="button" className={styles.refreshButton} onClick={() => setConfirmingDelete(false)} disabled={deleting}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button type="button" className={styles.refreshButton} onClick={() => setConfirmingDelete(true)}>
+                Delete
+              </button>
+            )}
+            {deleteError && <p className={styles.fieldError}>{deleteError}</p>}
+          </div>
+        )}
 
         <div className={styles.tabBar}>
           {TABS.map(tab => (

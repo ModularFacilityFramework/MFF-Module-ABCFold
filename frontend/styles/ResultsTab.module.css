@@ -191,6 +191,23 @@
   cursor: default;
 }
 
+.dangerButton {
+  padding: 4px 10px;
+  color: white;
+  background-color: #dc3545;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  margin-bottom: 8px;
+  margin-right: 8px;
+}
+
+.dangerButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .statusGrid {
   display: grid;
   grid-template-columns: max-content 1fr;
