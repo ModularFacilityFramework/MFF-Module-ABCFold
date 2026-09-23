@@ -215,14 +215,18 @@ async function buildSettingsResponse(coreApi, req, settings) {
   };
 }
 
-// Shared by POST /jobs and POST /jobs/preview - validates a job-definition
-// request body and, if valid, builds the AF3 input JSON, abcfold command,
-// and sbatch script text those fields would produce. Never touches the
-// database beyond a read (settings lookup) and never touches the
-// filesystem - callers decide what to do with the result. Returns
-// { error: { status, body } } on any validation failure (matching an
-// Express handler's own res.status(status).json(body) shape, so callers
-// can just forward it), or the generated artifacts with error: null.
+// Shared by POST /jobs, POST /jobs/preview, and POST /jobs/:id/submit -
+// validates a job-definition request body and, if valid, builds the AF3
+// input JSON, abcfold command, and sbatch script text those fields would
+// produce. Never touches the database beyond a read (settings lookup) and
+// never touches the filesystem - callers decide what to do with the
+// result. Returns { error: { status, body } } on any validation failure
+// (matching an Express handler's own res.status(status).json(body) shape,
+// so callers can just forward it), or the generated artifacts with
+// error: null. `body || {}`: a request with no JSON body at all (wrong/
+// missing Content-Type, or a caller that posts with nothing) leaves
+// req.body undefined rather than {} - fall through to the normal "name is
+// required" validation error instead of throwing on the destructure below.
 async function buildJobArtifacts(coreApi, req, conn, body) {
   const {
     name, sequences, modelSeeds, models,
@@ -230,7 +234,7 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
     ligandSmiles, ligandCcd, ligandChain,
     modelParamsPath, override, noVisuals,
     gpuCount
-  } = body;
+  } = body || {};
 
   if (!name || !name.trim()) return { error: { status: 400, body: { error: 'name is required' } } };
   if (!Array.isArray(sequences) || sequences.length === 0) {
