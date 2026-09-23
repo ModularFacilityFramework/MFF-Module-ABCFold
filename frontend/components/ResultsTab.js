@@ -367,6 +367,17 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
             <button type="button" className={styles.refreshButton} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
               {statusLoading ? 'Refreshing...' : 'Refresh status'}
             </button>
+            {!isTerminal && (
+              // No scancel-equivalent exists in the Slurm module's own
+              // external API today (confirmed against
+              // docs/MFF-Module-SLURM_slurm-config.md - it lists exactly
+              // four routes, none of them a cancel route) - an honest note
+              // instead of a dead/disabled button that would read as a bug.
+              // Swap this for a real Cancel button once that route exists.
+              <p className={styles.hint}>
+                Cancelling a running job isn&apos;t supported yet — this needs a change on the Slurm module&apos;s side.
+              </p>
+            )}
             {statusError && <p className={styles.fieldError}>{statusError}</p>}
             {statusInfo && (
               <dl className={styles.statusGrid}>
