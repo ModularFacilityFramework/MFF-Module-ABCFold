@@ -33,7 +33,7 @@ function ABCFoldTab({ coreApi }) {
   const [access, setAccess] = useState(null);
   const [activeTab, setActiveTab] = useState(null);
   // Run tab prefill, and which job (if any) it's editing in place - see
-  // ResultsTab.js's Retry/Clone actions and RunTab.js's own prefill/
+  // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
   // editingJobId props. null editingJobId with a non-null prefill is
   // Clone (pre-filled, but still creates a brand new job on submit).
   // runPrefillStatus distinguishes a real restore ('found') from "asked to
@@ -64,11 +64,11 @@ function ABCFoldTab({ coreApi }) {
   const ActiveComponent = currentTab.component;
   // RunTab and ResultsTab are the two tabs that need extra props, all for
   // the same reason: jumping to another tab is plain React state here, not
-  // routing. RunTab needs to land on Results after creating/retryting a
+  // routing. RunTab needs to land on Results after creating/resubmitting a
   // job, plus whatever prefill/editingJobId Results handed it (if any).
   // ResultsTab needs a way back to Setup (e.g. to adjust resource/
   // environment settings), and a way to push a job's own parameters into
-  // Run tab state before switching there (Retry edits that same job in
+  // Run tab state before switching there (Resubmit edits that same job in
   // place, Clone always starts a new one - see RunTab.js's own handling of
   // editingJobId).
   let extraProps = {};
