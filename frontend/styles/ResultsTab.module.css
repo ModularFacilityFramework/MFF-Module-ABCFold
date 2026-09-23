@@ -108,6 +108,18 @@
   margin: 12px 0;
 }
 
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.actionRow button {
+  margin-bottom: 0;
+}
+
 .pre {
   background: #f8f9fa;
   border: 1px solid #ddd;
