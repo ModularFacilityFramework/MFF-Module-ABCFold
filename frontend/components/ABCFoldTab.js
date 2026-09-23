@@ -36,7 +36,13 @@ function ABCFoldTab({ coreApi }) {
   // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
   // editingJobId props. null editingJobId with a non-null prefill is
   // Clone (pre-filled, but still creates a brand new job on submit).
+  // runPrefillStatus distinguishes a real restore ('found') from "asked to
+  // restore, but this job predates saved parameters" ('not_found') from
+  // "no restore was attempted at all, ordinary fresh Run tab" (null) - the
+  // three need different (or no) banners in RunTab.js, not the silence a
+  // bare nullable prefill value used to produce either way.
   const [runPrefill, setRunPrefill] = useState(null);
+  const [runPrefillStatus, setRunPrefillStatus] = useState(null);
   const [editingJobId, setEditingJobId] = useState(null);
 
   useEffect(() => {
@@ -69,15 +75,34 @@ function ABCFoldTab({ coreApi }) {
   if (currentTab.key === 'run') {
     extraProps = {
       prefill: runPrefill,
+      prefillStatus: runPrefillStatus,
       editingJobId,
-      onJobCreated: () => { setRunPrefill(null); setEditingJobId(null); setActiveTab('results'); }
+      onJobCreated: () => {
+        setRunPrefill(null);
+        setRunPrefillStatus(null);
+        setEditingJobId(null);
+        setActiveTab('results');
+      }
     };
   }
   if (currentTab.key === 'results') {
     extraProps = {
       onGoToSetup: () => setActiveTab('setup'),
-      onEditJob: (params, jobId) => { setRunPrefill(params); setEditingJobId(jobId); setActiveTab('run'); },
-      onCloneJob: params => { setRunPrefill(params); setEditingJobId(null); setActiveTab('run'); }
+      // result is loadJobParams()'s own { status, params? } shape (see
+      // ResultsTab.js) - passed straight through rather than unwrapped
+      // here, so RunTab.js can tell "found" and "not_found" apart itself.
+      onEditJob: (result, jobId) => {
+        setRunPrefill(result.status === 'found' ? result.params : null);
+        setRunPrefillStatus(result.status);
+        setEditingJobId(jobId);
+        setActiveTab('run');
+      },
+      onCloneJob: result => {
+        setRunPrefill(result.status === 'found' ? result.params : null);
+        setRunPrefillStatus(result.status);
+        setEditingJobId(null);
+        setActiveTab('run');
+      }
     };
   }
 
