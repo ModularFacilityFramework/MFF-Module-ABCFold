@@ -600,6 +600,38 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
+  // DELETE /api/abcfold/jobs/:id - removes a job's own folder and its DB
+  // row. Same ownership + in-flight guard as POST /jobs/:id/submit above -
+  // can't delete something still running on the cluster (409), but a
+  // 'draft' job (never reached Slurm, or failed to submit) is freely
+  // deletable, same as it's freely retryable. Filesystem before database,
+  // deliberately: if fs.rm throws, the row is left intact so Delete can be
+  // retried - the alternative (DB row gone, folder still on disk) would be
+  // an orphaned folder nothing in this module can ever list or reach again.
+  router.delete('/jobs/:id', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = jobRows[0];
+      if (job.slurm_job_id && !TERMINAL_STATES.includes(job.status)) {
+        return res.status(409).json({ error: 'Job is still in progress' });
+      }
+
+      try {
+        await fs.rm(job.output_dir, { recursive: true, force: true });
+      } catch (fsErr) {
+        return res.status(502).json({ error: 'Failed to delete job folder', message: fsErr.message });
+      }
+      await conn.query('DELETE FROM abcfold_jobs WHERE id = ?', [job.id]);
+      res.status(200).json({ success: true });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to delete job', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
   // GET /api/abcfold/jobs/:id/status - live status from the Slurm module
   // (slurmClient.getJobStatus()), and refreshes this job's cached status
   // column so the list view stays reasonably fresh without polling Slurm
