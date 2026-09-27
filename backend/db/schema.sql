@@ -9,8 +9,6 @@
 -- Install/Update time - see backend/config/database.js's header comment for
 -- how this module reads it, and mff-core's own
 -- docs/MFF-Core_module-database-provisioning.md for how core provisions it.
--- For local dev, dev/db/dev-setup.js imports this same file against a
--- throwaway <id>_dev database instead - a separate, non-interacting system.
 
 -- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
 -- resource request outright: default_partition/default_cpus_per_task/
@@ -51,10 +49,10 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_owner_id (owner_id)
-  -- No FK to setup_users(id) here on purpose: this file also runs standalone
-  -- against dev/db/dev-setup.js's throwaway <id>_dev database, which has no
-  -- setup_users table at all. Add the FK back in when installing into a real
-  -- core database if you want it enforced there.
+  -- No FK to setup_users(id) here on purpose: this module's own schema
+  -- shouldn't be tightly coupled to core's internal table structure.
+  -- owner_id is validated at the application layer (req.user.id, from
+  -- coreApi.authenticateToken) instead.
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- One row per created job draft. Structured columns for cheap list
