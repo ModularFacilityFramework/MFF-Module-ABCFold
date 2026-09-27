@@ -1,11 +1,11 @@
 /* Values taken directly from core's own Dashboard.js/PreferencesTab.js
-   conventions (see the Module UI Guide) - not invented. This is a
-   registerMenuPage page, not a registerDashboardTab tab, so it owns its
-   outer padding itself (nothing upstream already applies it). */
-
-.container {
-  padding: 20px;
-}
+   conventions (see the Module UI Guide) - not invented. This renders
+   inside a registerDashboardTab tab, whose content wrapper already
+   applies padding: 20px - no outer padding/background of this module's
+   own on top of that (the Module UI Guide's own "What not to bring in"
+   section warns this doubles up visually), unlike the old
+   registerMenuPage page this used to be, which owned its outer padding
+   itself. */
 
 .tabBar {
   display: flex;
