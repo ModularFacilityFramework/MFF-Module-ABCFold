@@ -1,12 +1,13 @@
-// Top-level component registered via registerMenuPage in ../index.js.
-// coreApi's registerMenuPage/registerDashboardTab render whatever gets
-// registered as `<entry.component />` with zero props and no routing - so
-// Setup/Run/Results switching below is plain React state, not real routes.
+// Top-level component registered via registerDashboardTab in ../index.js.
+// coreApi renders whatever gets registered as `<entry.component />` with
+// zero props and no routing - so Setup/Run/Results switching below is
+// plain React state, not real routes.
 //
-// No page-level heading here on purpose: the persistent header/sidebar
-// already labels this page via manifest.label ("ABCFold"), and core's
-// module UI guide is explicit that a module shouldn't add a second
-// page-level title next to that.
+// No page-level heading here on purpose: this already renders as a
+// labeled tab inside Dashboard's own tab bar (manifest.label, "ABCFold"),
+// plus a matching sidebar button (sidebarEntry: true) - core's module UI
+// guide is explicit that a module shouldn't add a second title on top of
+// either.
 //
 // Tab visibility is gated by GET /abcfold/page-access (see
 // backend/routes/pageAccessRoutes.js): staff (canManageUsers) always see
@@ -106,7 +107,7 @@ function ABCFoldTab({ coreApi }) {
   }
 
   return (
-    <div className={styles.container}>
+    <div>
       <div className={styles.tabBar}>
         {visibleTabs.map(tab => (
           <button

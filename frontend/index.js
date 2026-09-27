@@ -3,18 +3,26 @@
 // docs/MFF-Core_module-core-api.md for the full coreApi contract. This file is the ONLY place
 // this module's frontend talks to core.
 //
-// This module is menu-only, not a Dashboard tab: registerMenuPage gets it
-// its own standalone page, reached via a button in the left-hand sidebar and
-// its own route. registerDashboardTab (embedding as an extra Dashboard tab)
-// is deliberately not called here.
+// registerDashboardTab + sidebarEntry: true, not registerMenuPage: this
+// content belongs inside Dashboard's shared tab bar (docs/MFF-Core_module-ui-guide.md,
+// "Where a module's content actually renders") - there's nothing about this
+// module that needs a fundamentally different layout or a genuinely
+// separate page, so registerMenuPage's standalone-page/own-route behavior
+// isn't warranted here. sidebarEntry: true still gives a direct left-sidebar
+// button - it just lands on Dashboard with this tab already selected,
+// instead of a second route/component. position: land in a gap between
+// core's own tabs (5/10/15) - an admin can override this per deployment via
+// MODULE_ABCFOLD_DASHBOARD_POSITION in App_backend/.env without touching
+// this file at all.
 import ABCFoldTab from './components/ABCFoldTab';
 import manifest from '../module.manifest.json';
 
 export function register(coreApi) {
-  coreApi.registerMenuPage(manifest.id, {
+  coreApi.registerDashboardTab(manifest.id, {
     key: manifest.id,
     label: manifest.label,
-    path: `/${manifest.id}`,
-    component: () => <ABCFoldTab coreApi={coreApi} />
+    component: () => <ABCFoldTab coreApi={coreApi} />,
+    position: 20,
+    sidebarEntry: true
   });
 }
