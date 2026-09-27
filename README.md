@@ -7,12 +7,9 @@ An [MFF-core](../mff-core) feature module for running [ABCFold](https://github.c
 ```bash
 nvm use
 npm install
-cp dev/.env.dev.example dev/.env.dev   # edit if your local MariaDB isn't localhost/root/no-password
-npm run dev:db:setup
-npm run dev
 ```
 
-Backend harness on `http://localhost:4100`, frontend harness on `http://localhost:3000`. See `docs/MFF-Module_ABCFold_dev-setup.md`.
+This repo has no local dev harness - real testing happens by installing it into a real mff-core checkout (see below).
 
 ## Structure
 
@@ -20,12 +17,10 @@ Backend harness on `http://localhost:4100`, frontend harness on `http://localhos
 module.manifest.json    # id, label, version, tablePrefix, mountPath - single source of truth
 backend/                 # this module's real Express router + own DB tables
 frontend/                 # this module's real React components
-dev/                       # local dev harness ONLY - never installed into core, see docs/MFF-Module_ABCFold_dev-setup.md
 docs/                       # symlink to mff-core's own docs/ - a shared space core and every module
-                            # link to. This module's own docs live there too, under its own filename
-                            # prefix: MFF-Module_ABCFold_dev-setup.md. The coreApi contract, manifest
-                            # schema, UI guide, and install/database-provisioning docs are core's own
-                            # MFF-Core_*.md files in that same shared folder, not duplicated here.
+                            # link to. The coreApi contract, manifest schema, UI guide, and
+                            # install/database-provisioning docs are core's own MFF-Core_*.md
+                            # files in that shared folder, not duplicated here.
 ```
 
 ## Installing into a real mff-core checkout

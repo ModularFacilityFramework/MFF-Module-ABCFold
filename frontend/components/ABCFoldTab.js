@@ -1,8 +1,7 @@
 // Top-level component registered via registerMenuPage in ../index.js.
 // coreApi's registerMenuPage/registerDashboardTab render whatever gets
-// registered as `<entry.component />` with zero props and no routing (see
-// dev/src/App.dev.js) - so Setup/Run/Results switching below is plain React
-// state, not real routes.
+// registered as `<entry.component />` with zero props and no routing - so
+// Setup/Run/Results switching below is plain React state, not real routes.
 //
 // No page-level heading here on purpose: the persistent header/sidebar
 // already labels this page via manifest.label ("ABCFold"), and core's

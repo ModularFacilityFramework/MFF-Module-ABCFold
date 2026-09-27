@@ -13,25 +13,20 @@ const mariadb = require('mariadb');
 // of its own. dotenv.parse() into a local object makes that structurally
 // impossible, which is also why these variables are named MODULE_DB_* and
 // not bare DB_* - never reuse core's exact names here, even by accident.
-// On a real install this file is all that's needed. In the dev harness
-// (npm run dev, zero mff-core checkout present - see docs/MFF-Module_ABCFold_dev-setup.md)
-// that install-time .env never exists, so fall back to the throwaway dev
-// database's own dev/.env.dev (DB_HOST/DB_USER/DB_PASSWORD/DB_NAME) instead
-// of leaving every query to fail against undefined credentials.
+//
+// This module-local .env is still-legacy, not this repo's own choice to
+// fix: coreApi.getModuleConfig() (docs/MFF-Core_module-core-api.md)
+// explicitly does not cover database credentials yet - "Migrating that to
+// the same App_backend/.env-backed mechanism is real, separate work...
+// not done in this pass." Until core actually does that migration
+// (moduleDatabaseProvisioner.js writing MODULE_ABCFOLD_DB_* into core's own
+// single App_backend/.env, and coreApi exposing it back to this module),
+// this is the only real mechanism there is - there is no coreApi call to
+// fabricate a replacement with.
 const envPath = path.join(__dirname, '..', '..', '.env');
-const devEnvPath = path.join(__dirname, '..', '..', 'dev', '.env.dev');
 
 function loadEnv() {
   if (fs.existsSync(envPath)) return dotenv.parse(fs.readFileSync(envPath));
-  if (fs.existsSync(devEnvPath)) {
-    const devEnv = dotenv.parse(fs.readFileSync(devEnvPath));
-    return {
-      MODULE_DB_HOST: devEnv.DB_HOST,
-      MODULE_DB_USER: devEnv.DB_USER,
-      MODULE_DB_PASSWORD: devEnv.DB_PASSWORD,
-      MODULE_DB_NAME: devEnv.DB_NAME
-    };
-  }
   return {};
 }
 const env = loadEnv();

@@ -149,10 +149,8 @@ async function resolveClusterResources(coreApi, req, settings, gpuCount) {
   const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
   // Array.isArray guard: slurmClient.js hard-codes [] on a failed call, but
   // a "successful" (2xx) response with an unexpected body shape from the
-  // Slurm module is still possible and has never been exercised against a
-  // real deployment in this repo's own dev harness (its mock callModule()
-  // always returns ok:false) - without this guard that shape would throw
-  // straight out of the .filter() below.
+  // Slurm module is still possible - without this guard that shape would
+  // throw straight out of the .filter() below.
   const partitions = Array.isArray(partitionsResult.data) ? partitionsResult.data : [];
   const slurmError = partitionsResult.status === 403 ? 'no_slurm_access' : (partitionsResult.error ? 'unreachable' : null);
   const slurmErrorStatus = partitionsResult.status;
