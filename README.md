@@ -25,7 +25,18 @@ docs/                       # symlink to mff-core's own docs/ - a shared space c
 
 ## Installing into a real mff-core checkout
 
-See `docs/MFF-Core_module-database-provisioning.md`.
+Full mechanism: `docs/MFF-Core_module-database-provisioning.md`. Two cases:
+
+**A genuinely fresh Install (this module has never been installed on this deployment before)** needs no manual step at all. Clicking Install on Preferences → Modules provisions this module's own database and user, generates a random password, and writes `MODULE_ABCFOLD_DB_HOST`/`_USER`/`_PASSWORD`/`_NAME` into `App_backend/.env` itself — there is nothing for an admin to generate or type. This is already fully automatic, per `docs/MFF-Core_module-database-provisioning.md`'s "What Install and Update actually do".
+
+**Migrating an already-installed deployment from before `coreApi.getModuleConfig()`** (true for every real deployment of this module as of this writing) needs one manual, one-time step before the next Update — this is *not* automatic, and must be done by an admin with shell access:
+
+1. Find this module's four existing values in its old module-local `.env` (`App_frontend/src/core/abcfold/.env`): `MODULE_DB_HOST`, `MODULE_DB_USER`, `MODULE_DB_PASSWORD`, `MODULE_DB_NAME`.
+2. Copy them into core's own `App_backend/.env`, renamed with this module's own prefix: `MODULE_ABCFOLD_DB_HOST`, `MODULE_ABCFOLD_DB_USER`, `MODULE_ABCFOLD_DB_PASSWORD`, `MODULE_ABCFOLD_DB_NAME`.
+3. Delete the old `App_frontend/src/core/abcfold/.env` file.
+4. Restart core's own backend, then run Update (or Apply Schema) for this module.
+
+Skipping this leaves the module unable to reach its own database after the next Update — `readModuleDbCredentials()` finds nothing under the new prefix and refuses rather than guessing (see `docs/MFF-Core_module-database-provisioning.md`'s "Migrating an already-installed module" section for the full reasoning).
 
 ## Known limitations
 
