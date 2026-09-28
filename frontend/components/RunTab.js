@@ -7,13 +7,17 @@
 import React, { useEffect, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 
+// No RoseTTAFold3 entry - confirmed against the real, installed abcfold
+// CLI's own --help (v1.1.2, "Tool to run & compare AlphaFold3, Boltz,
+// Chai-1, OpenFold3 and Protenix") that it isn't a supported model at
+// all; selecting it produced a guaranteed job failure ("unrecognized
+// arguments: -r"). See abcfoldCommandBuilder.js's own comment.
 const MODEL_LABELS = {
   alphafold3: 'AlphaFold3',
   boltz: 'Boltz',
   chai1: 'Chai-1',
   openfold3: 'OpenFold3',
-  protenix: 'Protenix',
-  rosettafold3: 'RoseTTAFold3'
+  protenix: 'Protenix'
 };
 
 let nextEntryKey = 1;
@@ -30,7 +34,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   const [entries, setEntries] = useState([newProteinEntry()]);
   const [modelSeeds, setModelSeeds] = useState('1');
   const [models, setModels] = useState({
-    alphafold3: true, boltz: true, chai1: true, openfold3: true, protenix: true, rosettafold3: true
+    alphafold3: true, boltz: true, chai1: true, openfold3: true, protenix: true
   });
   const [mmseqs2, setMmseqs2] = useState(true);
   const [templates, setTemplates] = useState(false);

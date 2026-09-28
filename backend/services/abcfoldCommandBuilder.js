@@ -1,7 +1,14 @@
-// Builds the `abcfold` CLI invocation. Flags confirmed against
-// https://github.com/rigdenlab/ABCFold's README, not guessed:
+// Builds the `abcfold` CLI invocation:
 //   abcfold <input_json> <output_dir> [flags]
-// Model selection is mandatory (at least one of -a/-b/-c/-o/-p/-r).
+// Model selection is mandatory (at least one of -a/-b/-c/-o/-p). No -r/
+// RoseTTAFold3 flag exists - confirmed directly against the real,
+// installed `abcfold --help` on this cluster (v1.1.2, whose own package
+// summary is "Tool to run & compare AlphaFold3, Boltz, Chai-1, OpenFold3
+// and Protenix" - RoseTTAFold3 was never part of this tool at all, not a
+// flag this version dropped). A job requesting -r fails immediately with
+// "abcfold: error: unrecognized arguments: -r" - real evidence, not a
+// guess; don't re-add rosettafold3 without re-confirming against a real
+// `abcfold --help` first.
 // --ligand_smiles/--ligand_ccd/--ligand_chain are Boltz-2 AFFINITY SCORING
 // flags - a separate concern from the structure-prediction ligands that
 // belong in the input JSON's own `sequences` array (see af3InputBuilder.js).
@@ -11,8 +18,7 @@ const MODEL_FLAGS = {
   boltz: '-b',
   chai1: '-c',
   openfold3: '-o',
-  protenix: '-p',
-  rosettafold3: '-r'
+  protenix: '-p'
 };
 
 function buildAbcfoldCommand({
