@@ -43,7 +43,24 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   default_cpus_per_task INT NOT NULL DEFAULT 8,
   default_mem VARCHAR(20) NOT NULL DEFAULT '64G',
   default_time VARCHAR(20) NOT NULL DEFAULT '24:00:00',
-  default_mmseqs2 TINYINT(1) NOT NULL DEFAULT 1,
+  -- Defaults to using this cluster's own local genetic database (real,
+  -- confirmed present at /path/to/genetic_db - full
+  -- AlphaFold3 bundle: uniref90/uniref30/bfd/mgnify/pdb70/pdb_seqres/
+  -- pdb_mmcif/uniprot/params), not the public ColabFold API - a job on
+  -- this cluster has no reason to depend on external internet access for
+  -- MSA generation when a local database already exists. See
+  -- abcfoldCommandBuilder.js's own comment for the real failure this
+  -- replaced (a compute-node DNS lookup to api.colabfold.com).
+  default_database_dir VARCHAR(500) NOT NULL DEFAULT '/path/to/genetic_db',
+  -- Was DEFAULT 1 - now 0, since the public ColabFold API dependency is
+  -- no longer this module's default MSA method (see default_database_dir
+  -- above). Schema diffing only ever adds new columns, never alters an
+  -- existing column's default on an already-provisioned table - a
+  -- deployment installed before this change keeps its old default_mmseqs2
+  -- value as-is (whatever was already saved) until someone edits it via
+  -- the Setup tab; this DEFAULT only governs a genuinely first-time
+  -- provision or an unset field.
+  default_mmseqs2 TINYINT(1) NOT NULL DEFAULT 0,
   default_templates TINYINT(1) NOT NULL DEFAULT 0,
   default_no_visuals TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
