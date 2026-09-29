@@ -12,6 +12,20 @@
 // --ligand_smiles/--ligand_ccd/--ligand_chain are Boltz-2 AFFINITY SCORING
 // flags - a separate concern from the structure-prediction ligands that
 // belong in the input JSON's own `sequences` array (see af3InputBuilder.js).
+//
+// --database vs --mmseqs2: two different, mutually-exclusive MSA methods
+// (confirmed against the real `abcfold --help`) - --mmseqs2 submits
+// sequences to the public ColabFold API (api.colabfold.com) for remote
+// MSA generation; --database points at a local genetic-sequence database
+// for AlphaFold3's own built-in, fully offline MSA generation. This
+// cluster already has a full local database (confirmed present at
+// /path/to/genetic_db - uniref90/uniref30/bfd/mgnify/
+// pdb70/pdb_seqres/pdb_mmcif/uniprot/params) - defaulting to --mmseqs2
+// meant every job depended on reaching a public, third-party API from a
+// compute node for no real reason, and a real job failed exactly this way
+// (DNS resolution to api.colabfold.com failed mid-run). --database only
+// gets pushed when mmseqs2 is off - an explicit mmseqs2 choice always
+// wins, matching abcfold's own mutually-exclusive flag semantics.
 
 const MODEL_FLAGS = {
   alphafold3: '-a',
@@ -26,6 +40,7 @@ function buildAbcfoldCommand({
   outputDir,
   models,
   mmseqs2,
+  databaseDir,
   templates,
   customTemplatePath,
   ligandSmiles,
@@ -45,7 +60,11 @@ function buildAbcfoldCommand({
     if (!flag) throw new Error(`Unknown model: ${model}`);
     parts.push(flag);
   });
-  if (mmseqs2) parts.push('--mmseqs2');
+  if (mmseqs2) {
+    parts.push('--mmseqs2');
+  } else if (databaseDir) {
+    parts.push('--database', databaseDir);
+  }
   if (templates) parts.push('--templates');
   if (customTemplatePath) parts.push('--custom_template', customTemplatePath);
   if (ligandSmiles) parts.push('--ligand_smiles', `"${ligandSmiles}"`);
