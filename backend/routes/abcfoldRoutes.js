@@ -80,18 +80,16 @@ const DEFAULT_SETTINGS = {
   default_cpus_per_task: 8,
   default_mem: '64G',
   default_time: '24:00:00',
-  // Real, confirmed local database on this cluster (uniref90/uniref30/bfd/
-  // mgnify/pdb70/pdb_seqres/pdb_mmcif/uniprot/params - a full AlphaFold3
-  // bundle) - used for AF3's own built-in MSA generation instead of the
-  // public ColabFold API (--mmseqs2 below), which requires the compute
-  // node to reach api.colabfold.com over the public internet for no real
-  // reason when this cluster already has everything locally. See
-  // abcfoldCommandBuilder.js's own comment.
+  // Real local database on this cluster (uniref90/uniref30/bfd/mgnify/
+  // pdb70/pdb_seqres/pdb_mmcif/uniprot/params - a full AlphaFold3 bundle) -
+  // an available alternative to --mmseqs2 below, not the default: a colleague's
+  // own reference script proves --mmseqs2 genuinely works on this cluster
+  // (a real, completed job's full output directory), so defaulting away
+  // from it isn't warranted. See abcfoldCommandBuilder.js's own comment.
   default_database_dir: '/path/to/genetic_db',
-  // Was 1 - the public ColabFold API is no longer the default MSA method
-  // (default_database_dir above is used instead). Still a real, valid
-  // choice a user can turn back on via the Setup tab.
-  default_mmseqs2: 0,
+  // Matches a colleague's reference script - real, proven working on this
+  // cluster.
+  default_mmseqs2: 1,
   default_templates: 0,
   default_no_visuals: 1
 };
