@@ -23,7 +23,12 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
     // -i (interactive): needed for the micromamba/conda shell hook below to
     // actually define the `micromamba`/`conda` shell function - non-interactive
     // bash skips that setup, so a later `micromamba activate ...` would fail
-    // with "command not found" without this.
+    // with "command not found" without this. a colleague's own known-working
+    // reference script (prot1_abcfold.slurm) instead does
+    // `source /path/to/setup-script` with a plain (non -i)
+    // shebang - -i covers the same need directly, so both together would be
+    // redundant; deliberately not adding the setup-script source line on top of
+    // this.
     '#!/bin/bash -i',
     // sbatch splits #SBATCH directive values on whitespace, so the raw job
     // name (which may contain spaces) can't be used here - slug is already
@@ -85,6 +90,11 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
     `mkdir -p "${outputDir}"`,
     '',
     ...activationLines,
+    '',
+    // Matches a colleague's own known-working reference script
+    // (prot1_abcfold.slurm) exactly - a real JAX/XLA compiler workaround for
+    // this cluster's GPUs, not optional/configurable.
+    'export XLA_FLAGS="--xla_disable_hlo_passes=custom-kernel-fusion-rewriter"',
     '',
     '# Input JSON referenced by relative filename - place it alongside this',
     '# script before submitting (see file header comment).',
