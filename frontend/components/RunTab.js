@@ -59,6 +59,11 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   // the one from this preview, and the job fails on the cluster looking
   // for a file that was never created under that name.
   const [inputJsonFilename, setInputJsonFilename] = useState('');
+  // The actual AF3 input JSON text (not just its filename) - only needed
+  // for the "Download files" button below, so a user can take the exact
+  // submit.sh + input JSON this tab would submit and run/debug it by hand
+  // outside this module entirely.
+  const [inputJsonPreview, setInputJsonPreview] = useState('');
   // Guards only the live-refresh below from overwriting a manual edit
   // mid-typing - it has no bearing on what gets submitted. Whatever's in
   // scriptPreview at "Run job" time is sent, full stop, regardless of
@@ -151,6 +156,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       .then(res => {
         setScriptPreview(res.data.sbatchScript);
         setInputJsonFilename(res.data.inputJsonFilename);
+        setInputJsonPreview(res.data.inputJson);
       })
       .catch(() => {});
   }
@@ -231,6 +237,28 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       .then(() => onJobCreated())
       .catch(err => setError(err.response?.data?.message || err.response?.data?.error || err.message))
       .finally(() => setSubmitting(false));
+  }
+
+  // Lets someone take the exact submit.sh + input JSON this tab would
+  // submit and run/debug it by hand directly on the cluster, outside this
+  // module entirely - same content that would actually be submitted
+  // (scriptPreview, whether freshly generated or hand-edited), not a
+  // separate re-generation that could drift from it.
+  function downloadTextFile(filename, content) {
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  }
+
+  function downloadFiles() {
+    downloadTextFile('submit.sh', scriptPreview);
+    downloadTextFile(inputJsonFilename || 'input.json', inputJsonPreview);
   }
 
   return (
@@ -408,6 +436,14 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
 
       <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
         {submitting ? 'Running...' : (editingJobId ? 'Resubmit' : 'Run job')}
+      </button>
+      <button
+        type="button"
+        className={styles.resetButton}
+        onClick={downloadFiles}
+        disabled={!scriptPreview || !inputJsonPreview}
+      >
+        Download files
       </button>
     </form>
   );
