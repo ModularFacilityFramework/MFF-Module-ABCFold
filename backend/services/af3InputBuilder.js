@@ -1,14 +1,20 @@
-// Builds the AlphaFold3/AlphaFold-Server-style input JSON that `abcfold`
-// expects as its first CLI argument (ABCFold wraps AF3 and several other
-// structure predictors, but all of them consume this one input format -
-// see https://github.com/rigdenlab/ABCFold). This follows the public
-// AlphaFold3/AlphaFold-Server input-JSON schema as documented there - it is
-// NOT full JSON-Schema validation (no such dependency exists in this
-// module), so spot-check the generated JSON against the actually-installed
-// ABCFold version's expectations before first real use.
+// Builds the AlphaFold3-dialect input JSON that `abcfold` expects as its
+// first CLI argument (ABCFold wraps AF3 and several other structure
+// predictors, but all of them consume this one input format - see
+// https://github.com/rigdenlab/ABCFold).
+//
+// `dialect` + `version` are REQUIRED by AlphaFold3's own parser
+// (folding_input.py's Input.from_json: dialect must be 'alphafold3',
+// version one of 1-4) - abcfold passes top-level keys through untouched, so
+// without them every job died in AF3 with "AlphaFold 3 input JSON must
+// contain `dialect` and `version` fields" (a real failure, seen in a job's
+// slurm.out). version 2 is what a colleague's own known-working input
+// (prot1.json) uses on this cluster with this abcfold.
 
 function buildAf3Input({ name, sequences, modelSeeds }) {
   return {
+    dialect: 'alphafold3',
+    version: 2,
     name,
     sequences: sequences.map(entry => {
       if (entry.type === 'protein') {
