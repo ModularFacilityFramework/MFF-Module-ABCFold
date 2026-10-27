@@ -20,6 +20,7 @@
 // which wipes it clean first), Clone always creates a brand new one
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useRef, useState } from 'react';
+import LogViewer from './LogViewer';
 import styles from '../styles/ResultsTab.module.css';
 
 // Chip color by status intent, per core's Module UI Guide (green/red/info/
@@ -62,7 +63,7 @@ const TABS = [
 // re-read this often - the first fetch alone is only ever a snapshot of the
 // first few seconds of a run (the real failure this replaced: a job's logs
 // fetched once, 3 s after it started, then never again).
-const LOG_POLL_MS = 5000;
+const LOG_POLL_MS = 3000;
 
 // abcfold/tqdm output is hard to read or paste as-is: ANSI colour escapes
 // show up as stray "[37m" text, and tqdm redraws its progress bar with bare
@@ -507,7 +508,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         {errorMsg && <p className={styles.fieldError}>{errorMsg}</p>}
         {text === null
           ? (isLoading ? <p className={styles.loading}>Loading...</p> : null)
-          : (text === '' ? <p className={styles.empty}>{emptyMsg}</p> : <pre className={styles.pre}>{text}</pre>)}
+          : (text === '' ? <p className={styles.empty}>{emptyMsg}</p> : <LogViewer text={text} />)}
       </>
     );
   }
