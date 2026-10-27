@@ -523,6 +523,11 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   if (selectedJob) {
     const isDraft = selectedJob.status === 'draft';
     const isTerminal = TERMINAL_STATES.includes(selectedJob.status);
+    // Finished, the folder listing has genuinely loaded (it always contains
+    // at least submit.sh), and neither Slurm log is in it - see the banner
+    // below. files.length > 0 matters: before the listing arrives it's [].
+    const neverStarted = isTerminal && !filesLoading && !filesError && files.length > 0
+      && !files.includes('slurm.out') && !files.includes('slurm.err');
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
@@ -555,6 +560,20 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
                 {timeRow('Started', statusInfo.startedAt)}
                 {timeRow('Ended', statusInfo.endedAt)}
               </dl>
+            )}
+            {neverStarted && (
+              // A job that actually ran always leaves slurm.out and slurm.err
+              // in its folder (Slurm opens both before it starts the script).
+              // Neither exists here although the folder listing has loaded -
+              // so the script never started and there is no log to wait for;
+              // the stdout/stderr tabs would otherwise just say "No output
+              // yet." and leave no clue why.
+              <p className={styles.errorBanner}>
+                Slurm ended this job without ever starting its script: no slurm.out or slurm.err was
+                created, so there is no log to show. Slurm reported {selectedJob.status}
+                {statusInfo && statusInfo.exitCode !== undefined ? `, exit code ${statusInfo.exitCode}` : ''}
+                {statusInfo && statusInfo.reason && statusInfo.reason !== 'None' ? `, reason ${statusInfo.reason}` : ''}.
+              </p>
             )}
           </>
         )}
@@ -624,9 +643,11 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         <div className={styles.tabPanel}>
           {activeTab === 'script' && <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>}
 
-          {activeTab === 'stdout' && renderLog('stdout', stdout, stdoutLoading, stdoutError, 'No output yet.')}
+          {activeTab === 'stdout' && renderLog('stdout', stdout, stdoutLoading, stdoutError,
+            jobInFlight ? 'No output yet.' : 'Nothing was written to stdout.')}
 
-          {activeTab === 'stderr' && renderLog('stderr', stderrText, stderrLoading, stderrError, 'No error output.')}
+          {activeTab === 'stderr' && renderLog('stderr', stderrText, stderrLoading, stderrError,
+            jobInFlight ? 'No error output yet.' : 'Nothing was written to stderr.')}
 
           {activeTab === 'report' && (
             reportLoading ? <p className={styles.loading}>Loading...</p>
