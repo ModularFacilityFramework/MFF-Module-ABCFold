@@ -91,9 +91,25 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
     '',
     ...activationLines,
     '',
-    // Matches a colleague's own known-working reference script
-    // (prot1_abcfold.slurm) exactly - a real JAX/XLA compiler workaround for
-    // this cluster's GPUs, not optional/configurable.
+    // GPU/framework setup - matches a colleague's newest known-working script
+    // (reference_abcfold.slurm) in behaviour and order, not optional or
+    // configurable: MIG slices need CUDA_VISIBLE_DEVICES set to the MIG UUID
+    // (harmless on non-MIG nodes), Protenix needs LAYERNORM_TYPE=torch, and
+    // JAX/XLA needs the custom-kernel-fusion workaround on this cluster's
+    // GPUs. Adapted only for this script's `set -euo pipefail` (a colleague's has
+    // neither -u nor pipefail): ${CUDA_VISIBLE_DEVICES:-} because a bare
+    // reference aborts the job under -u when it's unset, and the nvidia-smi
+    // output is captured before grepping because `nvidia-smi -L | grep -q`
+    // can falsely fail under pipefail (grep -q exits early -> SIGPIPE).
+    'GPU_LIST=$(nvidia-smi -L || true)',
+    'if grep -q "MIG-" <<< "$GPU_LIST"; then',
+    '  export CUDA_VISIBLE_DEVICES=$(grep -o "MIG-[0-9a-f-]*" <<< "$GPU_LIST" | head -1)',
+    'fi',
+    // Shell parameter expansion, not a JS template - single-quoted on purpose.
+    // eslint-disable-next-line no-template-curly-in-string
+    'echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-}"',
+    '',
+    'export LAYERNORM_TYPE=torch',
     'export XLA_FLAGS="--xla_disable_hlo_passes=custom-kernel-fusion-rewriter"',
     '',
     '# Input JSON referenced by relative filename - place it alongside this',

@@ -19,7 +19,7 @@
 // Resubmit reuses this same job's row/workDir (POST /jobs/:id/submit,
 // which wipes it clean first), Clone always creates a brand new one
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import styles from '../styles/ResultsTab.module.css';
 
 // Chip color by status intent, per core's Module UI Guide (green/red/info/
@@ -57,6 +57,39 @@ const TABS = [
   { key: 'definition', label: 'Job definition' },
   { key: 'files', label: 'Files' }
 ];
+
+// While a log tab is open on a job that's still in flight, slurm.out/err are
+// re-read this often - the first fetch alone is only ever a snapshot of the
+// first few seconds of a run (the real failure this replaced: a job's logs
+// fetched once, 3 s after it started, then never again).
+const LOG_POLL_MS = 5000;
+
+// abcfold/tqdm output is hard to read or paste as-is: ANSI colour escapes
+// show up as stray "[37m" text, and tqdm redraws its progress bar with bare
+// carriage returns, which a <pre> glues into one multi-KB line. Strip the
+// colours, and make every redraw its own line.
+// eslint-disable-next-line no-control-regex
+const ANSI_COLOR = /\x1b\[[0-9;]*m/g;
+function cleanLog(text) {
+  return text.replace(ANSI_COLOR, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+// The Slurm module's status route hands back timestamps whose unit this
+// module can't see (it only proxies them) - they were being rendered through
+// `new Date(value)` directly, which treats a number as MILLISECONDS, so epoch
+// SECONDS (1793129625) came out as 21/01/1970 19:05:29 for submitted/started/
+// ended alike (they differ by only milliseconds when misread). Accept
+// whichever shape arrives: a number below 1e11 is seconds (epoch seconds are
+// ~1.8e9 now, epoch milliseconds ~1.8e12), a larger number is already
+// milliseconds, a string is parsed as a date. Anything unusable (null, 0,
+// "Unknown" for a job that hasn't ended) returns null so the row is hidden.
+function formatSlurmTime(value) {
+  if (value === null || value === undefined || value === '' || value === 0) return null;
+  const asNumber = typeof value === 'number' ? value : Number(value);
+  const ms = Number.isFinite(asNumber) ? (asNumber < 1e11 ? asNumber * 1000 : asNumber) : Date.parse(value);
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+}
 
 function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const { api } = coreApi;
@@ -101,6 +134,17 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const [stderrText, setStderrText] = useState(null);
   const [stderrLoading, setStderrLoading] = useState(false);
   const [stderrError, setStderrError] = useState('');
+
+  // Which job's detail view is open right now, readable from inside a
+  // request that's already in flight - a log response that lands after the
+  // user has gone back to the list (or opened a different job) must not
+  // overwrite what's now on screen. With logs re-read every few seconds
+  // that overlap is a real case, not a theoretical one.
+  const selectedJobId = selectedJob ? selectedJob.id : null;
+  const selectedIdRef = useRef(null);
+  useEffect(() => {
+    selectedIdRef.current = selectedJobId;
+  }, [selectedJobId]);
 
   const [files, setFiles] = useState([]);
   const [filesLoading, setFilesLoading] = useState(false);
@@ -181,17 +225,37 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // straight from the job's own workDir, same as everything else in
   // "Files", just fetched eagerly as text instead of downloaded on click.
   // A 404 (job hasn't produced that file yet) reads as "nothing there",
-  // not an error.
-  function loadTextFile(id, filename, setContent, setLoadingState, setErrorState) {
-    setLoadingState(true);
-    setErrorState('');
+  // not an error. `silent` is for the background re-reads of a running job's
+  // logs: no loading flag (the panel keeps showing the last content instead
+  // of flickering to "Loading..." every few seconds), and a failed re-read
+  // is ignored rather than replacing good content with an error.
+  function loadTextFile(id, filename, setContent, setLoadingState, setErrorState, silent = false) {
+    if (!silent) {
+      setLoadingState(true);
+      setErrorState('');
+    }
     api.get(`/abcfold/jobs/${id}/download`, { params: { file: filename }, responseType: 'text' })
-      .then(res => setContent(typeof res.data === 'string' ? res.data : ''))
-      .catch(err => {
-        if (err.response?.status === 404) setContent('');
-        else setErrorState('Failed to load file');
+      .then(res => {
+        if (selectedIdRef.current !== id) return;
+        setContent(typeof res.data === 'string' ? cleanLog(res.data) : '');
+        if (silent) setErrorState('');
       })
-      .finally(() => setLoadingState(false));
+      .catch(err => {
+        if (selectedIdRef.current !== id) return;
+        if (err.response?.status === 404) setContent('');
+        else if (!silent) setErrorState('Failed to load file');
+      })
+      .finally(() => {
+        if (!silent) setLoadingState(false);
+      });
+  }
+
+  // (Re)reads one of the two log files for the open job. Every caller goes
+  // through here so stdout/stderr can never drift apart in how they're loaded.
+  function reloadLog(tab, silent) {
+    if (!selectedJob) return;
+    if (tab === 'stdout') loadTextFile(selectedJob.id, 'slurm.out', setStdout, setStdoutLoading, setStdoutError, silent);
+    if (tab === 'stderr') loadTextFile(selectedJob.id, 'slurm.err', setStderrText, setStderrLoading, setStderrError, silent);
   }
 
   function loadReport(id, currentFiles) {
@@ -217,8 +281,13 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
 
   function selectTab(tab) {
     setActiveTab(tab);
-    if (tab === 'stdout' && stdout === null) loadTextFile(selectedJob.id, 'slurm.out', setStdout, setStdoutLoading, setStdoutError);
-    if (tab === 'stderr' && stderrText === null) loadTextFile(selectedJob.id, 'slurm.err', setStderrText, setStderrLoading, setStderrError);
+    // Always re-read a log tab when it's opened (this used to load only
+    // while the state was still null, so the first snapshot - taken seconds
+    // into a run - was shown forever). If there's already content from an
+    // earlier visit, keep showing it while the fresh copy loads, instead of
+    // flashing "Loading...".
+    if (tab === 'stdout') reloadLog('stdout', stdout !== null);
+    if (tab === 'stderr') reloadLog('stderr', stderrText !== null);
     // Report isn't triggered here directly - it needs `files` to already be
     // loaded to know whether a .html file exists at all, and that fetch may
     // still be in flight (kicked off by viewJob) when this tab is clicked.
@@ -245,6 +314,29 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedJob?.id, selectedJob?.status]);
+
+  // Live logs: while a log tab is open on a job that's still in flight, keep
+  // re-reading it (silently - see loadTextFile). Same stop conditions as the
+  // status poll above: gone the moment the job is draft/terminal, the tab
+  // changes, or a different job is opened.
+  const onLogTab = activeTab === 'stdout' || activeTab === 'stderr';
+  const jobInFlight = !!selectedJob && selectedJob.status !== 'draft' && !TERMINAL_STATES.includes(selectedJob.status);
+  useEffect(() => {
+    if (!jobInFlight || !onLogTab) return undefined;
+    const interval = setInterval(() => reloadLog(activeTab, true), LOG_POLL_MS);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJobId, jobInFlight, activeTab]);
+
+  // One last read the moment the open job reaches a terminal state, so the
+  // final lines (usually the actual error) are never missed between the last
+  // poll and the job ending.
+  const openJobStatus = selectedJob ? selectedJob.status : null;
+  useEffect(() => {
+    if (!openJobStatus || !TERMINAL_STATES.includes(openJobStatus) || !onLogTab) return;
+    reloadLog(activeTab, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJobId, openJobStatus]);
 
   function viewJob(id) {
     setDetailLoading(true);
@@ -389,6 +481,37 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
       .catch(() => setFilesError('Failed to download file'));
   }
 
+  // One status-grid row for a Slurm timestamp, or nothing when there's no
+  // usable value (see formatSlurmTime).
+  function timeRow(label, value) {
+    const text = formatSlurmTime(value);
+    return text ? <><dt>{label}</dt><dd>{text}</dd></> : null;
+  }
+
+  // Shared by the stdout/stderr tabs. text === null means "never loaded";
+  // '' means loaded and genuinely empty. "Loading..." only shows while
+  // there's nothing to show yet - a refresh keeps the current content on
+  // screen, and a failed refresh is shown above it rather than replacing it.
+  function renderLog(tab, text, isLoading, errorMsg, emptyMsg) {
+    return (
+      <>
+        <button
+          type="button"
+          className={styles.refreshButton}
+          onClick={() => reloadLog(tab, false)}
+          disabled={isLoading}
+        >
+          {isLoading ? 'Refreshing...' : 'Refresh'}
+        </button>
+        {jobInFlight && <span className={styles.hint}> live — updates every {LOG_POLL_MS / 1000}s</span>}
+        {errorMsg && <p className={styles.fieldError}>{errorMsg}</p>}
+        {text === null
+          ? (isLoading ? <p className={styles.loading}>Loading...</p> : null)
+          : (text === '' ? <p className={styles.empty}>{emptyMsg}</p> : <pre className={styles.pre}>{text}</pre>)}
+      </>
+    );
+  }
+
   function statusBadge(status) {
     return (
       <span className={styles.statusBadge} style={{ backgroundColor: STATUS_COLORS[status] || STATUS_COLORS.draft }}>
@@ -428,9 +551,9 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
                 <dt>State</dt><dd>{statusInfo.state}</dd>
                 {statusInfo.reason && <><dt>Reason</dt><dd>{statusInfo.reason}</dd></>}
                 {statusInfo.exitCode !== undefined && <><dt>Exit code</dt><dd>{statusInfo.exitCode}</dd></>}
-                {statusInfo.submittedAt && <><dt>Submitted</dt><dd>{new Date(statusInfo.submittedAt).toLocaleString()}</dd></>}
-                {statusInfo.startedAt && <><dt>Started</dt><dd>{new Date(statusInfo.startedAt).toLocaleString()}</dd></>}
-                {statusInfo.endedAt && <><dt>Ended</dt><dd>{new Date(statusInfo.endedAt).toLocaleString()}</dd></>}
+                {timeRow('Submitted', statusInfo.submittedAt)}
+                {timeRow('Started', statusInfo.startedAt)}
+                {timeRow('Ended', statusInfo.endedAt)}
               </dl>
             )}
           </>
@@ -501,19 +624,9 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         <div className={styles.tabPanel}>
           {activeTab === 'script' && <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>}
 
-          {activeTab === 'stdout' && (
-            stdoutLoading ? <p className={styles.loading}>Loading...</p>
-              : stdoutError ? <p className={styles.fieldError}>{stdoutError}</p>
-                : !stdout ? <p className={styles.empty}>No output yet.</p>
-                  : <pre className={styles.pre}>{stdout}</pre>
-          )}
+          {activeTab === 'stdout' && renderLog('stdout', stdout, stdoutLoading, stdoutError, 'No output yet.')}
 
-          {activeTab === 'stderr' && (
-            stderrLoading ? <p className={styles.loading}>Loading...</p>
-              : stderrError ? <p className={styles.fieldError}>{stderrError}</p>
-                : !stderrText ? <p className={styles.empty}>No error output.</p>
-                  : <pre className={styles.pre}>{stderrText}</pre>
-          )}
+          {activeTab === 'stderr' && renderLog('stderr', stderrText, stderrLoading, stderrError, 'No error output.')}
 
           {activeTab === 'report' && (
             reportLoading ? <p className={styles.loading}>Loading...</p>
