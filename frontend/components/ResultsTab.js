@@ -347,6 +347,22 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // final lines (usually the actual error) are never missed between the last
   // poll and the job ending.
   const openJobStatus = selectedJob ? selectedJob.status : null;
+
+  // Which tab a job opens on follows its state: stdout while it runs, the
+  // report once it has finished (the script for a job never submitted). It
+  // keeps following the state - a job that finishes while open flips from
+  // stdout to the report - until the person picks a tab themselves, after
+  // which their choice stays put. Opening another job, or a Rerun, starts
+  // following again.
+  const tabPickedRef = useRef(false);
+  useEffect(() => {
+    if (!selectedJobId || !openJobStatus || tabPickedRef.current) return;
+    let wanted = 'stdout';
+    if (openJobStatus === 'draft') wanted = 'script';
+    else if (TERMINAL_STATES.includes(openJobStatus)) wanted = 'report';
+    if (wanted !== activeTab) selectTab(wanted);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJobId, openJobStatus]);
   useEffect(() => {
     if (!openJobStatus || !TERMINAL_STATES.includes(openJobStatus) || !onLogTab) return;
     reloadLog(activeTab, true);
@@ -359,6 +375,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     setRerunError('');
     setConfirmingDelete(false);
     setDeleteError('');
+    tabPickedRef.current = false;
     setActiveTab('script');
     setStatusInfo(null);
     setStdout(null);
@@ -450,6 +467,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         setStderrError('');
         setReportUrl(null);
         setReportError('');
+        tabPickedRef.current = false;
         return api.post(`/abcfold/jobs/${id}/submit`, result.params);
       })
       .then(res => {
@@ -648,7 +666,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
               key={tab.key}
               type="button"
               className={activeTab === tab.key ? styles.tabButtonActive : styles.tabButton}
-              onClick={() => selectTab(tab.key)}
+              onClick={() => { tabPickedRef.current = true; selectTab(tab.key); }}
             >
               {tab.label}
             </button>
