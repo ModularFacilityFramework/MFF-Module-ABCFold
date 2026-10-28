@@ -3,7 +3,7 @@
    invented for this file. */
 
 .form {
-  max-width: 640px;
+  width: 100%;
 }
 
 .submissionNote {
