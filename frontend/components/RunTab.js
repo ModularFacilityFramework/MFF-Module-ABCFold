@@ -44,7 +44,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   const [ligandChainAffinity, setLigandChainAffinity] = useState('');
   const [modelParamsPath, setModelParamsPath] = useState('');
   const [override, setOverride] = useState(true);
-  const [noVisuals, setNoVisuals] = useState(true);
+  const [noVisuals, setNoVisuals] = useState(false);
   const [gpuCount, setGpuCount] = useState(1);
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
@@ -124,7 +124,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
     setLigandChainAffinity(prefill.ligandChain || '');
     setModelParamsPath(prefill.modelParamsPath || '');
     setOverride(prefill.override !== undefined ? !!prefill.override : true);
-    setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : true);
+    setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : false);
     setGpuCount(prefill.gpuCount || 1);
     setPreviewEdited(false);
     setRestoreBanner('found');
@@ -405,7 +405,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={noVisuals} onChange={e => setNoVisuals(e.target.checked)} />
-          <span>Skip visualizations</span>
+          <span>Skip visualizations (no Report tab)</span>
         </label>
       </div>
       <h4 className={styles.sectionTitle}>sbatch script</h4>

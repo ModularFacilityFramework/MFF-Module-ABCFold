@@ -2,6 +2,7 @@
 // register() in ../index.js and down to here) - never via a relative require
 // into an mff-core checkout. See docs/MFF-Core_module-core-api.md for the full contract.
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs').promises;
 const path = require('path');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
@@ -91,7 +92,10 @@ const DEFAULT_SETTINGS = {
   // cluster.
   default_mmseqs2: 1,
   default_templates: 0,
-  default_no_visuals: 1
+  // Off: the Report tab is ABCFold's own index.html, which it only writes
+  // when visualizations are on. Matches a colleague's reference runs, which
+  // generate it.
+  default_no_visuals: 0
 };
 const SETTINGS_FIELDS = Object.keys(DEFAULT_SETTINGS);
 const ENV_MANAGERS = ['micromamba', 'conda'];
@@ -105,6 +109,39 @@ function slugify(text) {
 // segment of "." or ".."). Rejects absolute paths and any path-traversal
 // attempt, while still allowing one level of nesting for files the abcfold
 // CLI writes into its own output/ subfolder (see ABCFOLD_OUTPUT_SUBDIR).
+// The Report tab shows ABCFold's own index.html in an iframe. That page loads
+// its scripts, stylesheets, plots and structure files by RELATIVE path, so the
+// whole output folder has to be served under one URL prefix - fetching the
+// html alone and rendering it from a blob (the first attempt) leaves every
+// one of those references dangling. An iframe/new tab can't send an
+// Authorization header, so access is by a short-lived ticket carried in the
+// URL path (a path segment, not a query param, precisely so the relative
+// references inherit it). Same idea as the Doppio module's proxy ticket.
+const REPORT_ENTRY_FILE = 'index.html';
+const REPORT_TICKET_IDLE_TTL_MS = 30 * 60 * 1000;
+// In memory on purpose: losing them on a backend restart only means the
+// Report tab mints a fresh one on its next open.
+const reportTickets = new Map();
+
+function mintReportTicket(jobId) {
+  const now = Date.now();
+  for (const [ticket, entry] of reportTickets) {
+    if (entry.expires < now) reportTickets.delete(ticket);
+  }
+  const ticket = crypto.randomBytes(24).toString('hex');
+  reportTickets.set(ticket, { jobId: String(jobId), expires: now + REPORT_TICKET_IDLE_TTL_MS });
+  return ticket;
+}
+
+// Every validated hit slides the expiry forward, so a report left open and
+// clicked around in doesn't die mid-use.
+function checkReportTicket(ticket, jobId) {
+  const entry = reportTickets.get(ticket);
+  if (!entry || entry.jobId !== String(jobId) || entry.expires < Date.now()) return false;
+  entry.expires = Date.now() + REPORT_TICKET_IDLE_TTL_MS;
+  return true;
+}
+
 function isSafeRelativePath(p) {
   if (!p || path.isAbsolute(p)) return false;
   return p.split('/').every(seg => seg.length > 0 && seg !== '.' && seg !== '..' && /^[\w.-]+$/.test(seg));
@@ -749,6 +786,76 @@ module.exports = function buildRouter(coreApi) {
       res.send(content);
     } catch (err) {
       res.status(500).json({ error: 'Failed to download job file', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // POST /api/abcfold/jobs/:id/report-ticket - mints the ticket the Report
+  // tab's iframe URL carries. 404 when the job's folder has no index.html
+  // (ABCFold writes it only with visualizations on), so the tab can say so.
+  router.post('/jobs/:id/report-ticket', coreApi.authenticateToken, async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = jobRows[0];
+
+      try {
+        const stat = await fs.stat(path.join(job.output_dir, REPORT_ENTRY_FILE));
+        if (!stat.isFile()) throw Object.assign(new Error('not a file'), { code: 'ENOENT' });
+      } catch (fsErr) {
+        if (fsErr.code === 'ENOENT') return res.status(404).json({ error: 'No report for this job' });
+        throw fsErr;
+      }
+      res.json({ ticket: mintReportTicket(job.id), entry: REPORT_ENTRY_FILE });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to open report', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/report/:ticket/<any path inside output_dir> -
+  // the job's output folder as a static site, for the Report iframe. No
+  // authenticateToken: the ticket is the credential (see above). Read-only,
+  // and confined to output_dir (lexically and after resolving symlinks).
+  // Deliberately no CSP `sandbox` header: it gives the report an opaque
+  // origin, and tried in a real browser pane that blocked every script and
+  // stylesheet request the page makes.
+  router.get('/jobs/:id/report/:ticket/*splat', async (req, res) => {
+    if (!checkReportTicket(req.params.ticket, req.params.id)) {
+      return res.status(401).json({ error: 'Report link expired - reopen the Report tab' });
+    }
+    const segments = [].concat(req.params.splat);
+    if (segments.length === 0 || segments.some(seg => !seg || seg === '.' || seg === '..' || seg.includes('\0') || seg.includes('\\'))) {
+      return res.status(400).json({ error: 'Invalid path' });
+    }
+
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT output_dir FROM abcfold_jobs WHERE id = ?', [req.params.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+
+      let realDir;
+      let realFile;
+      try {
+        realDir = await fs.realpath(jobRows[0].output_dir);
+        realFile = await fs.realpath(path.join(realDir, ...segments));
+      } catch (fsErr) {
+        return res.status(404).json({ error: 'File not found' });
+      }
+      if (realFile !== realDir && !realFile.startsWith(realDir + path.sep)) {
+        return res.status(400).json({ error: 'Invalid path' });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      // dotfiles: ABCFold's own assets live in ".feature_viewer" and ".plots".
+      res.sendFile(realFile, { dotfiles: 'allow' }, sendErr => {
+        if (sendErr && !res.headersSent) res.status(sendErr.status || 404).json({ error: 'File not found' });
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to read report file', message: err.message });
     } finally {
       conn.release();
     }
