@@ -278,11 +278,17 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     api.post(`/abcfold/jobs/${id}/report-ticket`)
       .then(res => {
         if (selectedIdRef.current !== id) return;
-        setReportUrl(api.getUri({ url: `/abcfold/jobs/${id}/report/${res.data.ticket}/${res.data.entry}` }));
+        // Built by hand from the client's own baseURL: axios's getUri() only
+        // prefixes baseURL in newer versions, and without the prefix the
+        // iframe asks the web server (not the API) and gets its 404 page.
+        const base = (api.defaults.baseURL || '').replace(/\/$/, '');
+        setReportUrl(`${base}/abcfold/jobs/${id}/report/${res.data.ticket}/${res.data.entry}`);
       })
       .catch(err => {
         if (selectedIdRef.current !== id) return;
-        setReportError(err.response?.status === 404 ? 'none' : 'Failed to load report');
+        setReportError(err.response?.status === 404
+          ? 'none'
+          : `Failed to open the report (output/index.html): ${err.response?.data?.message || err.message}`);
       })
       .finally(() => setReportLoading(false));
   }
@@ -696,7 +702,15 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
               )
                 : reportError ? <p className={styles.fieldError}>{reportError}</p>
                   : reportUrl
-                    ? <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-same-origin allow-scripts allow-popups allow-downloads" title="ABCFold report" />
+                    ? (
+                      <>
+                        <p className={styles.hint}>
+                          Showing <code>output/index.html</code> —{' '}
+                          <a href={reportUrl} target="_blank" rel="noopener noreferrer">open in a new tab</a>
+                        </p>
+                        <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-same-origin allow-scripts allow-popups allow-downloads" title="ABCFold report" />
+                      </>
+                    )
                     : <p className={styles.empty}>No report found for this job.</p>
           )}
 
