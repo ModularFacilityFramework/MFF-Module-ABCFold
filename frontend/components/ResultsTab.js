@@ -278,11 +278,27 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     api.post(`/abcfold/jobs/${id}/report-ticket`)
       .then(res => {
         if (selectedIdRef.current !== id) return;
-        // Built by hand from the client's own baseURL: axios's getUri() only
-        // prefixes baseURL in newer versions, and without the prefix the
-        // iframe asks the web server (not the API) and gets its 404 page.
-        const base = (api.defaults.baseURL || '').replace(/\/$/, '');
-        setReportUrl(`${base}/abcfold/jobs/${id}/report/${res.data.ticket}/${res.data.entry}`);
+        // The ticket request itself is the one URL known to reach the API, so
+        // the report URL is that exact address with its tail swapped - not
+        // reassembled from the client's baseURL, which is what put the
+        // iframe on the web server's own 404 page twice.
+        const ticketUrl = res.request?.responseURL
+          || `${(api.defaults.baseURL || '').replace(/\/$/, '')}/abcfold/jobs/${id}/report-ticket`;
+        const base = ticketUrl.replace(/\/report-ticket$/, '');
+        const url = `${base}/report/${res.data.ticket}/${res.data.entry}`;
+        // Probe first: a wrong address otherwise renders as whatever page the
+        // web server answers with (its own 404 page, once), with no hint of
+        // what was being opened. The ticket is the credential, so a plain
+        // fetch is enough.
+        return fetch(url).then(probe => probe.text().then(body => {
+          if (selectedIdRef.current !== id) return;
+          if (probe.ok && body.includes('ABCFold')) {
+            setReportUrl(url);
+          } else {
+            const shown = url.replace(/\/report\/[0-9a-f]+\//, '/report/…/');
+            setReportError(`Could not open output/index.html — ${shown} returned ${probe.status}${probe.ok ? ' but it is not an ABCFold report page' : ''}.`);
+          }
+        }));
       })
       .catch(err => {
         if (selectedIdRef.current !== id) return;
@@ -705,7 +721,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
                     ? (
                       <>
                         <p className={styles.hint}>
-                          Showing <code>output/index.html</code> —{' '}
+                          Showing <code>output/index.html</code> — {reportUrl.replace(/\/report\/[0-9a-f]+\//, '/report/…/')} —{' '}
                           <a href={reportUrl} target="_blank" rel="noopener noreferrer">open in a new tab</a>
                         </p>
                         <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-same-origin allow-scripts allow-popups allow-downloads" title="ABCFold report" />
