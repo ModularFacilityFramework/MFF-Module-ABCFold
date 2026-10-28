@@ -48,7 +48,8 @@ function buildAbcfoldCommand({
   ligandChain,
   modelParamsPath,
   override,
-  noVisuals
+  noVisuals,
+  noServer
 }) {
   if (!models || models.length === 0) {
     throw new Error('At least one model must be selected');
@@ -73,10 +74,10 @@ function buildAbcfoldCommand({
   if (modelParamsPath) parts.push('--model_params', modelParamsPath);
   if (override) parts.push('--override');
   if (noVisuals) parts.push('--no_visuals');
-  // Always on, not user-configurable - a cluster job has no interactive
-  // terminal to serve a UI to, and a known-working reference script for
-  // this cluster always includes it.
-  parts.push('--no_server');
+  // --no_server only skips starting the local web server; the output page
+  // (index.html) is still written. --no_visuals, by contrast, skips the
+  // page entirely. Both are plain checkboxes on the Run tab.
+  if (noServer) parts.push('--no_server');
 
   return parts.join(' ');
 }

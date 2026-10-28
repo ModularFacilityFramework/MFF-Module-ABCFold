@@ -30,8 +30,7 @@ const CHECKBOXES = [
     key: 'default_mmseqs2',
     label: 'Use MMseqs2 (public ColabFold API - needs internet) instead of the local database above, by default'
   },
-  { key: 'default_templates', label: 'Use templates by default' },
-  { key: 'default_no_visuals', label: 'Skip visualizations by default' }
+  { key: 'default_templates', label: 'Use templates by default' }
 ];
 
 function SetupTab({ coreApi }) {
@@ -84,7 +83,7 @@ function SetupTab({ coreApi }) {
   }, [
     api, previewEdited, form?.env_manager, form?.env_name, form?.slurm_mail_type,
     form?.default_partition, form?.default_cpus_per_task, form?.default_mem, form?.default_time,
-    form?.default_mmseqs2, form?.default_database_dir, form?.default_templates, form?.default_no_visuals
+    form?.default_mmseqs2, form?.default_database_dir, form?.default_templates
   ]);
 
   function updateField(key, value) {
