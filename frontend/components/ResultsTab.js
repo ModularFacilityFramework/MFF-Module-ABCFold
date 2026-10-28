@@ -151,12 +151,16 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
 
-  // reportUrl: an object URL for the blob-rebuilt HTML report, or null if
-  // not loaded/no report exists. reportError 'none' is a sentinel for "no
-  // .html file found in this job's output" - distinct from a real fetch
+  // reportUrl: where the Report iframe points (a ticketed URL into this
+  // job's own output folder - see the report routes in abcfoldRoutes.js), or
+  // null if not loaded/no report exists. reportError 'none' is a sentinel for
+  // "ABCFold wrote no index.html for this job" - distinct from a real
   // failure, so the tab can show an accurate empty-state message either way.
   const [reportUrl, setReportUrl] = useState(null);
   const [reportLoading, setReportLoading] = useState(false);
+  // True when job.json says the job was run with "Skip visualizations" - the
+  // one case where a finished job has no report by the user's own choice.
+  const [reportSkipped, setReportSkipped] = useState(false);
   const [reportError, setReportError] = useState('');
 
   // Cards only ever show whatever status was last fetched - a job that
@@ -191,10 +195,6 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     loadJobs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
-
-  // Object URLs don't get garbage-collected on their own - revoke whenever
-  // the report changes or this component unmounts.
-  useEffect(() => () => { if (reportUrl) URL.revokeObjectURL(reportUrl); }, [reportUrl]);
 
   function refreshStatus(id) {
     setStatusLoading(true);
@@ -260,23 +260,29 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   }
 
   function loadReport(id, currentFiles) {
-    const htmlFile = currentFiles.find(f => f.toLowerCase().endsWith('.html'));
-    if (!htmlFile) {
+    // ABCFold writes index.html only when visualizations are on, so its
+    // absence is an answer, not an error.
+    if (!currentFiles.includes('index.html')) {
       setReportError('none');
+      setReportSkipped(false);
+      loadJobParams(id)
+        .then(result => {
+          if (selectedIdRef.current === id) setReportSkipped(result.status === 'found' && !!result.params.noVisuals);
+        })
+        .catch(() => {});
       return;
     }
     setReportLoading(true);
     setReportError('');
-    api.get(`/abcfold/jobs/${id}/download`, { params: { file: htmlFile }, responseType: 'blob' })
+    api.post(`/abcfold/jobs/${id}/report-ticket`)
       .then(res => {
-        // Content-Type on the raw download is always application/octet-stream
-        // (the /download route never sets one) - rebuild explicitly as
-        // text/html so the browser actually renders it instead of offering
-        // to save it.
-        const blob = new Blob([res.data], { type: 'text/html' });
-        setReportUrl(URL.createObjectURL(blob));
+        if (selectedIdRef.current !== id) return;
+        setReportUrl(api.getUri({ url: `/abcfold/jobs/${id}/report/${res.data.ticket}/${res.data.entry}` }));
       })
-      .catch(() => setReportError('Failed to load report'))
+      .catch(err => {
+        if (selectedIdRef.current !== id) return;
+        setReportError(err.response?.status === 404 ? 'none' : 'Failed to load report');
+      })
       .finally(() => setReportLoading(false));
   }
 
@@ -289,6 +295,14 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     // flashing "Loading...".
     if (tab === 'stdout') reloadLog('stdout', stdout !== null);
     if (tab === 'stderr') reloadLog('stderr', stderrText !== null);
+    // Every visit to Report starts from scratch: a fresh file list (the
+    // report may have appeared since the job was opened) and a fresh ticket
+    // (they expire after 30 idle minutes), instead of reusing a stale URL.
+    if (tab === 'report' && selectedJob) {
+      setReportUrl(null);
+      setReportError('');
+      refreshFiles(selectedJob.id);
+    }
     // Report isn't triggered here directly - it needs `files` to already be
     // loaded to know whether a .html file exists at all, and that fetch may
     // still be in flight (kicked off by viewJob) when this tab is clicked.
@@ -652,11 +666,19 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
 
           {activeTab === 'report' && (
             reportLoading ? <p className={styles.loading}>Loading...</p>
-              : reportError === 'none' ? <p className={styles.empty}>No HTML report found for this job yet.</p>
+              : reportError === 'none' ? (
+                <p className={styles.empty}>
+                  {jobInFlight
+                    ? 'No report yet — ABCFold writes it when the job finishes.'
+                    : reportSkipped
+                      ? 'No report: this job was run with "Skip visualizations" ticked, so ABCFold did not create one. Use Resubmit, untick it, and run again.'
+                      : 'ABCFold did not write a report for this job (it only writes one when at least one model produced a structure). Check the stdout and stderr tabs.'}
+                </p>
+              )
                 : reportError ? <p className={styles.fieldError}>{reportError}</p>
                   : reportUrl
-                    ? <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-same-origin" title="ABCFold report" />
-                    : <p className={styles.empty}>No HTML report found for this job yet.</p>
+                    ? <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-same-origin allow-scripts allow-popups allow-downloads" title="ABCFold report" />
+                    : <p className={styles.empty}>No report found for this job.</p>
           )}
 
           {activeTab === 'definition' && (
