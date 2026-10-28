@@ -799,7 +799,7 @@ module.exports = function buildRouter(coreApi) {
       const job = jobRows[0];
 
       try {
-        const stat = await fs.stat(path.join(job.output_dir, REPORT_ENTRY_FILE));
+        const stat = await fs.stat(path.join(job.output_dir, ABCFOLD_OUTPUT_SUBDIR, REPORT_ENTRY_FILE));
         if (!stat.isFile()) throw Object.assign(new Error('not a file'), { code: 'ENOENT' });
       } catch (fsErr) {
         if (fsErr.code === 'ENOENT') return res.status(404).json({ error: 'No report for this job' });
@@ -813,10 +813,12 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // GET /api/abcfold/jobs/:id/report/:ticket/<any path inside output_dir> -
-  // the job's output folder as a static site, for the Report iframe. No
+  // GET /api/abcfold/jobs/:id/report/:ticket/<any path inside output/> -
+  // the job's output/ folder as a static site, for the Report iframe. No
   // authenticateToken: the ticket is the credential (see above). Read-only,
-  // and confined to output_dir (lexically and after resolving symlinks).
+  // and confined to the job's output/ subfolder (job.output_dir is the whole
+  // workDir; ABCFold writes everything, report included, into output/ inside
+  // it) - lexically and after resolving symlinks.
   // Deliberately no CSP `sandbox` header: it gives the report an opaque
   // origin, and tried in a real browser pane that blocked every script and
   // stylesheet request the page makes.
@@ -837,7 +839,7 @@ module.exports = function buildRouter(coreApi) {
       let realDir;
       let realFile;
       try {
-        realDir = await fs.realpath(jobRows[0].output_dir);
+        realDir = await fs.realpath(path.join(jobRows[0].output_dir, ABCFOLD_OUTPUT_SUBDIR));
         realFile = await fs.realpath(path.join(realDir, ...segments));
       } catch (fsErr) {
         return res.status(404).json({ error: 'File not found' });

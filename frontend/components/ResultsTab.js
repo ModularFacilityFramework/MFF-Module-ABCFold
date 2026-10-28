@@ -262,7 +262,8 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   function loadReport(id, currentFiles) {
     // ABCFold writes index.html only when visualizations are on, so its
     // absence is an answer, not an error.
-    if (!currentFiles.includes('index.html')) {
+    // /files lists paths relative to the job folder; ABCFold writes into output/.
+    if (!currentFiles.includes('output/index.html')) {
       setReportError('none');
       setReportSkipped(false);
       loadJobParams(id)
