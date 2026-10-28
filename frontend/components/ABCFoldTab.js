@@ -58,7 +58,11 @@ function ABCFoldTab({ coreApi }) {
   );
   if (canManageUsers) visibleTabs.push({ key: 'page-access', label: 'Page Access', component: PageAccessTab });
 
-  const currentTab = visibleTabs.find(t => t.key === activeTab) || visibleTabs[0];
+  // Opens on Results (the tab people come back to most) whenever they can
+  // see it; otherwise the first tab they do have.
+  const currentTab = visibleTabs.find(t => t.key === activeTab)
+    || visibleTabs.find(t => t.key === 'results')
+    || visibleTabs[0];
   if (!currentTab) return <div className={styles.loading}>You don&apos;t have access to any tab in this module.</div>;
 
   const ActiveComponent = currentTab.component;
