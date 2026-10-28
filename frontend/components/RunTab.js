@@ -45,6 +45,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   const [modelParamsPath, setModelParamsPath] = useState('');
   const [override, setOverride] = useState(true);
   const [noVisuals, setNoVisuals] = useState(false);
+  const [noServer, setNoServer] = useState(true);
   const [gpuCount, setGpuCount] = useState(1);
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
@@ -82,7 +83,6 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       const s = res.data;
       setMmseqs2(!!s.default_mmseqs2);
       setTemplates(!!s.default_templates);
-      setNoVisuals(!!s.default_no_visuals);
       if (s.workspace && !s.workspace.active) {
         setWorkspaceActive(false);
         setSettingsWarning('Your workspace storage isn’t available, so ABCFold jobs can’t be created — check the Setup tab.');
@@ -125,6 +125,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
     setModelParamsPath(prefill.modelParamsPath || '');
     setOverride(prefill.override !== undefined ? !!prefill.override : true);
     setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : false);
+    setNoServer(prefill.noServer !== undefined ? !!prefill.noServer : true);
     setGpuCount(prefill.gpuCount || 1);
     setPreviewEdited(false);
     setRestoreBanner('found');
@@ -147,6 +148,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       modelParamsPath: modelParamsPath || undefined,
       override,
       noVisuals,
+      noServer,
       gpuCount
     };
   }
@@ -179,7 +181,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     previewEdited, jobName, entries, modelSeeds, models, mmseqs2, templates, customTemplatePath,
-    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, modelParamsPath, override, noVisuals, gpuCount
+    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, modelParamsPath, override, noVisuals, noServer, gpuCount
   ]);
 
   function updateEntry(key, field, value) {
@@ -405,7 +407,11 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={noVisuals} onChange={e => setNoVisuals(e.target.checked)} />
-          <span>Skip visualizations (no Report tab)</span>
+          <span>Skip visualizations (--no_visuals: no output page, so no Report tab)</span>
+        </label>
+        <label className={styles.checkboxField}>
+          <input type="checkbox" checked={noServer} onChange={e => setNoServer(e.target.checked)} />
+          <span>Don&apos;t start a local server (--no_server: the output page is still written)</span>
         </label>
       </div>
       <h4 className={styles.sectionTitle}>sbatch script</h4>

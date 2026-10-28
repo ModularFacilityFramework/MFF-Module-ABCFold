@@ -52,7 +52,6 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   -- working on this cluster.
   default_mmseqs2 TINYINT(1) NOT NULL DEFAULT 1,
   default_templates TINYINT(1) NOT NULL DEFAULT 0,
-  default_no_visuals TINYINT(1) NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_owner_id (owner_id)

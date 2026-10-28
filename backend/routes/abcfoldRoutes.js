@@ -39,7 +39,7 @@ const JOB_PARAMS_FILENAME = 'job.json';
 const RUN_PARAM_FIELDS = [
   'name', 'sequences', 'modelSeeds', 'models', 'mmseqs2', 'templates',
   'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
-  'modelParamsPath', 'override', 'noVisuals', 'gpuCount'
+  'modelParamsPath', 'override', 'noVisuals', 'noServer', 'gpuCount'
 ];
 function extractRunParams(body) {
   const params = {};
@@ -91,11 +91,7 @@ const DEFAULT_SETTINGS = {
   // Matches a colleague's reference script - real, proven working on this
   // cluster.
   default_mmseqs2: 1,
-  default_templates: 0,
-  // Off: the Report tab is ABCFold's own index.html, which it only writes
-  // when visualizations are on. Matches a colleague's reference runs, which
-  // generate it.
-  default_no_visuals: 0
+  default_templates: 0
 };
 const SETTINGS_FIELDS = Object.keys(DEFAULT_SETTINGS);
 const ENV_MANAGERS = ['micromamba', 'conda'];
@@ -242,7 +238,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     mmseqs2: !!settings.default_mmseqs2,
     databaseDir: settings.default_database_dir,
     templates: !!settings.default_templates,
-    noVisuals: !!settings.default_no_visuals
+    noServer: true
   });
   const sbatchPreview = buildSbatchScript({
     slug: previewSlug,
@@ -277,7 +273,7 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
     name, sequences, modelSeeds, models,
     mmseqs2, templates, customTemplatePath,
     ligandSmiles, ligandCcd, ligandChain,
-    modelParamsPath, override, noVisuals,
+    modelParamsPath, override, noVisuals, noServer,
     gpuCount
   } = body || {};
 
@@ -322,7 +318,8 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
     ligandChain,
     modelParamsPath,
     override: !!override,
-    noVisuals: noVisuals !== undefined ? !!noVisuals : !!settings.default_no_visuals
+    noVisuals: !!noVisuals,
+    noServer: noServer !== undefined ? !!noServer : true
   });
 
   const sbatchScript = buildSbatchScript({
