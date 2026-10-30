@@ -17,7 +17,9 @@ const savedChipStyle = { display: 'inline-block', padding: '2px 6px', margin: '0
 function PageAccessTab({ coreApi }) {
   const { api, useAuth, useRoles } = coreApi;
   const { userData } = useAuth();
-  const { canManageUsers } = useRoles(userData);
+  const { roles: userRoles } = useRoles(userData);
+  // Same two roles the PUT /abcfold/page-access route allows (checkRole).
+  const canEdit = userRoles.includes('developer') || userRoles.includes('administrator');
   const [pages, setPages] = useState([]);
   const [roles, setRoles] = useState([]);
   const [access, setAccess] = useState({});
@@ -34,7 +36,7 @@ function PageAccessTab({ coreApi }) {
   }, [api]);
 
   function toggleRole(pageKey, role) {
-    if (!canManageUsers) return;
+    if (!canEdit) return;
     setSaved(false);
     setAccess(prev => {
       const current = prev[pageKey] || [];
@@ -57,7 +59,7 @@ function PageAccessTab({ coreApi }) {
 
   return (
     <div>
-      {!canManageUsers && <p style={hintStyle}>Read-only - only staff-level users in this module can change page access.</p>}
+      {!canEdit && <p style={hintStyle}>Read-only - only developers and administrators can change page access.</p>}
       <div style={wrapperStyle}>
         <table style={tableStyle}>
           <thead style={theadStyle}><tr><th style={thStyle}>Page</th>{roles.map(role => <th key={role} style={thStyle}>{role}</th>)}</tr></thead>
@@ -67,7 +69,7 @@ function PageAccessTab({ coreApi }) {
                 <td style={tdStyle}>{page.label}</td>
                 {roles.map(role => (
                   <td key={role} style={tdStyle}>
-                    <input type="checkbox" checked={(access[page.key] || []).includes(role)} disabled={!canManageUsers} onChange={() => toggleRole(page.key, role)} />
+                    <input type="checkbox" checked={(access[page.key] || []).includes(role)} disabled={!canEdit} onChange={() => toggleRole(page.key, role)} />
                   </td>
                 ))}
               </tr>
@@ -75,7 +77,7 @@ function PageAccessTab({ coreApi }) {
           </tbody>
         </table>
       </div>
-      {canManageUsers && (
+      {canEdit && (
         <div>
           <button style={saveButtonStyle} onClick={handleSave} disabled={saving}>{saving ? 'Saving...' : 'Save'}</button>
           {saved && <span style={savedChipStyle}>Saved</span>}
