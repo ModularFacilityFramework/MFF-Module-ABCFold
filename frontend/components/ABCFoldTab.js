@@ -49,7 +49,7 @@ function ABCFoldTab({ coreApi }) {
 
   useEffect(() => {
     api.get('/abcfold/page-access')
-      .then(res => setAccess({ myTabs: res.data.myTabs || [], yourRoles: res.data.yourRoles || [] }))
+      .then(res => setAccess({ myTabs: res.data.myTabs || [], yourRoles: res.data.yourRoles || [], rolesSource: res.data.rolesSource }))
       .catch(err => setAccess({ myTabs: [], yourRoles: [], error: err.message }));
   }, [api]);
 
@@ -70,7 +70,7 @@ function ABCFoldTab({ coreApi }) {
       <div className={styles.loading}>
         {access.error
           ? `Could not load this module's page access (${access.error}).`
-          : `You don't have access to any tab in this module. Your roles: ${access.yourRoles.join(', ') || 'none'}. Ask an administrator to grant one of them in Page Access.`}
+          : `You don't have access to any tab in this module. Your roles: ${access.yourRoles.join(', ') || 'none'} (source: ${access.rolesSource || 'unknown'}). Ask an administrator to grant one of them in Page Access.`}
       </div>
     );
   }
