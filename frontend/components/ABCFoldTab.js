@@ -12,7 +12,8 @@
 // Tab visibility is gated by GET /abcfold/page-access (see
 // backend/routes/pageAccessRoutes.js): staff (canManageUsers) always see
 // every tab plus the staff-only Page Access tab itself; everyone else only
-// sees tabs a role of theirs has been granted.
+// sees tabs a role of theirs has been granted. Who may open the module at all
+// is core's call, not this module's.
 import React, { useEffect, useState } from 'react';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
@@ -30,8 +31,8 @@ function ABCFoldTab({ coreApi }) {
   const { api, useAuth, useRoles } = coreApi;
   const { userData } = useAuth();
   const { canManageUsers } = useRoles(userData);
-  // { myTabs, yourRoles } from GET /abcfold/page-access: the backend has
-  // already matched the caller's roles against the grants.
+  // { myTabs } from GET /abcfold/page-access: the backend has already matched
+  // the caller's roles (as core reports them) against the grants.
   const [access, setAccess] = useState(null);
   const [activeTab, setActiveTab] = useState(null);
   // Run tab prefill, and which job (if any) it's editing in place - see
@@ -49,8 +50,8 @@ function ABCFoldTab({ coreApi }) {
 
   useEffect(() => {
     api.get('/abcfold/page-access')
-      .then(res => setAccess({ myTabs: res.data.myTabs || [], yourRoles: res.data.yourRoles || [], rolesSource: res.data.rolesSource }))
-      .catch(err => setAccess({ myTabs: [], yourRoles: [], error: err.message }));
+      .then(res => setAccess({ myTabs: res.data.myTabs || [] }))
+      .catch(() => setAccess({ myTabs: [] }));
   }, [api]);
 
   if (access === null) return <div className={styles.loading}>Loading...</div>;
@@ -65,15 +66,10 @@ function ABCFoldTab({ coreApi }) {
   const currentTab = visibleTabs.find(t => t.key === activeTab)
     || visibleTabs.find(t => t.key === 'results')
     || visibleTabs[0];
-  if (!currentTab) {
-    return (
-      <div className={styles.loading}>
-        {access.error
-          ? `Could not load this module's page access (${access.error}).`
-          : `You don't have access to any tab in this module. Your roles: ${access.yourRoles.join(', ') || 'none'} (source: ${access.rolesSource || 'unknown'}). Ask an administrator to grant one of them in Page Access.`}
-      </div>
-    );
-  }
+  // Who may open the module at all is core's decision (docs/MFF-Core_module-access.md)
+  // and the module draws no "no access" screen of its own. A role that core let in
+  // but that Page Access grants no tab simply has nothing to show.
+  if (!currentTab) return null;
 
   const ActiveComponent = currentTab.component;
   // RunTab and ResultsTab are the two tabs that need extra props, all for
