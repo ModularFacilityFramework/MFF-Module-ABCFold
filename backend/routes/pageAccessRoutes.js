@@ -30,31 +30,7 @@ module.exports = function buildRouter(coreApi) {
         if (!access[row.page_key]) access[row.page_key] = [];
         access[row.page_key].push(row.role);
       }
-      // Which tabs the *caller* may see, matched here rather than in the
-      // browser, where useRoles()'s role list has no documented shape. The
-      // caller's roles come from req.user.roles (docs/MFF-Core_module-core-api.md);
-      // if that isn't a non-empty list of role-name strings on this
-      // deployment, fall back to the caller's own entry in coreApi.listUsers()
-      // (documented as roles: string[], and already how this module finds the
-      // caller's email). yourRoles/rolesSource are echoed back so the UI can say
-      // what it actually saw when nothing matches.
-      const isNames = v => Array.isArray(v) && v.length > 0 && v.every(r => typeof r === 'string');
-      let yourRoles = [];
-      let rolesSource = 'none';
-      if (isNames(req.user.roles)) {
-        yourRoles = req.user.roles;
-        rolesSource = 'request';
-      } else {
-        const me = (await coreApi.listUsers()).find(u => u.id === req.user.id);
-        if (me && isNames(me.roles)) {
-          yourRoles = me.roles;
-          rolesSource = 'listUsers';
-        }
-      }
-      const myTabs = KNOWN_PAGES
-        .filter(page => access[page.key].some(role => yourRoles.includes(role)))
-        .map(page => page.key);
-      res.json({ pages: KNOWN_PAGES, roles, access, myTabs, yourRoles, rolesSource });
+      res.json({ pages: KNOWN_PAGES, roles, access });
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch page access', message: err.message });
     } finally {
