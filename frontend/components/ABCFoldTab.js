@@ -21,6 +21,13 @@ import ResultsTab from './ResultsTab';
 import PageAccessTab from './PageAccessTab';
 import styles from '../styles/ABCFoldTab.module.css';
 
+// Core's role lists are documented only as "[...]"; take role-name strings, or
+// objects carrying the name, so either shape matches the names in Page Access.
+function roleNames(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map(r => (typeof r === 'string' ? r : r && (r.role || r.name))).filter(Boolean);
+}
+
 const TABS = [
   { key: 'setup', label: 'Setup', component: SetupTab },
   { key: 'run', label: 'Run', component: RunTab },
@@ -30,9 +37,9 @@ const TABS = [
 function ABCFoldTab({ coreApi }) {
   const { api, useAuth, useRoles } = coreApi;
   const { userData } = useAuth();
-  const { canManageUsers } = useRoles(userData);
-  // { myTabs } from GET /abcfold/page-access: the backend has already matched
-  // the caller's roles (as core reports them) against the grants.
+  const { canManageUsers, roles: hookRoles } = useRoles(userData);
+  // From GET /abcfold/page-access: { access, myTabs, yourRoles, rolesSource } -
+  // myTabs is the backend's own match of the caller's roles against the grants.
   const [access, setAccess] = useState(null);
   const [activeTab, setActiveTab] = useState(null);
   // Run tab prefill, and which job (if any) it's editing in place - see
@@ -50,14 +57,25 @@ function ABCFoldTab({ coreApi }) {
 
   useEffect(() => {
     api.get('/abcfold/page-access')
-      .then(res => setAccess({ myTabs: res.data.myTabs || [] }))
-      .catch(() => setAccess({ myTabs: [] }));
+      .then(res => setAccess({
+        access: res.data.access || {},
+        myTabs: res.data.myTabs || [],
+        backendRoles: res.data.yourRoles || [],
+        rolesSource: res.data.rolesSource
+      }))
+      .catch(err => setAccess({ access: {}, myTabs: [], backendRoles: [], error: err.message }));
   }, [api]);
 
   if (access === null) return <div className={styles.loading}>Loading...</div>;
 
+  // Every role list core hands this module: the backend's (already matched into
+  // myTabs), useRoles()'s, and useAuth()'s userData.roles. A tab shows if any of
+  // them has a role that Page Access grants for it - whichever core fills in.
+  const coreRoles = [...roleNames(hookRoles), ...roleNames(userData && userData.roles)];
   const visibleTabs = TABS.filter(
-    tab => canManageUsers || access.myTabs.includes(tab.key)
+    tab => canManageUsers
+      || access.myTabs.includes(tab.key)
+      || (access.access[tab.key] || []).some(role => coreRoles.includes(role))
   );
   if (canManageUsers) visibleTabs.push({ key: 'page-access', label: 'Page Access', component: PageAccessTab });
 
@@ -69,7 +87,17 @@ function ABCFoldTab({ coreApi }) {
   // Who may open the module at all is core's decision (docs/MFF-Core_module-access.md)
   // and the module draws no "no access" screen of its own. A role that core let in
   // but that Page Access grants no tab simply has nothing to show.
-  if (!currentTab) return null;
+  if (!currentTab) {
+    return (
+      <div className={styles.loading}>
+        {access.error
+          ? `Could not load this module's Page Access (${access.error}).`
+          : `No ABCFold tab is enabled for your roles in this module's Page Access. `
+            + `Roles seen - backend: ${access.backendRoles.join(', ') || 'none'} (${access.rolesSource || 'unknown'}); `
+            + `core hook: ${roleNames(hookRoles).join(', ') || 'none'}; core user data: ${roleNames(userData && userData.roles).join(', ') || 'none'}.`}
+      </div>
+    );
+  }
 
   const ActiveComponent = currentTab.component;
   // RunTab and ResultsTab are the two tabs that need extra props, all for
