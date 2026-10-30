@@ -29,7 +29,9 @@ const TABS = [
 function ABCFoldTab({ coreApi }) {
   const { api, useAuth, useRoles } = coreApi;
   const { userData } = useAuth();
-  const { canManageUsers, roles: userRoles } = useRoles(userData);
+  const { canManageUsers } = useRoles(userData);
+  // { myTabs, yourRoles } from GET /abcfold/page-access: the backend has
+  // already matched the caller's roles against the grants.
   const [access, setAccess] = useState(null);
   const [activeTab, setActiveTab] = useState(null);
   // Run tab prefill, and which job (if any) it's editing in place - see
@@ -47,14 +49,14 @@ function ABCFoldTab({ coreApi }) {
 
   useEffect(() => {
     api.get('/abcfold/page-access')
-      .then(res => setAccess(res.data.access))
-      .catch(() => setAccess({}));
+      .then(res => setAccess({ myTabs: res.data.myTabs || [], yourRoles: res.data.yourRoles || [] }))
+      .catch(err => setAccess({ myTabs: [], yourRoles: [], error: err.message }));
   }, [api]);
 
   if (access === null) return <div className={styles.loading}>Loading...</div>;
 
   const visibleTabs = TABS.filter(
-    tab => canManageUsers || (access[tab.key] || []).some(role => userRoles.includes(role))
+    tab => canManageUsers || access.myTabs.includes(tab.key)
   );
   if (canManageUsers) visibleTabs.push({ key: 'page-access', label: 'Page Access', component: PageAccessTab });
 
@@ -63,7 +65,15 @@ function ABCFoldTab({ coreApi }) {
   const currentTab = visibleTabs.find(t => t.key === activeTab)
     || visibleTabs.find(t => t.key === 'results')
     || visibleTabs[0];
-  if (!currentTab) return <div className={styles.loading}>You don&apos;t have access to any tab in this module.</div>;
+  if (!currentTab) {
+    return (
+      <div className={styles.loading}>
+        {access.error
+          ? `Could not load this module's page access (${access.error}).`
+          : `You don't have access to any tab in this module. Your roles: ${access.yourRoles.join(', ') || 'none'}. Ask an administrator to grant one of them in Page Access.`}
+      </div>
+    );
+  }
 
   const ActiveComponent = currentTab.component;
   // RunTab and ResultsTab are the two tabs that need extra props, all for
