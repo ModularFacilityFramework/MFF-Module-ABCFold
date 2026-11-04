@@ -381,9 +381,7 @@ module.exports = function buildRouter(coreApi) {
 
   // GET /api/abcfold/settings - the caller's own sbatch/ABCFold defaults,
   // plus read-only account/email/cluster-resource info and a script preview.
-  // Used by both the Setup and Run tabs, and requirePage takes one page, so
-  // this stays at module-level access only.
-  router.get('/settings', coreApi.authenticateToken, async (req, res) => {
+  router.get('/settings', coreApi.authenticateToken, coreApi.requirePage(['setup', 'run']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
@@ -597,9 +595,7 @@ module.exports = function buildRouter(coreApi) {
   // cached status isn't terminal yet) - resubmitting that would double-run
   // it; a stale tab / double click on an in-flight job still can't submit
   // it twice.
-  // Used by both the Run and Results tabs, and requirePage takes one page, so
-  // this stays at module-level access only.
-  router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
+  router.post('/jobs/:id/submit', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
