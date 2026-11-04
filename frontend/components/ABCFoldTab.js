@@ -9,19 +9,15 @@
 // guide is explicit that a module shouldn't add a second title on top of
 // either.
 //
-// Tab visibility is gated by GET /abcfold/page-access (see
-// backend/routes/pageAccessRoutes.js): developers and administrators (the
-// same two roles that route's PUT allows) always see every tab plus the
-// Page Access tab itself; everyone else only sees tabs a role of theirs has
-// been granted. The user's roles are coreApi.useRoles(userData).roles - a
-// string[] spelled exactly as the role names Page Access stores (see "The
-// current user's roles" in docs/MFF-Core_module-core-api.md). Who may open
-// the module at all is core's call, not this module's.
-import React, { useEffect, useState } from 'react';
+// Who sees this module and which of its tabs is core's call alone, never
+// this module's: coreApi.useModuleAccess answers for the logged-in user
+// (see docs/MFF-Core_module-core-api.md), against the pages declared in
+// module.manifest.json. Admins set it in core's Access screen.
+import React, { useState } from 'react';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
 import ResultsTab from './ResultsTab';
-import PageAccessTab from './PageAccessTab';
+import manifest from '../../module.manifest.json';
 import styles from '../styles/ABCFoldTab.module.css';
 
 const TABS = [
@@ -31,11 +27,9 @@ const TABS = [
 ];
 
 function ABCFoldTab({ coreApi }) {
-  const { api, useAuth, useRoles } = coreApi;
-  const { userData } = useAuth();
-  const { roles } = useRoles(userData);
-  // access is GET /abcfold/page-access's { page_key: [role names] } grants.
-  const [access, setAccess] = useState(null);
+  // pages is null when nothing is restricted (every declared tab shows),
+  // otherwise the page keys this user may see.
+  const { loading, visible, pages } = coreApi.useModuleAccess(manifest.id);
   const [activeTab, setActiveTab] = useState(null);
   // Run tab prefill, and which job (if any) it's editing in place - see
   // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
@@ -50,28 +44,18 @@ function ABCFoldTab({ coreApi }) {
   const [runPrefillStatus, setRunPrefillStatus] = useState(null);
   const [editingJobId, setEditingJobId] = useState(null);
 
-  useEffect(() => {
-    api.get('/abcfold/page-access')
-      .then(res => setAccess(res.data.access))
-      .catch(() => setAccess({}));
-  }, [api]);
+  if (loading) return <div className={styles.loading}>Loading...</div>;
 
-  if (access === null) return <div className={styles.loading}>Loading...</div>;
-
-  const isStaff = roles.includes('developer') || roles.includes('administrator');
-  const visibleTabs = TABS.filter(
-    tab => isStaff || (access[tab.key] || []).some(role => roles.includes(role))
-  );
-  if (isStaff) visibleTabs.push({ key: 'page-access', label: 'Page Access', component: PageAccessTab });
+  const visibleTabs = visible ? TABS.filter(tab => pages === null || pages.includes(tab.key)) : [];
 
   // Opens on Results (the tab people come back to most) whenever they can
   // see it; otherwise the first tab they do have.
   const currentTab = visibleTabs.find(t => t.key === activeTab)
     || visibleTabs.find(t => t.key === 'results')
     || visibleTabs[0];
-  // A role that core let in but that Page Access grants no tab simply sees none -
-  // the module draws no "no access" screen (docs/MFF-Core_module-access.md).
-  if (!currentTab) return null;
+  // Core normally doesn't mount a module it denies, but a failed lookup also
+  // lands here (useModuleAccess fails closed). Say so instead of a blank page.
+  if (!currentTab) return <div className={styles.loading}>No ABCFold pages are available to you.</div>;
 
   const ActiveComponent = currentTab.component;
   // RunTab and ResultsTab are the two tabs that need extra props, all for

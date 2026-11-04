@@ -1,9 +1,23 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.83",
+  "version": "0.1.84",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
+  "pages": [
+    {
+      "key": "setup",
+      "label": "Setup"
+    },
+    {
+      "key": "run",
+      "label": "Run"
+    },
+    {
+      "key": "results",
+      "label": "Results"
+    }
+  ],
   "backendEntry": "backend/index.js",
   "frontendEntry": "frontend/index.js",
   "requires": [

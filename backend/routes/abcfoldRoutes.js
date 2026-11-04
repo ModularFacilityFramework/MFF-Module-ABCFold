@@ -381,6 +381,8 @@ module.exports = function buildRouter(coreApi) {
 
   // GET /api/abcfold/settings - the caller's own sbatch/ABCFold defaults,
   // plus read-only account/email/cluster-resource info and a script preview.
+  // Used by both the Setup and Run tabs, and requirePage takes one page, so
+  // this stays at module-level access only.
   router.get('/settings', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
@@ -395,7 +397,7 @@ module.exports = function buildRouter(coreApi) {
   });
 
   // PUT /api/abcfold/settings - upsert on owner_id
-  router.put('/settings', coreApi.authenticateToken, async (req, res) => {
+  router.put('/settings', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
     const values = normalizeSettings(req.body);
 
     const conn = await coreApi.pool.getConnection();
@@ -421,7 +423,7 @@ module.exports = function buildRouter(coreApi) {
   // whatever's currently in the Setup tab's form, without saving anything.
   // Lets the preview update live as the user edits fields, instead of only
   // refreshing after a real Save.
-  router.post('/settings/preview', coreApi.authenticateToken, async (req, res) => {
+  router.post('/settings/preview', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
     try {
       res.json(await buildSettingsResponse(coreApi, req, normalizeSettings(req.body)));
     } catch (err) {
@@ -430,7 +432,7 @@ module.exports = function buildRouter(coreApi) {
   });
 
   // GET /api/abcfold/jobs - the caller's own job drafts, list view
-  router.get('/jobs', coreApi.authenticateToken, async (req, res) => {
+  router.get('/jobs', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
@@ -447,7 +449,7 @@ module.exports = function buildRouter(coreApi) {
 
   // GET /api/abcfold/jobs/:id - full draft, ownership check baked into the
   // WHERE clause so this never reveals whether another user's job exists.
-  router.get('/jobs/:id', coreApi.authenticateToken, async (req, res) => {
+  router.get('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
@@ -468,7 +470,7 @@ module.exports = function buildRouter(coreApi) {
   // the Run tab show (and let the user edit) a real sbatch script before
   // ever creating a job, the same live-preview pattern already used by
   // POST /settings/preview on the Setup tab.
-  router.post('/jobs/preview', coreApi.authenticateToken, async (req, res) => {
+  router.post('/jobs/preview', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
@@ -504,7 +506,7 @@ module.exports = function buildRouter(coreApi) {
   // to submit", never an intentional pause - and the response includes it
   // so the caller can route straight to it. POST /jobs/:id/submit is the
   // resubmit path for exactly that case.
-  router.post('/jobs', coreApi.authenticateToken, async (req, res) => {
+  router.post('/jobs', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
@@ -595,6 +597,8 @@ module.exports = function buildRouter(coreApi) {
   // cached status isn't terminal yet) - resubmitting that would double-run
   // it; a stale tab / double click on an in-flight job still can't submit
   // it twice.
+  // Used by both the Run and Results tabs, and requirePage takes one page, so
+  // this stays at module-level access only.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
@@ -651,7 +655,7 @@ module.exports = function buildRouter(coreApi) {
   // deliberately: if fs.rm throws, the row is left intact so Delete can be
   // retried - the alternative (DB row gone, folder still on disk) would be
   // an orphaned folder nothing in this module can ever list or reach again.
-  router.delete('/jobs/:id', coreApi.authenticateToken, async (req, res) => {
+  router.delete('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
@@ -679,7 +683,7 @@ module.exports = function buildRouter(coreApi) {
   // (slurmClient.getJobStatus()), and refreshes this job's cached status
   // column so the list view stays reasonably fresh without polling Slurm
   // for every job every time.
-  router.get('/jobs/:id/status', coreApi.authenticateToken, async (req, res) => {
+  router.get('/jobs/:id/status', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
@@ -716,7 +720,7 @@ module.exports = function buildRouter(coreApi) {
   // ResultsTab.js's Resubmit/Clone need to read it for exactly that job).
   // fs.readdir's own ENOENT handling below already covers the case where
   // nothing was written at all.
-  router.get('/jobs/:id/files', coreApi.authenticateToken, async (req, res) => {
+  router.get('/jobs/:id/files', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
@@ -754,7 +758,7 @@ module.exports = function buildRouter(coreApi) {
   // the resolved path is double-checked to still be inside output_dir
   // before reading, guarding against path traversal and Content-Disposition
   // header injection.
-  router.get('/jobs/:id/download', coreApi.authenticateToken, async (req, res) => {
+  router.get('/jobs/:id/download', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const file = req.query.file;
     if (typeof file !== 'string' || !isSafeRelativePath(file)) {
       return res.status(400).json({ error: 'Invalid filename' });
@@ -791,7 +795,7 @@ module.exports = function buildRouter(coreApi) {
   // POST /api/abcfold/jobs/:id/report-ticket - mints the ticket the Report
   // tab's iframe URL carries. 404 when the job's folder has no index.html
   // (ABCFold writes it only with visualizations on), so the tab can say so.
-  router.post('/jobs/:id/report-ticket', coreApi.authenticateToken, async (req, res) => {
+  router.post('/jobs/:id/report-ticket', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
