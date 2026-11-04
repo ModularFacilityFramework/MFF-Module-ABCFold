@@ -111,12 +111,3 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   KEY idx_owner_id (owner_id),
   UNIQUE KEY uniq_owner_job_number (owner_id, job_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Which roles can see which of this module's tabs (Page Access tab, staff
--- only). A page with no rows here is invisible to non-staff users - staff
--- (canManageUsers) always see every tab regardless of this table's content.
-CREATE TABLE IF NOT EXISTS abcfold_page_access (
-  page_key VARCHAR(100) NOT NULL,
-  role VARCHAR(50) NOT NULL,
-  PRIMARY KEY (page_key, role)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

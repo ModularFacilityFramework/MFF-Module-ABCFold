@@ -6,7 +6,6 @@ const express = require('express');
 const manifest = require('../module.manifest.json');
 const createPool = require('./config/database');
 const buildAbcfoldRouter = require('./routes/abcfoldRoutes');
-const buildPageAccessRouter = require('./routes/pageAccessRoutes');
 
 module.exports = function register(coreApi) {
   // createPool needs coreApi.getModuleConfig(), which is only bound to this
@@ -15,7 +14,6 @@ module.exports = function register(coreApi) {
   const moduleApi = { ...coreApi, pool: createPool(coreApi) };
   const router = express.Router();
   router.use(buildAbcfoldRouter(moduleApi));
-  router.use(buildPageAccessRouter(moduleApi));
   return {
     router,
     moduleId: manifest.id,
