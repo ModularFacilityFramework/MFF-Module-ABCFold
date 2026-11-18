@@ -28,9 +28,35 @@
 // requested GPU count, cpus/mem/time from this module's own settings -
 // see backend/routes/abcfoldRoutes.js and backend/services/sbatchTemplateBuilder.js)
 // instead of depending on a policy table that may never exist.
+// Turns a failed callModule() result into what this module reports to its own
+// users. Three different things can come back and they need different words:
+//  - 403: the Slurm module itself refused this person (not a registered
+//    Slurm user, see docs/MFF-Module-SLURM_slurm-config.md's "Access gate") -
+//    reason 'no_slurm_access', message passed through from Slurm.
+//  - 404: core's module access gate answered for Slurm because this person's
+//    role/group/user has not been granted the Slurm MODULE (callModule sends
+//    the caller's own token through that gate - docs/MFF-Core_module-core-api.md).
+//    The routes this module calls on Slurm all exist, so a 404 here means
+//    the gate; callModule cannot tell the two apart itself. Reported as a 403
+//    with a plain explanation instead of a bare "Not found" (and instead of
+//    a 404 that would read as if one of THIS module's own routes was
+//    missing) - reason 'no_slurm_module_access'.
+//  - anything else (status 0: not installed/active, no token, timeout,
+//    network): reason 'unreachable', status and message unchanged.
+const NO_MODULE_ACCESS_MESSAGE =
+  "Your account hasn't been granted access to the Slurm module, so jobs can't be submitted or checked. Ask an administrator to grant it.";
+
+function describeFailure(r) {
+  if (r.status === 404) return { status: 403, error: NO_MODULE_ACCESS_MESSAGE, reason: 'no_slurm_module_access' };
+  if (r.status === 403) return { status: 403, error: r.error, reason: 'no_slurm_access' };
+  return { status: r.status, error: r.error, reason: 'unreachable' };
+}
+
 async function listGpuPartitions(coreApi, token) {
   const r = await coreApi.callModule(token, 'slurm', 'GET', '/external/gpu-partitions');
-  return r.ok ? { data: r.data, status: 200, error: null } : { data: [], status: r.status, error: r.error };
+  if (r.ok) return { data: r.data, status: 200, error: null, reason: null };
+  const f = describeFailure(r);
+  return { data: [], status: f.status, error: f.error, reason: f.reason };
 }
 
 // workDir must already exist on disk and already contain a submit.sh
@@ -43,13 +69,13 @@ async function submitJob(coreApi, token, { workDir, jobName }) {
   const r = await coreApi.callModule(token, 'slurm', 'POST', '/external/jobs', {
     body: { workDir, jobName }
   });
-  if (!r.ok) return { success: false, error: r.error, status: r.status };
+  if (!r.ok) { const f = describeFailure(r); return { success: false, error: f.error, status: f.status }; }
   return { success: true, jobId: r.data.jobId };
 }
 
 async function getJobStatus(coreApi, token, jobId) {
   const r = await coreApi.callModule(token, 'slurm', 'GET', `/external/jobs/${jobId}`);
-  if (!r.ok) return { success: false, error: r.error, status: r.status };
+  if (!r.ok) { const f = describeFailure(r); return { success: false, error: f.error, status: f.status }; }
   return { success: true, ...r.data };
 }
 
@@ -59,4 +85,4 @@ async function getJobStatus(coreApi, token, jobId) {
 // that wrote workDir in the first place, it reads its own files straight
 // off disk itself - see abcfoldRoutes.js's GET /jobs/:id/files[/:filename].
 
-module.exports = { listGpuPartitions, submitJob, getJobStatus };
+module.exports = { listGpuPartitions, submitJob, getJobStatus, describeFailure };
