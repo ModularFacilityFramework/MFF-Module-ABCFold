@@ -184,7 +184,9 @@ async function getRequestContext(coreApi, req) {
 // status/error straight through - status 403 means this specific user
 // isn't a registered Slurm user at all (docs/MFF-Module-SLURM_slurm-config.md's
 // "Access gate"), a real per-user rejection, distinct from every other
-// non-2xx/network failure ("unreachable"). Only affects the live
+// non-2xx/network failure ("unreachable") and from a Slurm MODULE grant
+// that core withheld ('no_slurm_module_access') - slurmClient.js's
+// describeFailure() decides which, slurmError is its `reason`. Only affects the live
 // partitions list and the partition pick's accuracy - it never blocks
 // job creation, since default_partition always provides a real value.
 async function resolveClusterResources(coreApi, req, settings, gpuCount) {
@@ -194,7 +196,7 @@ async function resolveClusterResources(coreApi, req, settings, gpuCount) {
   // Slurm module is still possible - without this guard that shape would
   // throw straight out of the .filter() below.
   const partitions = Array.isArray(partitionsResult.data) ? partitionsResult.data : [];
-  const slurmError = partitionsResult.status === 403 ? 'no_slurm_access' : (partitionsResult.error ? 'unreachable' : null);
+  const slurmError = partitionsResult.reason;
   const slurmErrorStatus = partitionsResult.status;
   const slurmErrorMessage = partitionsResult.error;
 

@@ -114,9 +114,15 @@ function SetupTab({ coreApi }) {
   // 'unreachable': anything else (not installed, network error, timeout).
   // Only affects the live partitions list below - it never blocks a job,
   // since default_partition always provides a real value to fall back on.
-  const slurmMessage = form.slurmError === 'no_slurm_access'
-    ? "You don't have Slurm access - ask an administrator to register your account with Slurm."
-    : 'The Slurm module is not reachable right now.';
+  // 'no_slurm_module_access': core has not granted this person the Slurm
+  // module itself (it answers 404 for them) - a different fix for an
+  // administrator than registering the account with Slurm.
+  let slurmMessage = 'The Slurm module is not reachable right now.';
+  if (form.slurmError === 'no_slurm_access') {
+    slurmMessage = "You don't have Slurm access - ask an administrator to register your account with Slurm.";
+  } else if (form.slurmError === 'no_slurm_module_access') {
+    slurmMessage = "Your account hasn't been granted access to the Slurm module, so jobs can't be submitted or checked - ask an administrator to grant it.";
+  }
   const slurmDetail = (form.slurmErrorStatus || form.slurmErrorMessage)
     ? `status: ${form.slurmErrorStatus ?? 'none'}, error: ${form.slurmErrorMessage || 'none'}`
     : null;
