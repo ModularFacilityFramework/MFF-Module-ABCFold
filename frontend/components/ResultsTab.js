@@ -29,6 +29,8 @@ import styles from '../styles/ResultsTab.module.css';
 // GET /jobs/:id/status - not invented here.
 const STATUS_COLORS = {
   draft: '#dc3545',
+  // This module's own: waiting in the user's queue, not sent to Slurm yet.
+  queued: '#6c757d',
   SUBMITTED: '#17a2b8',
   PENDING: '#6c757d',
   RUNNING: '#17a2b8',
@@ -64,6 +66,13 @@ const TABS = [
 // first few seconds of a run (the real failure this replaced: a job's logs
 // fetched once, 3 s after it started, then never again).
 const LOG_POLL_MS = 3000;
+
+// While anything is queued or running, the job list (and an open queued job)
+// is re-read this often. That is what keeps a user's queue moving: the
+// backend sends their next queued job from their own requests (it has no
+// identity of its own to do it in the background), so an open Results tab is
+// the clock. 15 s is fine for jobs that take hours.
+const QUEUE_POLL_MS = 15000;
 
 // abcfold/tqdm output is hard to read or paste as-is: ANSI colour escapes
 // show up as stray "[37m" text, and tqdm redraws its progress bar with bare
@@ -175,7 +184,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // scale of one person's own job list.
   function refreshJobsNeedingStatus(jobList) {
     jobList
-      .filter(job => job.status !== 'draft' && !TERMINAL_STATES.includes(job.status))
+      .filter(job => job.status !== 'draft' && job.status !== 'queued' && job.slurm_job_id && !TERMINAL_STATES.includes(job.status))
       .forEach(job => {
         api.get(`/abcfold/jobs/${job.id}/status`)
           .then(res => setJobs(current => current.map(j => (j.id === job.id ? { ...j, status: res.data.state } : j))))
@@ -418,6 +427,45 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedJobId, openJobStatus]);
 
+  // List view: keep it fresh while something is queued or with Slurm - see
+  // QUEUE_POLL_MS. Each read also nudges the backend to send the next queued
+  // job once a running one has ended.
+  const listNeedsPolling = !selectedJob && jobs.some(j => j.status === 'queued'
+    || (j.slurm_job_id && j.status !== 'draft' && !TERMINAL_STATES.includes(j.status)));
+  useEffect(() => {
+    if (!listNeedsPolling) return undefined;
+    const timer = setInterval(() => {
+      api.get('/abcfold/jobs')
+        .then(res => { setJobs(res.data); refreshJobsNeedingStatus(res.data); })
+        .catch(() => {});
+    }, QUEUE_POLL_MS);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listNeedsPolling, api]);
+
+  // Detail view of a queued job: its place in line changes, and one day it is
+  // sent - at which point the page switches to the live status.
+  const openJobQueued = !!selectedJob && selectedJob.status === 'queued';
+  useEffect(() => {
+    if (!openJobQueued) return undefined;
+    const id = selectedJobId;
+    const timer = setInterval(() => {
+      api.get(`/abcfold/jobs/${id}`)
+        .then(res => {
+          if (selectedIdRef.current !== id) return;
+          setSelectedJob(res.data);
+          setJobs(current => current.map(j => (j.id === id ? { ...j, status: res.data.status, queue_position: res.data.queue_position } : j)));
+          if (res.data.status !== 'queued' && res.data.slurm_job_id) {
+            refreshStatus(id);
+            refreshFiles(id);
+          }
+        })
+        .catch(() => {});
+    }, QUEUE_POLL_MS);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openJobQueued, selectedJobId, api]);
+
   function viewJob(id) {
     setDetailLoading(true);
     setParamsError('');
@@ -459,6 +507,15 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // "this file doesn't exist") still rejects, so it surfaces through
   // paramsError below instead of being mistaken for "nothing to restore".
   function loadJobParams(id) {
+    // A queued job has not been written to disk yet (that happens when it is
+    // sent), so there is no job.json - its parameters are on the row itself.
+    if (selectedJob && selectedJob.id === id && selectedJob.status === 'queued' && selectedJob.run_params) {
+      try {
+        return Promise.resolve({ status: 'found', params: JSON.parse(selectedJob.run_params) });
+      } catch (parseErr) {
+        return Promise.resolve({ status: 'not_found' });
+      }
+    }
     return api.get(`/abcfold/jobs/${id}/download`, { params: { file: 'job.json' }, responseType: 'text' })
       .then(res => {
         try {
@@ -528,6 +585,27 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
       })
       .catch(err => setRerunError(err.response?.data?.message || err.response?.data?.error || err.message))
       .finally(() => setRerunning(false));
+  }
+
+  // Takes a queued job out of the queue before it is sent. It becomes
+  // CANCELLED (resubmit / clone / delete work as for any finished job).
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  function handleCancelQueued() {
+    setCancelling(true);
+    setCancelError('');
+    const id = selectedJob.id;
+    api.post(`/abcfold/jobs/${id}/cancel`)
+      .then(res => {
+        setSelectedJob(res.data);
+        setJobs(current => current.map(j => (j.id === id ? { ...j, ...res.data } : j)));
+      })
+      .catch(err => {
+        setCancelError(err.response?.data?.error || err.message);
+        // 409: it was sent in the meantime - show what it is now.
+        if (err.response?.status === 409) viewJob(id);
+      })
+      .finally(() => setCancelling(false));
   }
 
   function handleDelete() {
@@ -627,17 +705,21 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     );
   }
 
-  function statusBadge(status) {
+  function statusBadge(status, queuePosition) {
     return (
       <span className={styles.statusBadge} style={{ backgroundColor: STATUS_COLORS[status] || STATUS_COLORS.draft }}>
-        {status}
+        {status === 'queued' && queuePosition ? `queued · ${queuePosition}` : status}
       </span>
     );
   }
 
   if (selectedJob) {
     const isDraft = selectedJob.status === 'draft';
+    const isQueued = selectedJob.status === 'queued';
     const isTerminal = TERMINAL_STATES.includes(selectedJob.status);
+    // Has it ever been with Slurm? A queued job has not, nor has one that was
+    // cancelled while queued - there is no Slurm status to show for those.
+    const sent = !!selectedJob.slurm_job_id;
     // Finished, the folder listing has genuinely loaded (it always contains
     // at least submit.sh), and neither Slurm log is in it - see the banner
     // below. files.length > 0 matters: before the listing arrives it's [].
@@ -656,7 +738,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
-        {statusBadge(selectedJob.status)}
+        {statusBadge(selectedJob.status, selectedJob.queue_position)}
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
           // The name typed above is what this app shows; AlphaFold 3 names
           // its own output folder after the cleaned-up form, which is what
@@ -664,7 +746,19 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
           <p className={styles.hint}>Run as <code>{selectedJob.run_name}</code> (the name cleaned up the way AlphaFold 3 names its output).</p>
         )}
 
-        {!isDraft && (
+        {isQueued && (
+          <div className={styles.queueBox}>
+            <strong>Queued{selectedJob.queue_position ? ` — place ${selectedJob.queue_position} in your queue` : ''}</strong>
+            <p className={styles.hint}>
+              Only one of your jobs is with Slurm at a time. This one is sent automatically, oldest first, once
+              the job before it has ended — this happens while ABCFold is open in your browser, so
+              keep this page open. You can edit or cancel it until it is sent.
+            </p>
+            {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
+          </div>
+        )}
+
+        {sent && (
           <>
             <button type="button" className={styles.refreshButton} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
               {statusLoading ? 'Refreshing...' : 'Refresh status'}
@@ -693,7 +787,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
             )}
             {failureText && (
               <div className={styles.failureBox}>
-                <strong>Why it failed</strong>
+                <strong>{!sent && selectedJob.status === 'CANCELLED' ? 'Cancelled' : 'Why it failed'}</strong>
                 {failureExitCode !== null && failureExitCode !== undefined && failureExitCode !== '' && (
                   <span> — Slurm exit code {String(failureExitCode)}</span>
                 )}
@@ -726,6 +820,16 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         )}
 
         <div className={styles.actionRow}>
+          {isQueued && (
+            <>
+              <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
+                {paramsLoading ? 'Loading...' : 'Edit'}
+              </button>
+              <button type="button" className={styles.dangerButton} onClick={handleCancelQueued} disabled={cancelling}>
+                {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
+              </button>
+            </>
+          )}
           {(isDraft || isTerminal) && (
             <>
               <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
@@ -765,6 +869,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         {paramsError && <p className={styles.fieldError}>{paramsError}</p>}
         {rerunError && <p className={styles.fieldError}>{rerunError}</p>}
         {deleteError && <p className={styles.fieldError}>{deleteError}</p>}
+        {cancelError && <p className={styles.fieldError}>{cancelError}</p>}
 
         <div className={styles.tabBar}>
           {TABS.map(tab => (
@@ -870,7 +975,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
               onKeyDown={e => { if (e.key === 'Enter') viewJob(job.id); }}
             >
               <div className={styles.cardTitle}>{`J${job.job_number} — ${job.name}`}</div>
-              {statusBadge(job.status)}
+              {statusBadge(job.status, job.queue_position)}
               {job.failure_reason && job.status !== 'COMPLETED' && (
                 <div className={styles.cardFailure} title={job.failure_reason}>
                   {job.failure_reason.split('\n').pop()}

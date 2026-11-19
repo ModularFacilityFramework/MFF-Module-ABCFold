@@ -61,13 +61,13 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   -- coreApi.authenticateToken) instead.
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- One row per created job draft. Structured columns for cheap list
--- rendering; the generated AF3 input JSON, abcfold CLI command, and sbatch
--- script are stored as full text snapshots. status starts 'draft' and, once
--- submitted (POST /jobs/:id/submit), tracks the Slurm module's own state
--- vocabulary verbatim (PENDING/RUNNING/COMPLETED/FAILED/CANCELLED/etc,
--- refreshed on every GET /jobs/:id/status poll) - see
--- backend/services/slurmClient.js.
+-- One row per created job. Structured columns for cheap list rendering; the
+-- generated AF3 input JSON, abcfold CLI command, and sbatch script are stored
+-- as full text snapshots. status starts 'queued' (waiting for its turn in the
+-- user's queue, see queued_at below) and, once sent to Slurm, tracks the Slurm
+-- module's own state vocabulary verbatim (PENDING/RUNNING/COMPLETED/FAILED/
+-- CANCELLED/etc, refreshed on every GET /jobs/:id/status poll) - see
+-- backend/services/slurmClient.js. 'draft' = could not be sent at all.
 CREATE TABLE IF NOT EXISTS abcfold_jobs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   owner_id BIGINT NOT NULL,
@@ -120,6 +120,19 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- (e.g. '1:0', as reported). NULL while nothing has failed.
   failure_reason TEXT NULL,
   exit_code VARCHAR(20) NULL,
+  -- Per-user queue (see backend/services/jobQueue.js). A user may create any
+  -- number of jobs but only one is with the Slurm module at a time; the rest
+  -- have status 'queued' and are sent oldest queued_at first (ties: lowest
+  -- id) when the running one has ended. NULL unless status = 'queued'.
+  -- DATETIME(3): two jobs queued in the same second keep their order.
+  queued_at DATETIME(3) NULL,
+  -- The Run tab fields this job was created/edited with (JSON,
+  -- extractRunParams() in abcfoldRoutes.js). job.json is written into the
+  -- job's folder only when the job is actually sent, which for a queued job
+  -- is later and from another request - this is what that file, and Edit /
+  -- Clone while the job is still queued, are made from. NULL on jobs created
+  -- before queueing existed (they have their job.json already).
+  run_params LONGTEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_owner_id (owner_id),
   UNIQUE KEY uniq_owner_job_number (owner_id, job_number)

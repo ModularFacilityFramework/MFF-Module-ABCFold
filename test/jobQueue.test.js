@@ -1,0 +1,443 @@
+// Per-user job queue, against REAL tables in a throwaway MariaDB (a private
+// server in a temp dir, socket only - nothing shared is touched), through the
+// real router, with a fake Slurm module whose job states the test controls.
+// Skipped when no mariadbd is installed.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs/promises');
+const fsSync = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const express = require('express');
+
+// mariadbd usually lives in /usr/sbin, which is not on a normal user's PATH.
+function findBin(name) {
+  const found = spawnSync('which', [name]).stdout.toString().trim();
+  if (found) return found;
+  return ['/usr/sbin', '/usr/local/sbin', '/usr/libexec'].map(dir => path.join(dir, name)).find(candidate => fsSync.existsSync(candidate)) || null;
+}
+const BIN = { mariadbd: findBin('mariadbd'), install: findBin('mariadb-install-db'), client: findBin('mariadb') };
+// The mariadb connector itself needs Node >= 20 (the version production runs).
+const haveMariadb = Number(process.versions.node.split('.')[0]) >= 20 && Object.values(BIN).every(Boolean);
+const SCHEMA = path.join(__dirname, '..', 'backend', 'db', 'schema.sql');
+const DB = 'abcfold_test';
+
+let tmp;
+let socket;
+let server;
+
+async function startDatabase() {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'abcfold-db-'));
+  socket = path.join(tmp, 'db.sock');
+  execFileSync(BIN.install, ['--no-defaults', `--datadir=${tmp}/data`, '--auth-root-authentication-method=normal', '--skip-test-db'], { stdio: 'ignore' });
+  server = spawn(BIN.mariadbd, ['--no-defaults', `--datadir=${tmp}/data`, `--socket=${socket}`, `--pid-file=${tmp}/db.pid`, '--skip-networking', '--innodb-buffer-pool-size=32M', '--innodb-log-file-size=8M'], { stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) {
+    if (spawnSync(BIN.client, ['--no-defaults', '-S', socket, '-uroot', '-e', 'select 1']).status === 0) break;
+    await new Promise(r => setTimeout(r, 200));
+  }
+  execFileSync(BIN.client, ['--no-defaults', '-S', socket, '-uroot', '-e', `CREATE DATABASE ${DB}`]);
+  execFileSync(BIN.client, ['--no-defaults', '-S', socket, '-uroot', DB], { input: fsSync.readFileSync(SCHEMA) });
+}
+
+function newPool() {
+  // eslint-disable-next-line global-require
+  const mariadb = require('mariadb');
+  return mariadb.createPool({ socketPath: socket, user: 'root', database: DB, connectionLimit: 8, bigIntAsNumber: true, insertIdAsNumber: true });
+}
+
+// The Slurm module as far as abcfold can see it, controllable by the test.
+function fakeSlurm() {
+  const slurm = {
+    mode: 'up',            // 'up' | 'down' (status 0) | 'noaccess' (403) | 'bad' (400)
+    nextId: 1000,
+    jobs: new Map(),       // jobId -> { token, state, exitCode, workDir, jobName }
+    violations: [],        // a job was sent while the same user already had one running
+    submissions: [],
+    finish(jobId, state = 'COMPLETED', exitCode = '0:0') {
+      const job = slurm.jobs.get(String(jobId));
+      job.state = state;
+      job.exitCode = exitCode;
+    },
+    activeOf(token) {
+      return [...slurm.jobs.values()].filter(j => j.token === token && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(j.state));
+    },
+    async callModule(token, moduleId, method, apiPath, opts = {}) {
+      assert.strictEqual(moduleId, 'slurm');
+      if (slurm.mode === 'down') return { ok: false, status: 0, data: null, error: "Module 'slurm' is not installed/active" };
+      if (apiPath === '/external/gpu-partitions') return { ok: true, status: 200, data: [{ name: 'gpu', gpusPerNode: 4 }] };
+      if (method === 'POST' && apiPath === '/external/jobs') {
+        if (slurm.mode === 'noaccess') return { ok: false, status: 403, data: {}, error: 'No Slurm access' };
+        if (slurm.mode === 'bad') return { ok: false, status: 400, data: {}, error: 'workDir is not a directory' };
+        if (slurm.activeOf(token).length > 0) slurm.violations.push(token);
+        const jobId = String(slurm.nextId++);
+        slurm.jobs.set(jobId, { token, state: 'RUNNING', exitCode: undefined, workDir: opts.body.workDir, jobName: opts.body.jobName });
+        slurm.submissions.push({ token, jobId, ...opts.body });
+        return { ok: true, status: 200, data: { jobId } };
+      }
+      const match = /^\/external\/jobs\/(\d+)$/.exec(apiPath);
+      if (method === 'GET' && match) {
+        const job = slurm.jobs.get(match[1]);
+        return { ok: true, status: 200, data: { jobId: match[1], state: job.state, reason: 'None', exitCode: job.exitCode } };
+      }
+      return { ok: false, status: 404, data: { error: 'Not found' }, error: 'Not found' };
+    }
+  };
+  return slurm;
+}
+
+// A "backend": a router on its own pool, like one process of mff-core.
+async function startBackend(slurm) {
+  const pool = newPool();
+  const coreApi = {
+    authenticateToken: (req, res, next) => {
+      const m = /^Bearer u(\d+)$/.exec(req.headers.authorization || '');
+      if (!m) return res.status(401).json({ error: 'no token' });
+      req.user = { id: Number(m[1]), username: `user${m[1]}` };
+      next();
+    },
+    requirePage: () => (req, res, next) => next(),
+    pool,
+    listUsers: async () => [{ id: 1, email: 'u1@example.org' }, { id: 2, email: 'u2@example.org' }],
+    getUserWorkspacePath: async user => ({ active: true, path: path.join(tmp, 'ws', String(user.id)), reason: null }),
+    callModule: slurm.callModule
+  };
+  // eslint-disable-next-line global-require
+  delete require.cache[require.resolve('../backend/routes/abcfoldRoutes')];
+  // eslint-disable-next-line global-require
+  const buildRouter = require('../backend/routes/abcfoldRoutes');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/abcfold', buildRouter(coreApi));
+  const httpServer = await new Promise(resolve => { const s = app.listen(0, () => resolve(s)); });
+  const base = `http://127.0.0.1:${httpServer.address().port}/api/abcfold`;
+  return {
+    base,
+    async stop() { httpServer.close(); await pool.end(); },
+    async call(user, method, route, body) {
+      return new Promise((resolve, reject) => {
+        const payload = body ? JSON.stringify(body) : null;
+        const req = http.request(`${base}${route}`, {
+          method,
+          headers: { Authorization: `Bearer u${user}`, ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) }
+        }, res => {
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try { json = JSON.parse(text); } catch (e) { json = null; }
+            resolve({ status: res.statusCode, body: json });
+          });
+        });
+        req.on('error', reject);
+        if (payload) req.write(payload);
+        req.end();
+      });
+    }
+  };
+}
+
+function jobBody(name) {
+  return { name, sequences: [{ id: 'A', type: 'protein', sequence: 'MKTAYIAKQR' }], models: ['alphafold3'], modelSeeds: [1], gpuCount: 1 };
+}
+
+async function eventually(fn, what, ms = 6000) {
+  const until = Date.now() + ms;
+  let last;
+  while (Date.now() < until) {
+    try { last = await fn(); if (last) return last; } catch (e) { last = e; }
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.fail(`timed out waiting for: ${what} (${last && last.message ? last.message : JSON.stringify(last)})`);
+}
+
+async function listOf(backend, user) {
+  const res = await backend.call(user, 'GET', '/jobs');
+  assert.strictEqual(res.status, 200);
+  return res.body;
+}
+
+const statusOf = (list, name) => list.find(j => j.name === name).status;
+
+async function resetTables() {
+  const pool = newPool();
+  await pool.query('DELETE FROM abcfold_jobs');
+  await pool.end();
+}
+
+test.before(async () => { if (haveMariadb) await startDatabase(); });
+test.after(async () => {
+  if (server) { server.kill(); await new Promise(r => setTimeout(r, 300)); }
+  if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+});
+
+const opts = { skip: !haveMariadb && 'needs Node >= 20 and a mariadbd on this machine' };
+
+test('the schema has the queue columns and they can be added to a table that already has rows', opts, async () => {
+  const pool = newPool();
+  const cols = await pool.query(
+    "SELECT COLUMN_NAME, IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'abcfold_jobs' AND COLUMN_NAME IN ('queued_at', 'run_params', 'run_name', 'failure_reason', 'exit_code')", [DB]);
+  await pool.end();
+  assert.strictEqual(cols.length, 5);
+  cols.forEach(c => assert.strictEqual(c.IS_NULLABLE, 'YES', `${c.COLUMN_NAME} must be nullable for schema diffing's ADD COLUMN`));
+});
+
+test('one job at a time per user: the first is sent at once, the rest queue first in first out', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = await backend.call(1, 'POST', '/jobs', jobBody('first'));
+    assert.strictEqual(first.status, 201);
+    assert.strictEqual(first.body.status, 'SUBMITTED');
+    assert.ok(first.body.slurm_job_id);
+
+    const second = await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    const third = await backend.call(1, 'POST', '/jobs', jobBody('third'));
+    assert.strictEqual(second.status, 201);
+    assert.strictEqual(second.body.status, 'queued');
+    assert.strictEqual(second.body.queue_position, 1);
+    assert.strictEqual(third.body.status, 'queued');
+    assert.strictEqual(third.body.queue_position, 2);
+    assert.strictEqual(slurm.submissions.length, 1, 'only one job reached Slurm');
+
+    // (the poll also re-reads the running job from Slurm, so it reads RUNNING by now)
+    const list = await listOf(backend, 1);
+    assert.deepStrictEqual(list.map(j => [j.name, j.status === 'SUBMITTED' ? 'RUNNING' : j.status, j.queue_position]).sort(),
+      [['first', 'RUNNING', null], ['second', 'queued', 1], ['third', 'queued', 2]]);
+
+    // The running job ends; the next poll sends the next job - only that one.
+    slurm.finish(first.body.slurm_job_id, 'COMPLETED');
+    await backend.call(1, 'GET', `/jobs/${first.body.id}/status`);
+    await eventually(async () => statusOf(await listOf(backend, 1), 'second') === 'SUBMITTED', 'second sent');
+    const after = await listOf(backend, 1);
+    assert.strictEqual(statusOf(after, 'third'), 'queued');
+    assert.strictEqual(after.find(j => j.name === 'third').queue_position, 1);
+    assert.strictEqual(slurm.submissions.length, 2);
+    assert.deepStrictEqual(slurm.violations, []);
+  } finally { await backend.stop(); }
+});
+
+test('a failed or cancelled running job also frees the slot, and a failure keeps its reason', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const a = (await backend.call(1, 'POST', '/jobs', jobBody('a'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('b'));
+    await backend.call(1, 'POST', '/jobs', jobBody('c'));
+    await fs.mkdir(a.output_dir, { recursive: true });
+    await fs.writeFile(path.join(a.output_dir, 'slurm.err'), 'Traceback\nValueError: boom\n');
+
+    slurm.finish(a.slurm_job_id, 'FAILED', '1:0');
+    const st = await backend.call(1, 'GET', `/jobs/${a.id}/status`);
+    assert.strictEqual(st.body.state, 'FAILED');
+    assert.match(st.body.failureReason, /ValueError: boom/);
+    await eventually(async () => statusOf(await listOf(backend, 1), 'b') === 'SUBMITTED', 'b sent after a failed');
+
+    const b = (await listOf(backend, 1)).find(j => j.name === 'b');
+    slurm.finish(b.slurm_job_id, 'CANCELLED', '0:15');
+    await backend.call(1, 'GET', `/jobs/${b.id}/status`);
+    await eventually(async () => statusOf(await listOf(backend, 1), 'c') === 'SUBMITTED', 'c sent after b cancelled');
+    assert.deepStrictEqual(slurm.violations, []);
+    const failed = (await backend.call(1, 'GET', `/jobs/${a.id}`)).body;
+    assert.match(failed.failure_reason, /ValueError: boom/);
+    assert.strictEqual(failed.exit_code, '1:0');
+  } finally { await backend.stop(); }
+});
+
+test('users do not block each other', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const u1 = await backend.call(1, 'POST', '/jobs', jobBody('u1-a'));
+    await backend.call(1, 'POST', '/jobs', jobBody('u1-b'));
+    const u2 = await backend.call(2, 'POST', '/jobs', jobBody('u2-a'));
+    assert.strictEqual(u1.body.status, 'SUBMITTED');
+    assert.strictEqual(u2.body.status, 'SUBMITTED', 'user 2 is not held up by user 1\'s running job');
+    assert.strictEqual(slurm.submissions.length, 2);
+    // user 2 cannot see or touch user 1's queue
+    assert.strictEqual((await listOf(backend, 2)).length, 1);
+    const u1b = (await listOf(backend, 1)).find(j => j.name === 'u1-b');
+    assert.strictEqual((await backend.call(2, 'POST', `/jobs/${u1b.id}/cancel`)).status, 404);
+    assert.strictEqual((await backend.call(2, 'POST', `/jobs/${u1b.id}/submit`, jobBody('hijack'))).status, 404);
+    // user 2's job ending does not send user 1's
+    slurm.finish(u2.body.slurm_job_id);
+    await backend.call(2, 'GET', `/jobs/${u2.body.id}/status`);
+    await new Promise(r => setTimeout(r, 300));
+    assert.strictEqual(statusOf(await listOf(backend, 1), 'u1-b'), 'queued');
+  } finally { await backend.stop(); }
+});
+
+test('a queued job can be cancelled (the ones behind move up) and edited (it keeps its place)', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    await backend.call(1, 'POST', '/jobs', jobBody('running'));
+    const q1 = (await backend.call(1, 'POST', '/jobs', jobBody('q1'))).body;
+    const q2 = (await backend.call(1, 'POST', '/jobs', jobBody('q2'))).body;
+    const q3 = (await backend.call(1, 'POST', '/jobs', jobBody('q3'))).body;
+
+    // edit q2: new name, still queued, still between q1 and q3
+    const edited = await backend.call(1, 'POST', `/jobs/${q2.id}/submit`, jobBody('q2 edited'));
+    assert.strictEqual(edited.status, 200);
+    assert.strictEqual(edited.body.status, 'queued');
+    assert.strictEqual(edited.body.queue_position, 2);
+    assert.strictEqual(edited.body.name, 'q2 edited');
+    assert.strictEqual(edited.body.run_name, 'q2_edited');
+    assert.strictEqual(JSON.parse(edited.body.run_params).name, 'q2 edited');
+
+    // cancel q1: q2 moves up
+    const cancelled = await backend.call(1, 'POST', `/jobs/${q1.id}/cancel`);
+    assert.strictEqual(cancelled.status, 200);
+    assert.strictEqual(cancelled.body.status, 'CANCELLED');
+    assert.strictEqual(cancelled.body.queued_at, null);
+    const list = await listOf(backend, 1);
+    assert.strictEqual(list.find(j => j.id === q2.id).queue_position, 1);
+    assert.strictEqual(list.find(j => j.id === q3.id).queue_position, 2);
+    assert.strictEqual(slurm.submissions.length, 1, 'cancelling sent nothing');
+
+    // a cancelled job is a finished one: it can be put back at the end
+    const requeued = await backend.call(1, 'POST', `/jobs/${q1.id}/submit`, jobBody('q1'));
+    assert.strictEqual(requeued.body.status, 'queued');
+    assert.strictEqual(requeued.body.queue_position, 3);
+
+    // not queued any more -> cannot cancel; running -> cannot edit
+    const running = list.find(j => j.name === 'running');
+    assert.strictEqual((await backend.call(1, 'POST', `/jobs/${running.id}/cancel`)).status, 409);
+    assert.strictEqual((await backend.call(1, 'POST', `/jobs/${running.id}/submit`, jobBody('x'))).status, 409);
+  } finally { await backend.stop(); }
+});
+
+test('a job sent later (by another request) is written out from the stored parameters', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    const queued = (await backend.call(1, 'POST', '/jobs', jobBody('my test'))).body;
+    assert.strictEqual(queued.status, 'queued');
+    slurm.finish(first.slurm_job_id);
+    await backend.call(1, 'GET', `/jobs/${first.id}/status`);
+    await eventually(async () => statusOf(await listOf(backend, 1), 'my test') === 'SUBMITTED', 'queued job sent');
+    const sent = (await backend.call(1, 'GET', `/jobs/${queued.id}`)).body;
+    const params = JSON.parse(await fs.readFile(path.join(sent.output_dir, 'job.json'), 'utf8'));
+    assert.strictEqual(params.name, 'my test');
+    assert.deepStrictEqual(params.models, ['alphafold3']);
+    assert.ok(fsSync.existsSync(path.join(sent.output_dir, 'submit.sh')));
+    const input = JSON.parse(await fs.readFile(path.join(sent.output_dir, sent.input_json_filename), 'utf8'));
+    assert.strictEqual(input.name, 'my_test');
+    assert.strictEqual(slurm.submissions.at(-1).jobName, 'my_test');
+    assert.strictEqual(sent.queued_at, null);
+  } finally { await backend.stop(); }
+});
+
+test('the queue survives a backend restart', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  let backend = await startBackend(slurm);
+  const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+  await backend.call(1, 'POST', '/jobs', jobBody('second'));
+  await backend.call(1, 'POST', '/jobs', jobBody('third'));
+  await backend.stop(); // "restart": every in-memory thing is gone, only the database remains
+
+  backend = await startBackend(slurm);
+  try {
+    let list = await listOf(backend, 1);
+    assert.deepStrictEqual(list.map(j => [j.name, j.queue_position]).sort(), [['first', null], ['second', 1], ['third', 2]]);
+    // still running: nothing is sent, however often it is polled
+    await Promise.all([1, 2, 3].map(() => listOf(backend, 1)));
+    await new Promise(r => setTimeout(r, 200));
+    assert.strictEqual(slurm.submissions.length, 1);
+    // it ended while the backend was down: the first poll afterwards notices and sends the next
+    slurm.finish(first.slurm_job_id);
+    await listOf(backend, 1);
+    await backend.call(1, 'GET', `/jobs/${first.id}/status`);
+    await eventually(async () => statusOf(await listOf(backend, 1), 'second') === 'SUBMITTED', 'second sent after restart');
+    list = await listOf(backend, 1);
+    assert.strictEqual(statusOf(list, 'third'), 'queued');
+    assert.deepStrictEqual(slurm.violations, []);
+  } finally { await backend.stop(); }
+});
+
+test('many simultaneous requests send the next job exactly once', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    for (const n of ['a', 'b', 'c']) await backend.call(1, 'POST', '/jobs', jobBody(n));
+    slurm.finish(first.slurm_job_id);
+    await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? backend.call(1, 'GET', `/jobs/${first.id}/status`) : backend.call(1, 'GET', '/jobs'))));
+    await eventually(async () => slurm.submissions.length >= 2, 'a sent');
+    await new Promise(r => setTimeout(r, 500));
+    assert.strictEqual(slurm.submissions.length, 2, 'exactly one more job was sent');
+    assert.deepStrictEqual(slurm.violations, []);
+    const list = await listOf(backend, 1);
+    assert.strictEqual(list.filter(j => j.status === 'queued').length, 2);
+  } finally { await backend.stop(); }
+});
+
+test('Slurm down or refusing: the job stays queued, first in line, with the reason - and goes out once Slurm is back', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.mode = 'down';
+    const job = await backend.call(1, 'POST', '/jobs', jobBody('waits'));
+    assert.strictEqual(job.status, 201);
+    assert.strictEqual(job.body.status, 'queued');
+    assert.match(job.body.failure_reason, /Waiting to be sent to Slurm/);
+    slurm.mode = 'noaccess';
+    await listOf(backend, 1);
+    await new Promise(r => setTimeout(r, 300));
+    const stillQueued = (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body;
+    assert.strictEqual(stillQueued.status, 'queued');
+    assert.match(stillQueued.failure_reason, /No Slurm access/);
+    slurm.mode = 'up';
+    await backend.call(1, 'GET', `/jobs/${job.body.id}`);
+    await eventually(async () => (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body.status === 'SUBMITTED', 'sent once slurm is back');
+    const sent = (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body;
+    assert.strictEqual(sent.failure_reason, null);
+  } finally { await backend.stop(); }
+});
+
+test('Slurm unreachable while checking the running job: nothing is sent', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    slurm.mode = 'down';
+    await listOf(backend, 1);
+    await new Promise(r => setTimeout(r, 400));
+    slurm.mode = 'up';
+    assert.strictEqual(slurm.submissions.length, 1);
+    assert.strictEqual(statusOf(await listOf(backend, 1), 'second'), 'queued');
+  } finally { await backend.stop(); }
+});
+
+test('a job Slurm rejects as invalid becomes a failed draft and does not block the ones behind it', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.mode = 'bad';
+    const bad = await backend.call(1, 'POST', '/jobs', jobBody('bad one'));
+    assert.strictEqual(bad.status, 502);
+    assert.strictEqual(bad.body.job.status, 'draft');
+    assert.match(bad.body.job.failure_reason, /workDir is not a directory/);
+    slurm.mode = 'up';
+    const next = await backend.call(1, 'POST', '/jobs', jobBody('good one'));
+    assert.strictEqual(next.body.status, 'SUBMITTED', 'a draft does not hold the slot');
+    // and the draft can be put back in the queue
+    const again = await backend.call(1, 'POST', `/jobs/${bad.body.job.id}/submit`, jobBody('bad one'));
+    assert.strictEqual(again.body.status, 'queued');
+  } finally { await backend.stop(); }
+});
