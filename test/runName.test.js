@@ -1,6 +1,7 @@
-// AlphaFold 3 names its output folder after a sanitised form of the input
-// JSON's "name" (lower-case, spaces to "_", only a-z 0-9 _ - . kept), while
-// ABCFold searches output/ for the raw name. The module therefore writes the
+// AlphaFold 3 (the copy this cluster runs, v3.0.2) names its output folder
+// after a sanitised form of the input JSON's "name" (spaces to "_", only
+// A-Z a-z 0-9 _ - . kept, case preserved), while ABCFold searches output/ for
+// the raw name (case-insensitive regex). The module therefore writes the
 // sanitised name into the input JSON. These cases are the ones that bit
 // (a space: "my test") plus the other characters AF3 rewrites or drops.
 const test = require('node:test');
@@ -8,20 +9,21 @@ const assert = require('node:assert');
 const { sanitiseRunName, resolveRunName } = require('../backend/services/runName');
 const { buildAf3Input } = require('../backend/services/af3InputBuilder');
 
-const SAFE = /^[a-z0-9_.-]+$/;
+const SAFE = /^[A-Za-z0-9_.-]+$/;
 
 test('the production case: a name with a space', () => {
   assert.strictEqual(sanitiseRunName('my test'), 'my_test');
 });
 
-test('upper case is lowered, several spaces each become an underscore', () => {
-  assert.strictEqual(sanitiseRunName('My  Complex A'), 'my__complex_a');
+test('case is preserved (as AF3 3.0.2 does), several spaces each become an underscore', () => {
+  assert.strictEqual(sanitiseRunName('My  Complex A'), 'My__Complex_A');
+  assert.strictEqual(sanitiseRunName('Prot1'), 'Prot1');
 });
 
 test('slashes and backslashes are dropped, never kept as path parts', () => {
   assert.strictEqual(sanitiseRunName('a/b'), 'ab');
   assert.strictEqual(sanitiseRunName('../etc/passwd'), '..etcpasswd');
-  assert.strictEqual(sanitiseRunName('C:\\temp\\x'), 'ctempx');
+  assert.strictEqual(sanitiseRunName('C:\\temp\\x'), 'Ctempx');
 });
 
 test('brackets, quotes and other punctuation are dropped', () => {
@@ -35,13 +37,26 @@ test('underscore, hyphen and dot are kept', () => {
 });
 
 test('non-ASCII letters and symbols are dropped, ASCII around them stays', () => {
-  assert.strictEqual(sanitiseRunName('Protéine β-sheet'), 'protine_-sheet');
+  assert.strictEqual(sanitiseRunName('Protéine β-sheet'), 'Protine_-sheet');
   assert.strictEqual(sanitiseRunName('蛋白质 complex'), '_complex');
   assert.strictEqual(sanitiseRunName('naïve 🙂 test'), 'nave__test');
 });
 
 test('tabs, newlines and control characters are dropped (only a plain space becomes _)', () => {
   assert.strictEqual(sanitiseRunName('a\tb\nc\u0000d'), 'abcd');
+});
+
+test("ABCFold's own search (unescaped, case-insensitive ^name.*) finds AF3's folder for the cleaned name", () => {
+  // abcfold.py: re.compile(f"^{name}.*", re.IGNORECASE) over output/*; AF3's
+  // folder for a job is sanitised_name, i.e. exactly the cleaned name.
+  const typedNames = ['my test', 'Prot1', 'complex [v2] (final)', 'a+b?c', 'p53 / mdm2*', 'x.y-z_1'];
+  typedNames.forEach(typed => {
+    const runName = resolveRunName(typed, 1);
+    const folder = runName;
+    assert.ok(new RegExp(`^${runName}.*`, 'i').test(folder), `search for ${runName} misses folder ${folder}`);
+  });
+  // ...and the raw name was the problem:
+  assert.ok(!new RegExp('^my test.*', 'i').test('my_test'));
 });
 
 test('the result only ever holds characters AF3 keeps', () => {
