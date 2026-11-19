@@ -10,34 +10,18 @@ const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
 const { resolveRunName, archiveBaseName } = require('../services/runName');
-const { describeFailure } = require('../services/failureReason');
 const { zipStream, listZipEntries } = require('../services/zipStream');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
-const { createStore, withOwnerLock, advanceQueue } = require('../services/jobQueue');
+const { createStore, withOwnerLock } = require('../services/jobQueue');
+const { requestActor, refreshJobStatus, advanceForActor } = require('../services/queueWorker');
 const { Readable } = require('stream');
 
-// Fixed filename the Slurm module requires inside workDir before it will
-// submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
-// side - not this module's choice, see docs/MFF-Module-SLURM_slurm-config.md).
-const SUBMIT_SCRIPT_FILENAME = 'submit.sh';
 // Relative subfolder (inside workDir) the abcfold CLI itself writes its
 // predicted structures into - just an argument to `abcfold`, unrelated to
 // workDir's own existence, which the Slurm module already requires.
 const ABCFOLD_OUTPUT_SUBDIR = 'output';
-// Snapshot of the exact Run tab fields a job was (re)submitted with -
-// written into workDir alongside submit.sh/the input JSON on every real
-// submit attempt (see submitJobToSlurm()), purely as a plain file this
-// module already owns writing into its own job folder. Lets ResultsTab.js's
-// Resubmit/Clone actions restore a job's own parameters back into the Run
-// tab later - deliberately NOT a database column (this module's own DB
-// schema is a bigger, riskier surface to change than a file only this
-// module ever reads/writes) and NOT reconstructed by parsing the AF3 input
-// JSON or the abcfold command string back apart (both are one-way, lossy
-// translations of these same fields - see af3InputBuilder.js/
-// abcfoldCommandBuilder.js - re-deriving from them would be guesswork).
-const JOB_PARAMS_FILENAME = 'job.json';
 // The Run tab fields that fully describe a job, independent of any
 // generated artifact (AF3 input JSON, abcfold command, sbatch script) -
 // exactly what RunTab.js's own buildPayload() sends. Whitelisted (not
@@ -198,7 +182,7 @@ async function getRequestContext(coreApi, req) {
 // partitions list and the partition pick's accuracy - it never blocks
 // job creation, since default_partition always provides a real value.
 async function resolveClusterResources(coreApi, req, settings, gpuCount) {
-  const partitionsResult = await slurmClient.listGpuPartitions(coreApi, req.headers.authorization);
+  const partitionsResult = await slurmClient.listGpuPartitions(slurmClient.asCaller(coreApi, req.headers.authorization));
   // Array.isArray guard: slurmClient.js hard-codes [] on a failed call, but
   // a "successful" (2xx) response with an unexpected body shape from the
   // Slurm module is still possible - without this guard that shape would
@@ -348,127 +332,12 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   return { error: null, name, runName, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
 }
 
-// Shared by POST /jobs (the one automatic attempt right after creation) and
-// POST /jobs/:id/submit (resubmit, reusing the same job's own workDir) -
-// writes this job's submit.sh + input JSON + job.json onto disk at its own
-// workDir (job.output_dir), then hands workDir to the Slurm module for real
-// submission. job.sbatch_script/job.input_json are whatever the caller
-// already resolved (and saved to the row) before calling this - a plain
-// create writes freshly generated ones, a resubmit writes freshly
-// regenerated ones from the (possibly edited) Run tab fields it was called
-// with. The Slurm module never touches the filesystem itself
-// (docs/MFF-Module-SLURM_slurm-config.md) - workDir must already exist
-// with those files in place before it's called, so that's this module's
-// job, not core's or the Slurm module's.
-async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
-  const workspace = await coreApi.getUserWorkspacePath(req.user);
-  if (!workspace.active) {
-    return { success: false, status: 503, error: 'Workspace storage is not available for this user.', retryable: false };
-  }
-
-  try {
-    // A resubmit reuses this same job's workDir - wipe it clean first, so
-    // nothing an earlier attempt left behind (old slurm.out/err, the
-    // abcfold CLI's own output/ subfolder, an old job.json) survives into
-    // this attempt. Safe on a brand-new job too: removing a path that
-    // doesn't exist yet is a no-op with force:true.
-    await fs.rm(job.output_dir, { recursive: true, force: true });
-    await fs.mkdir(job.output_dir, { recursive: true });
-    await fs.writeFile(path.join(job.output_dir, SUBMIT_SCRIPT_FILENAME), job.sbatch_script, 'utf8');
-    await fs.writeFile(path.join(job.output_dir, job.input_json_filename), job.input_json, 'utf8');
-    await fs.writeFile(path.join(job.output_dir, JOB_PARAMS_FILENAME), JSON.stringify(runParams, null, 2), 'utf8');
-  } catch (fsErr) {
-    return { success: false, status: 502, error: fsErr.message, retryable: false };
-  }
-
-  const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
-    workDir: job.output_dir,
-    jobName: job.run_name || resolveRunName(job.name, job.job_number)
-  });
-  if (!result.success) {
-    // Slurm not reachable / refusing this user for now (0, 403, 5xx): worth
-    // trying again later, the job keeps its place in the queue. Anything
-    // else (a 4xx about this job itself) will not get better by waiting.
-    const retryable = result.status === 0 || result.status === 403 || result.status >= 500;
-    return { success: false, status: result.status || 502, error: result.error, retryable };
-  }
-
-  await conn.query(
-    'UPDATE abcfold_jobs SET status = ?, slurm_job_id = ?, queued_at = NULL, failure_reason = NULL, exit_code = NULL WHERE id = ?',
-    ['SUBMITTED', result.jobId, job.id]
-  );
-  const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
-  return { success: true, job: updated[0] };
-}
-
-// Stores (or, with null, clears) why a job failed - what the app shows
-// instead of a bare FAILED. Capped well under the TEXT column.
-async function recordFailure(conn, jobId, reason, exitCode) {
-  await conn.query(
-    'UPDATE abcfold_jobs SET failure_reason = ?, exit_code = ? WHERE id = ?',
-    [reason ? String(reason).slice(-4000) : null, exitCode === undefined ? null : exitCode, jobId]
-  );
-}
-
-// Re-reads one job that is with Slurm and stores what came back: its state,
-// and - for one that ended badly - why (see services/failureReason.js). Used
-// by the status route and by the queue, which has to know whether a user's
-// running job has ended before it sends their next one.
-async function refreshJobStatus(coreApi, req, conn, job) {
-  const result = await slurmClient.getJobStatus(coreApi, req.headers.authorization, job.slurm_job_id);
-  if (!result.success) return { success: false, status: result.status, error: result.error };
-
-  await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
-
-  // A job that ended badly (anything terminal except COMPLETED) gets its
-  // reason stored: the last lines of its slurm.err plus Slurm's exit
-  // code, so the app can say why instead of a bare FAILED. Worked out
-  // again on every refresh of a finished job (cheap - one small read off
-  // the end of slurm.err) rather than once, so a slurm.err that was not
-  // flushed yet the first time still ends up quoted; only written when
-  // it changed.
-  let failure = null;
-  if (TERMINAL_STATES.includes(result.state) && result.state !== 'COMPLETED') {
-    failure = await describeFailure(job.output_dir, result);
-    if (failure.reason !== job.failure_reason || failure.exitCode !== job.exit_code) {
-      await recordFailure(conn, job.id, failure.reason, failure.exitCode);
-    }
-  } else if (job.failure_reason || job.exit_code) {
-    await recordFailure(conn, job.id, null, null);
-  }
-  return { success: true, state: result.state, result, failure };
-}
-
-// Sends one queued job to Slurm (called by the queue, which has already made
-// sure none of the user's other jobs is running). The run parameters come
-// from the row (run_params) - the request that created the job is long gone.
-async function sendQueuedJob(coreApi, req, conn, job) {
-  let params = {};
-  try {
-    params = job.run_params ? JSON.parse(job.run_params) : {};
-  } catch (parseErr) {
-    params = {};
-  }
-  const sent = await submitJobToSlurm(coreApi, req, conn, job, params);
-  if (sent.success) return { success: true };
-  if (sent.retryable) {
-    // Stays queued, first in line; the reason is shown on the job.
-    await recordFailure(conn, job.id, `Waiting to be sent to Slurm: ${sent.error}`, null);
-    return { success: false, retryable: true, error: sent.error };
-  }
-  await conn.query("UPDATE abcfold_jobs SET status = 'draft', queued_at = NULL WHERE id = ?", [job.id]);
-  await recordFailure(conn, job.id, `Failed to submit to Slurm: ${sent.error}`, null);
-  return { success: false, retryable: false, error: sent.error, status: sent.status };
-}
-
-// Sends the next queued job of the calling user, if their running one is done.
+// Sending jobs to Slurm, refreshing their state and advancing the per-user
+// queue live in services/queueWorker.js: the same code runs here, inside a
+// user's own request, and from the module's own timer with no request at all
+// (services/queueTicker.js).
 function advanceUserQueue(coreApi, req, conn) {
-  return advanceQueue({
-    store: createStore(conn),
-    ownerId: req.user.id,
-    refreshActive: job => refreshJobStatus(coreApi, req, conn, job),
-    send: job => sendQueuedJob(coreApi, req, conn, job)
-  });
+  return advanceForActor(requestActor(coreApi, req), conn);
 }
 
 // The same, after the response has gone out, on a connection of its own - for
@@ -859,7 +728,7 @@ module.exports = function buildRouter(coreApi) {
       const job = jobRows[0];
       if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
-      const refreshed = await refreshJobStatus(coreApi, req, conn, job);
+      const refreshed = await refreshJobStatus(requestActor(coreApi, req), conn, job);
       if (!refreshed.success) {
         return res.status(refreshed.status || 502).json({ error: 'Failed to fetch job status', message: refreshed.error });
       }

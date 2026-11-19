@@ -55,6 +55,7 @@ function fakeSlurm() {
     jobs: new Map(),       // jobId -> { token, state, exitCode, workDir, jobName }
     violations: [],        // a job was sent while the same user already had one running
     submissions: [],
+    refused: new Map(),    // userId -> reason core gives for refusing to act for them
     finish(jobId, state = 'COMPLETED', exitCode = '0:0') {
       const job = slurm.jobs.get(String(jobId));
       job.state = state;
@@ -88,7 +89,7 @@ function fakeSlurm() {
 }
 
 // A "backend": a router on its own pool, like one process of mff-core.
-async function startBackend(slurm) {
+async function startBackend(slurm, { background = true } = {}) {
   const pool = newPool();
   const coreApi = {
     authenticateToken: (req, res, next) => {
@@ -103,6 +104,18 @@ async function startBackend(slurm) {
     getUserWorkspacePath: async user => ({ active: true, path: path.join(tmp, 'ws', String(user.id)), reason: null }),
     callModule: slurm.callModule
   };
+  // What core v0.1.193 adds: acting for a user with no request (manifest
+  // "actsAsUsers"). slurm.refused maps a user id to core's refusal reason.
+  if (background) {
+    coreApi.callModuleAsUser = async (userId, moduleId, method, apiPath, o) => {
+      if (slurm.refused.has(userId)) return { ok: false, status: 0, data: null, error: `refused: ${slurm.refused.get(userId)}`, refused: true, reason: slurm.refused.get(userId) };
+      return slurm.callModule(`Bearer u${userId}`, moduleId, method, apiPath, o);
+    };
+    coreApi.getUserWorkspacePathForUserId = async userId => {
+      if (slurm.refused.has(userId)) return { active: false, path: null, reason: 'forbidden' };
+      return { active: true, path: path.join(tmp, 'ws', String(userId)), reason: null };
+    };
+  }
   // eslint-disable-next-line global-require
   delete require.cache[require.resolve('../backend/routes/abcfoldRoutes')];
   // eslint-disable-next-line global-require
@@ -112,10 +125,17 @@ async function startBackend(slurm) {
   app.use('/api/abcfold', buildRouter(coreApi));
   const httpServer = await new Promise(resolve => { const s = app.listen(0, () => resolve(s)); });
   const base = `http://127.0.0.1:${httpServer.address().port}/api/abcfold`;
+  const queueTicker = require('../backend/services/queueTicker'); // eslint-disable-line global-require
   return {
     base,
-    async stop() { httpServer.close(); await pool.end(); },
+    coreApi,
+    requests: 0,
+    ticker: queueTicker.createQueueTicker(coreApi, { intervalMs: 80, firstDelayMs: 20, log: { log() {}, warn() {}, error() {} } }),
+    async stop() { this.ticker.stop(); httpServer.close(); await pool.end(); },
+    // the database as it is, without making the app do anything
+    async rows() { return pool.query('SELECT id, owner_id, name, status, failure_reason, exit_code, slurm_job_id FROM abcfold_jobs ORDER BY id'); },
     async call(user, method, route, body) {
+      this.requests += 1;
       return new Promise((resolve, reject) => {
         const payload = body ? JSON.stringify(body) : null;
         const req = http.request(`${base}${route}`, {
@@ -439,5 +459,208 @@ test('a job Slurm rejects as invalid becomes a failed draft and does not block t
     // and the draft can be put back in the queue
     const again = await backend.call(1, 'POST', `/jobs/${bad.body.job.id}/submit`, jobBody('bad one'));
     assert.strictEqual(again.body.status, 'queued');
+  } finally { await backend.stop(); }
+});
+
+// ---- the queue moves on with no browser open (queueTicker.js) ---------------
+
+const byName = (rows, name) => rows.find(r => r.name === name);
+
+test('background: the next job is sent when the running one ends, with no request at all', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    await backend.call(1, 'POST', '/jobs', jobBody('third'));
+    const requestsBefore = backend.requests;
+
+    // still running: a tick sends nothing
+    assert.deepStrictEqual((await backend.ticker.tick()).outcomes, { blocked: 1 });
+    assert.strictEqual(slurm.submissions.length, 1);
+
+    // it ends; nobody opens anything; one tick later the second is with Slurm
+    slurm.finish(first.slurm_job_id);
+    assert.deepStrictEqual((await backend.ticker.tick()).outcomes, { sent: 1 });
+    let rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'first').status, 'COMPLETED');
+    assert.strictEqual(byName(rows, 'second').status, 'SUBMITTED');
+    assert.strictEqual(byName(rows, 'third').status, 'queued');
+
+    // one at a time: the third waits for the second, however many ticks pass
+    await backend.ticker.tick(); await backend.ticker.tick();
+    assert.strictEqual(slurm.submissions.length, 2);
+    slurm.finish(byName(rows, 'second').slurm_job_id);
+    await backend.ticker.tick();
+    rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'third').status, 'SUBMITTED');
+    assert.deepStrictEqual(slurm.violations, []);
+    assert.strictEqual(backend.requests, requestsBefore, 'no HTTP request was needed');
+    // and with nothing left queued a tick has nothing to do
+    assert.deepStrictEqual((await backend.ticker.tick()).users, 0);
+  } finally { await backend.stop(); }
+});
+
+test('background: it also runs on its own timer', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    backend.ticker.start();
+    slurm.finish(first.slurm_job_id);
+    await eventually(async () => byName(await backend.rows(), 'second').status === 'SUBMITTED', 'second sent by the timer');
+  } finally { await backend.stop(); }
+});
+
+test('background: a failed running job frees the slot too, and its reason is kept', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id, 'FAILED', '1:0');
+    await backend.ticker.tick();
+    const rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'second').status, 'SUBMITTED');
+    assert.strictEqual(byName(rows, 'first').status, 'FAILED');
+    assert.strictEqual(byName(rows, 'first').exit_code, '1:0');
+    assert.match(byName(rows, 'first').failure_reason, /FAILED/);
+  } finally { await backend.stop(); }
+});
+
+test('background: users do not block each other, each keeps to one job', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const a1 = (await backend.call(1, 'POST', '/jobs', jobBody('a1'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('a2'));
+    await backend.call(2, 'POST', '/jobs', jobBody('b1'));
+    const b2 = (await backend.call(2, 'POST', '/jobs', jobBody('b2'))).body;
+    assert.strictEqual(b2.status, 'queued');
+    slurm.finish(a1.slurm_job_id);
+    await backend.ticker.tick();
+    let rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'a2').status, 'SUBMITTED');
+    assert.strictEqual(byName(rows, 'b2').status, 'queued', 'user 2 is still running b1');
+    slurm.finish(byName(rows, 'b1').slurm_job_id);
+    await backend.ticker.tick();
+    rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'b2').status, 'SUBMITTED');
+    assert.deepStrictEqual(slurm.violations, []);
+  } finally { await backend.stop(); }
+});
+
+test('background: a user core refuses (disabled, lost access) is skipped and the others still move; they go on when allowed again', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const a1 = (await backend.call(1, 'POST', '/jobs', jobBody('a1'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('a2'));
+    const b1 = (await backend.call(2, 'POST', '/jobs', jobBody('b1'))).body;
+    await backend.call(2, 'POST', '/jobs', jobBody('b2'));
+    slurm.finish(a1.slurm_job_id);
+    slurm.finish(b1.slurm_job_id);
+    slurm.refused.set(1, 'no_access');
+    await backend.ticker.tick();
+    let rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'b2').status, 'SUBMITTED', 'the other user is not held up');
+    assert.strictEqual(byName(rows, 'a2').status, 'queued', 'the refused user keeps their place');
+    slurm.refused.delete(1);
+    await backend.ticker.tick();
+    rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'a2').status, 'SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
+test('background: a user refused only when sending (workspace) keeps the job queued, not failed', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    // the status check goes through, then core refuses the workspace lookup
+    const original = backend.coreApi.getUserWorkspacePathForUserId;
+    backend.coreApi.getUserWorkspacePathForUserId = async () => ({ active: false, path: null, reason: 'forbidden' });
+    await backend.ticker.tick();
+    let rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'second').status, 'queued');
+    assert.match(byName(rows, 'second').failure_reason, /Waiting to be sent/);
+    backend.coreApi.getUserWorkspacePathForUserId = original;
+    await backend.ticker.tick();
+    rows = await backend.rows();
+    assert.strictEqual(byName(rows, 'second').status, 'SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
+test('background: Slurm down just waits for the next tick', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    slurm.mode = 'down';
+    await backend.ticker.tick();
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'queued');
+    slurm.mode = 'up';
+    await backend.ticker.tick();
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
+test('background: ticks never overlap, and two backend processes send a job once', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const one = await startBackend(slurm);
+  const two = await startBackend(slurm);
+  try {
+    const first = (await one.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    for (const n of ['a', 'b', 'c']) await one.call(1, 'POST', '/jobs', jobBody(n));
+    slurm.finish(first.slurm_job_id);
+    const results = await Promise.all([one.ticker.tick(), one.ticker.tick(), two.ticker.tick(), two.ticker.tick()]);
+    assert.strictEqual(results.filter(r => r.skipped === 'busy').length, 2, 'a tick that finds another running steps aside');
+    await one.ticker.tick();
+    assert.strictEqual(slurm.submissions.length, 2, 'exactly one more job was sent');
+    assert.deepStrictEqual(slurm.violations, []);
+  } finally { await one.stop(); await two.stop(); }
+});
+
+test('background: restart - the queue is picked up from the database by the new process', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  let backend = await startBackend(slurm);
+  const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+  await backend.call(1, 'POST', '/jobs', jobBody('second'));
+  await backend.stop();
+  slurm.finish(first.slurm_job_id); // ended while the backend was down
+  backend = await startBackend(slurm);
+  try {
+    await backend.ticker.tick();
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
+test('background: a core that cannot act for users yet changes nothing and does not throw', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm, { background: false });
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    assert.deepStrictEqual(await backend.ticker.tick(), { skipped: 'unsupported' });
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'queued');
+    // ... and the request-driven way still works
+    await backend.call(1, 'GET', '/jobs');
+    await eventually(async () => byName(await backend.rows(), 'second').status === 'SUBMITTED', 'sent by the user\'s own request');
   } finally { await backend.stop(); }
 });

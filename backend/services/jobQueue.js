@@ -6,12 +6,13 @@
 // Why it works the way it does:
 // - The queue IS the abcfold_jobs table (status 'queued' + queued_at), so it
 //   survives a backend restart by construction - nothing lives in memory.
-// - Sending a job needs that user's own bearer token (coreApi.callModule) and
-//   request context (coreApi.getUserWorkspacePath), neither of which exists
-//   outside one of their requests. So the queue is advanced from the user's
-//   own requests - creating/editing/cancelling a job, the job list, a status
-//   refresh - never by a timer with no identity. The Results tab polls while
-//   anything is queued or running, so an open tab keeps it moving.
+// - The queue is advanced from two places that run the same code
+//   (queueWorker.js): the user's own requests (creating/editing/cancelling a
+//   job, the job list, a status refresh) for a quick reaction, and the
+//   module's own timer (queueTicker.js) which acts for each user through
+//   core's callModuleAsUser - so the next job goes out when the running one
+//   ends whether or not any browser is open. Against a core without that
+//   (older than v0.1.193) only the requests advance it.
 // - Everything that changes a user's queue (sending, editing, cancelling)
 //   holds that user's lock (MariaDB GET_LOCK, named per database and owner),
 //   so two requests - or two backend processes - can never both send "the

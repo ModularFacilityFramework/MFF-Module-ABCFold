@@ -751,8 +751,8 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
             <strong>Queued{selectedJob.queue_position ? ` — place ${selectedJob.queue_position} in your queue` : ''}</strong>
             <p className={styles.hint}>
               Only one of your jobs is with Slurm at a time. This one is sent automatically, oldest first, once
-              the job before it has ended — this happens while ABCFold is open in your browser, so
-              keep this page open. You can edit or cancel it until it is sent.
+              the job before it has ended, even if you have closed ABCFold or your browser. You can edit
+              or cancel it until it is sent.
             </p>
             {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
           </div>

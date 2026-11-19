@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.94",
+  "version": "0.1.95",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -26,6 +26,7 @@
   "requires": [
     "slurm"
   ],
+  "actsAsUsers": true,
   "publicRoutes": [
     {
       "method": "GET",
