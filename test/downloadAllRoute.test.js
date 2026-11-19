@@ -27,9 +27,15 @@ async function setup() {
   const job22 = path.join(dir, 'J2');
   await fs.mkdir(job22);
   await fs.writeFile(path.join(job22, 'secret.txt'), 'other user');
+  const job33 = path.join(dir, 'J3');
+  await fs.mkdir(job33);
+  await fs.writeFile(path.join(job33, 'submit.sh'), 'sbatch');
   const jobs = [
     { id: 11, owner_id: 1, job_number: 1, name: 'my test', run_name: 'my_test', output_dir: job11 },
-    { id: 22, owner_id: 2, job_number: 1, name: 'other', run_name: 'other', output_dir: job22 }
+    { id: 22, owner_id: 2, job_number: 1, name: 'other', run_name: 'other', output_dir: job22 },
+    // created before run_name existed: run_name is NULL
+    { id: 33, owner_id: 1, job_number: 3, name: 'my test', run_name: null, output_dir: job33 },
+    { id: 44, owner_id: 1, job_number: 4, name: null, run_name: null, output_dir: job33 }
   ];
   const pagesDenied = new Set();
   const coreApi = {
@@ -149,6 +155,28 @@ test('a job with no files yet is a clear 404, not an empty archive', async () =>
     await fs.rm(path.join(dir, 'J2'), { recursive: true });
     const res = await request('GET', `${base}/jobs/22/download-all/${mintDownloadTicket(22)}`);
     assert.strictEqual(res.status, 404);
+  } finally {
+    server.close();
+    await fs.rm(dir, { recursive: true });
+  }
+});
+
+test('a job whose run_name is NULL still downloads as J<number>-<its own name>.zip, and J<number> when it has no name', async () => {
+  const { dir, base, server } = await setup();
+  try {
+    const old = await request('HEAD', `${base}/jobs/33/download-all/${mintDownloadTicket(33)}`);
+    assert.strictEqual(old.status, 200);
+    assert.strictEqual(old.headers['content-disposition'], 'attachment; filename="J3-my_test.zip"');
+    const nameless = await request('HEAD', `${base}/jobs/44/download-all/${mintDownloadTicket(44)}`);
+    assert.strictEqual(nameless.headers['content-disposition'], 'attachment; filename="J4.zip"');
+    // and the top folder inside the archive carries the same name
+    if (havePython) {
+      const got = await request('GET', `${base}/jobs/33/download-all/${mintDownloadTicket(33)}`);
+      const file = path.join(dir, 'old.zip');
+      await fs.writeFile(file, got.body);
+      const names = JSON.parse(execFileSync('python3', ['-c', 'import sys,zipfile,json; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))', file], { encoding: 'utf8' }));
+      assert.deepStrictEqual(names, ['J3-my_test/submit.sh']);
+    }
   } finally {
     server.close();
     await fs.rm(dir, { recursive: true });

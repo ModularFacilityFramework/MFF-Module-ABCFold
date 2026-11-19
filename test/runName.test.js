@@ -6,7 +6,7 @@
 // (a space: "my test") plus the other characters AF3 rewrites or drops.
 const test = require('node:test');
 const assert = require('node:assert');
-const { sanitiseRunName, resolveRunName } = require('../backend/services/runName');
+const { sanitiseRunName, resolveRunName, archiveBaseName } = require('../backend/services/runName');
 const { buildAf3Input } = require('../backend/services/af3InputBuilder');
 
 const SAFE = /^[A-Za-z0-9_.-]+$/;
@@ -103,4 +103,27 @@ test('the input JSON ABCFold receives carries the cleaned name, not the typed on
   assert.strictEqual(input.name, 'my_test');
   assert.notStrictEqual(input.name, typed);
   assert.strictEqual(input.dialect, 'alphafold3');
+});
+
+test('the download is named after the job number and the user\'s own name (J5-my_test), not run_name', () => {
+  assert.strictEqual(archiveBaseName({ id: 50, job_number: 5, name: 'my test', run_name: 'my_test' }), 'J5-my_test');
+  // run_name NULL (jobs created before it existed): same result
+  assert.strictEqual(archiveBaseName({ id: 50, job_number: 5, name: 'my test', run_name: null }), 'J5-my_test');
+  assert.strictEqual(archiveBaseName({ id: 50, job_number: 5, name: 'my test' }), 'J5-my_test');
+  // case kept (unlike AF3's own rule it is the user's name), accents stripped, odd characters collapsed
+  assert.strictEqual(archiveBaseName({ job_number: 7, name: 'Protéine [v2] / final!' }), 'J7-Proteine_v2_final');
+  assert.strictEqual(archiveBaseName({ job_number: 7, name: '  ..hidden..  ' }), 'J7-hidden');
+  assert.strictEqual(archiveBaseName({ job_number: 7, name: 'a/b\\c' }), 'J7-a_b_c');
+});
+
+test('no usable name at all falls back to J<number>, never "null" or "undefined"', () => {
+  assert.strictEqual(archiveBaseName({ job_number: 5, name: '蛋白质' }), 'J5');
+  assert.strictEqual(archiveBaseName({ job_number: 5, name: '   ' }), 'J5');
+  assert.strictEqual(archiveBaseName({ job_number: 5, name: null, run_name: null }), 'J5');
+  assert.strictEqual(archiveBaseName({ job_number: 5 }), 'J5');
+  assert.strictEqual(archiveBaseName({ id: 9, name: 'x' }), 'J9-x'); // no job_number: the row id
+  ['null', 'undefined', 'NULL'].forEach(bad => {
+    assert.ok(!archiveBaseName({ job_number: 5, name: null }).toLowerCase().includes(bad));
+    assert.ok(!archiveBaseName({ job_number: null, id: 3, name: undefined }).toLowerCase().includes(bad));
+  });
 });
