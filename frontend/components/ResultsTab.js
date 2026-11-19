@@ -607,11 +607,26 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     // below. files.length > 0 matters: before the listing arrives it's [].
     const neverStarted = isTerminal && !filesLoading && !filesError && files.length > 0
       && !files.includes('slurm.out') && !files.includes('slurm.err');
+    // Why a finished-badly job failed: the last lines of its slurm.err plus
+    // Slurm's exit code (stored by the backend; the live status refresh
+    // carries the newest). A job that failed to even reach Slurm ('draft')
+    // keeps the submit error here too.
+    const failedBadly = isDraft || (isTerminal && selectedJob.status !== 'COMPLETED');
+    const failureText = failedBadly ? ((statusInfo && statusInfo.failureReason) || selectedJob.failure_reason || '') : '';
+    const failureExitCode = (statusInfo && statusInfo.exitCode !== undefined && statusInfo.exitCode !== null)
+      ? statusInfo.exitCode
+      : selectedJob.exit_code;
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
         {statusBadge(selectedJob.status)}
+        {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
+          // The name typed above is what this app shows; AlphaFold 3 names
+          // its own output folder after the cleaned-up form, which is what
+          // the job actually ran under (see backend/services/runName.js).
+          <p className={styles.hint}>Run as <code>{selectedJob.run_name}</code> (the name cleaned up the way AlphaFold 3 names its output).</p>
+        )}
 
         {!isDraft && (
           <>
@@ -639,6 +654,15 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
                 {timeRow('Started', statusInfo.startedAt)}
                 {timeRow('Ended', statusInfo.endedAt)}
               </dl>
+            )}
+            {failureText && (
+              <div className={styles.failureBox}>
+                <strong>Why it failed</strong>
+                {failureExitCode !== null && failureExitCode !== undefined && failureExitCode !== '' && (
+                  <span> — Slurm exit code {String(failureExitCode)}</span>
+                )}
+                <pre className={styles.failureText}>{failureText}</pre>
+              </div>
             )}
             {neverStarted && (
               // A job that actually ran always leaves slurm.out and slurm.err
@@ -802,6 +826,11 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
             >
               <div className={styles.cardTitle}>{`J${job.job_number} — ${job.name}`}</div>
               {statusBadge(job.status)}
+              {job.failure_reason && job.status !== 'COMPLETED' && (
+                <div className={styles.cardFailure} title={job.failure_reason}>
+                  {job.failure_reason.split('\n').pop()}
+                </div>
+              )}
               <div className={styles.cardMeta}>{job.models_selected}</div>
               <div className={styles.cardMeta}>{new Date(job.created_at).toLocaleString()}</div>
             </div>

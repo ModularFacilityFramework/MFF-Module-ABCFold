@@ -86,6 +86,14 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- schema diffing only adds columns, never backfills meaningful values.
   job_number INT NOT NULL DEFAULT 0,
   name VARCHAR(255) NOT NULL,
+  -- The name the job is actually RUN under: `name` after AlphaFold 3's own
+  -- sanitising (lower-case, spaces to _, only a-z 0-9 _ - . kept - see
+  -- backend/services/runName.js), the "name" in this job's input JSON.
+  -- `name` stays exactly what the user typed and is what the app shows.
+  -- NULL on jobs created before this column existed. Nullable on purpose:
+  -- mff-core's schema diffing can only ADD a column like this to a table
+  -- that already has rows.
+  run_name VARCHAR(255) NULL,
   -- Free-form, not ENUM: this file has no migrations, ever, and the Slurm
   -- module owns this vocabulary, not this module.
   status VARCHAR(20) NOT NULL DEFAULT 'draft',
@@ -107,6 +115,11 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   input_json LONGTEXT NOT NULL,
   abcfold_command TEXT NOT NULL,
   sbatch_script LONGTEXT NOT NULL,
+  -- Why the job failed: the last lines of its slurm.err (or Slurm's own
+  -- reason / the submit error when there is none) and Slurm's exit code
+  -- (e.g. '1:0', as reported). NULL while nothing has failed.
+  failure_reason TEXT NULL,
+  exit_code VARCHAR(20) NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_owner_id (owner_id),
   UNIQUE KEY uniq_owner_job_number (owner_id, job_number)
