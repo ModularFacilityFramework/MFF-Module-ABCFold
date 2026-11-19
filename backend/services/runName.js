@@ -38,4 +38,26 @@ function resolveRunName(name, jobNumber) {
   return jobNumber ? `job${jobNumber}` : 'job';
 }
 
-module.exports = { sanitiseRunName, resolveRunName };
+// The name of a job's download (the zip and its top folder): "J<number>-<the
+// name the user gave, made safe for a file name>", e.g. J5-my_test. It is
+// built from the user's own name - never from run_name, which is NULL on jobs
+// created before it existed and is AlphaFold 3's cleaned-up form anyway.
+// Made safe: accents are stripped (é -> e), spaces and every other character
+// outside A-Z a-z 0-9 . _ - become "_", repeats collapse, and leading/trailing
+// "_", "." and "-" go (no hidden or odd-looking names). Falls back to just
+// "J<number>" when nothing usable is left, and never produces the text
+// "null" or "undefined" from a missing value.
+function archiveBaseName(job) {
+  const number = job && job.job_number !== null && job.job_number !== undefined ? job.job_number : (job && job.id);
+  const prefix = number !== null && number !== undefined ? `J${number}` : 'job';
+  const rawName = job && typeof job.name === 'string' ? job.name : '';
+  const safe = rawName
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '_')
+    .replace(/_{2,}/g, '_')
+    .replace(/^[_.-]+|[_.-]+$/g, '');
+  return safe ? `${prefix}-${safe}` : prefix;
+}
+
+module.exports = { sanitiseRunName, resolveRunName, archiveBaseName };

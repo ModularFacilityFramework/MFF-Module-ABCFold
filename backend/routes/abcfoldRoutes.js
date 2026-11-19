@@ -9,7 +9,7 @@ const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
-const { resolveRunName } = require('../services/runName');
+const { resolveRunName, archiveBaseName } = require('../services/runName');
 const { describeFailure } = require('../services/failureReason');
 const { zipStream, listZipEntries } = require('../services/zipStream');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
@@ -1008,9 +1008,10 @@ module.exports = function buildRouter(coreApi) {
       conn.release();
     }
 
-    // Folder and file name: only characters AlphaFold 3 keeps (see
-    // services/runName.js) - safe in a header and on every file system.
-    const folder = `J${job.job_number}-${job.run_name || resolveRunName(job.name, job.job_number)}`;
+    // Archive and top-folder name: J<number>-<the user's own name, made safe
+    // for a file name> - see archiveBaseName() (never run_name, which is NULL
+    // on older jobs). Plain ASCII, so it is safe in a header too.
+    const folder = archiveBaseName(job);
     try {
       entries = await listZipEntries(job.output_dir, folder);
     } catch (fsErr) {
