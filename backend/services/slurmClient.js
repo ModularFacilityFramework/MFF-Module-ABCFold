@@ -52,8 +52,32 @@ function describeFailure(r) {
   return { status: r.status, error: r.error, reason: 'unreachable' };
 }
 
-async function listGpuPartitions(coreApi, token) {
-  const r = await coreApi.callModule(token, 'slurm', 'GET', '/external/gpu-partitions');
+// Every function below takes `call`, a function (method, path, options) ->
+// callModule-style result, bound to ONE person. There are two ways to get it:
+//  - asCaller(coreApi, token): a person's own request - their own token,
+//    passed straight through (as before).
+//  - asUser(coreApi, userId): the queue's background run, with no request and
+//    no browser: coreApi.callModuleAsUser(), which core allows only for a
+//    module that declares "actsAsUsers" and only for the Slurm module this
+//    one `requires` (docs: see manifest). Slurm sees that same person either
+//    way and applies its own per-user gate. Against a core that does not have
+//    callModuleAsUser yet it answers status 0 (nothing is ever sent) instead
+//    of throwing.
+function asCaller(coreApi, token) {
+  return (method, path, options) => coreApi.callModule(token, 'slurm', method, path, options);
+}
+
+function asUser(coreApi, userId) {
+  return async (method, path, options) => {
+    if (typeof coreApi.callModuleAsUser !== 'function') {
+      return { ok: false, status: 0, error: 'This core cannot act for a user in the background yet.', refused: true, reason: 'unsupported' };
+    }
+    return coreApi.callModuleAsUser(userId, 'slurm', method, path, options);
+  };
+}
+
+async function listGpuPartitions(call) {
+  const r = await call('GET', '/external/gpu-partitions');
   if (r.ok) return { data: r.data, status: 200, error: null, reason: null };
   const f = describeFailure(r);
   return { data: [], status: f.status, error: f.error, reason: f.reason };
@@ -65,16 +89,16 @@ async function listGpuPartitions(coreApi, token) {
 // is ever called. The Slurm module treats workDir as an opaque string,
 // passed straight to `sbatch --chdir` - it never creates, writes into, or
 // reads it itself (docs/MFF-Module-SLURM_slurm-config.md).
-async function submitJob(coreApi, token, { workDir, jobName }) {
-  const r = await coreApi.callModule(token, 'slurm', 'POST', '/external/jobs', {
+async function submitJob(call, { workDir, jobName }) {
+  const r = await call('POST', '/external/jobs', {
     body: { workDir, jobName }
   });
   if (!r.ok) { const f = describeFailure(r); return { success: false, error: f.error, status: f.status }; }
   return { success: true, jobId: r.data.jobId };
 }
 
-async function getJobStatus(coreApi, token, jobId) {
-  const r = await coreApi.callModule(token, 'slurm', 'GET', `/external/jobs/${jobId}`);
+async function getJobStatus(call, jobId) {
+  const r = await call('GET', `/external/jobs/${jobId}`);
   if (!r.ok) { const f = describeFailure(r); return { success: false, error: f.error, status: f.status }; }
   return { success: true, ...r.data };
 }
@@ -85,4 +109,4 @@ async function getJobStatus(coreApi, token, jobId) {
 // that wrote workDir in the first place, it reads its own files straight
 // off disk itself - see abcfoldRoutes.js's GET /jobs/:id/files[/:filename].
 
-module.exports = { listGpuPartitions, submitJob, getJobStatus, describeFailure };
+module.exports = { asCaller, asUser, listGpuPartitions, submitJob, getJobStatus, describeFailure };

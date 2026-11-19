@@ -6,6 +6,7 @@ const express = require('express');
 const manifest = require('../module.manifest.json');
 const createPool = require('./config/database');
 const buildAbcfoldRouter = require('./routes/abcfoldRoutes');
+const { createQueueTicker } = require('./services/queueTicker');
 
 module.exports = function register(coreApi) {
   // createPool needs coreApi.getModuleConfig(), which is only bound to this
@@ -14,6 +15,9 @@ module.exports = function register(coreApi) {
   const moduleApi = { ...coreApi, pool: createPool(coreApi) };
   const router = express.Router();
   router.use(buildAbcfoldRouter(moduleApi));
+  // Moves every user's job queue on by itself - no browser needed (see
+  // services/queueTicker.js; needs "actsAsUsers" in the manifest).
+  createQueueTicker(moduleApi).start();
   return {
     router,
     moduleId: manifest.id,
