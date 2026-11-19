@@ -281,3 +281,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.downloadAllRow {
+  margin: 0 0 12px;
+}
