@@ -150,6 +150,9 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const [files, setFiles] = useState([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
+  // "Download all" (one zip of the whole job folder) - see downloadAll().
+  const [downloadingAll, setDownloadingAll] = useState(false);
+  const [downloadAllError, setDownloadAllError] = useState('');
 
   // reportUrl: where the Report iframe points (a ticketed URL into this
   // job's own output folder - see the report routes in abcfoldRoutes.js), or
@@ -560,6 +563,39 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
       .catch(() => setFilesError('Failed to download file'));
   }
 
+  // "Download all": the whole job folder as one zip. The archive is streamed
+  // by the backend and saved by the browser's own download (an ordinary link),
+  // not fetched through axios into memory - outputs can be gigabytes. The link
+  // carries a short-lived ticket (the Authorization header cannot ride on a
+  // plain link) that the backend only hands out after the same checks as the
+  // single-file downloads. The link is probed first so a wrong address says so
+  // instead of landing a JSON error page in the downloads folder.
+  function downloadAll() {
+    const id = selectedJob.id;
+    setDownloadingAll(true);
+    setDownloadAllError('');
+    api.post(`/abcfold/jobs/${id}/download-ticket`)
+      .then(res => {
+        const ticketUrl = res.request?.responseURL
+          || `${(api.defaults.baseURL || '').replace(/\/$/, '')}/abcfold/jobs/${id}/download-ticket`;
+        const url = `${ticketUrl.replace(/\/download-ticket$/, '')}/download-all/${res.data.ticket}`;
+        return fetch(url, { method: 'HEAD' }).then(probe => {
+          if (!probe.ok) {
+            const shown = url.replace(/\/download-all\/[0-9a-f]+$/, '/download-all/…');
+            throw new Error(`${shown} returned ${probe.status}`);
+          }
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = '';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        });
+      })
+      .catch(err => setDownloadAllError(`Could not start the download: ${err.response?.data?.message || err.response?.data?.error || err.message}`))
+      .finally(() => setDownloadingAll(false));
+  }
+
   // One status-grid row for a Slurm timestamp, or nothing when there's no
   // usable value (see formatSlurmTime).
   function timeRow(label, value) {
@@ -791,6 +827,14 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
               : filesLoading ? <p className={styles.loading}>Loading...</p>
                 : files.length === 0 ? <p className={styles.empty}>No files yet.</p>
                   : (
+                    <>
+                    <div className={styles.downloadAllRow}>
+                      <button type="button" className={styles.submitButton} onClick={downloadAll} disabled={downloadingAll}>
+                        {downloadingAll ? 'Preparing...' : 'Download all'}
+                      </button>
+                      <span className={styles.hint}> every file of this job as one zip, folders kept</span>
+                      {downloadAllError && <p className={styles.fieldError}>{downloadAllError}</p>}
+                    </div>
                     <ul className={styles.fileList}>
                       {files.map(f => (
                         <li key={f}>
@@ -799,6 +843,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
                         </li>
                       ))}
                     </ul>
+                    </>
                   )
           )}
         </div>

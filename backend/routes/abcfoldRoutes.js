@@ -11,6 +11,10 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
 const { resolveRunName } = require('../services/runName');
 const { describeFailure } = require('../services/failureReason');
+const { zipStream, listZipEntries } = require('../services/zipStream');
+const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
+const { pipeline } = require('stream/promises');
+const { Readable } = require('stream');
 
 // Fixed filename the Slurm module requires inside workDir before it will
 // submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
@@ -829,6 +833,82 @@ module.exports = function buildRouter(coreApi) {
       res.status(500).json({ error: 'Failed to download job file', message: err.message });
     } finally {
       conn.release();
+    }
+  });
+
+  // POST /api/abcfold/jobs/:id/download-ticket - the first half of "Download
+  // all": mints the short-lived ticket the archive link carries. Exactly the
+  // checks of the single-file download above (login, the Results page, the
+  // job must be the caller's own); the archive itself is then served by
+  // GET /jobs/:id/download-all/:ticket below.
+  router.post('/jobs/:id/download-ticket', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT id FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      res.json({ ticket: mintDownloadTicket(jobRows[0].id) });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to prepare the download', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/download-all/:ticket - ALL of the job's files as
+  // one zip, folder structure kept (under a top folder "J<number>-<name>"),
+  // streamed: files are read, compressed and sent in chunks, never held in
+  // memory, so large outputs are fine. No authenticateToken here on purpose
+  // (a plain browser download carries no Authorization header; module
+  // manifest "publicRoutes" lets exactly this route past core's login) - the
+  // ticket is the credential, minted above only for the job's owner. HEAD
+  // answers the headers only, so the Results tab can check the link works
+  // before it starts the real download. Symbolic links inside the job folder
+  // are never followed or included.
+  router.get('/jobs/:id/download-all/:ticket', async (req, res) => {
+    if (!checkDownloadTicket(req.params.ticket, req.params.id)) {
+      return res.status(401).json({ error: 'Download link expired - press Download all again' });
+    }
+
+    let job;
+    let entries;
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const jobRows = await conn.query('SELECT id, job_number, name, run_name, output_dir FROM abcfold_jobs WHERE id = ?', [req.params.id]);
+      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      job = jobRows[0];
+    } catch (err) {
+      return res.status(500).json({ error: 'Failed to prepare the download', message: err.message });
+    } finally {
+      // Never hold a database connection for the length of a download.
+      conn.release();
+    }
+
+    // Folder and file name: only characters AlphaFold 3 keeps (see
+    // services/runName.js) - safe in a header and on every file system.
+    const folder = `J${job.job_number}-${job.run_name || resolveRunName(job.name, job.job_number)}`;
+    try {
+      entries = await listZipEntries(job.output_dir, folder);
+    } catch (fsErr) {
+      if (fsErr.code === 'ENOENT') return res.status(404).json({ error: 'No files yet' });
+      return res.status(500).json({ error: 'Failed to list job files', message: fsErr.message });
+    }
+    if (entries.length === 0) return res.status(404).json({ error: 'No files yet' });
+
+    res.status(200);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${folder}.zip"`);
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') return res.end();
+
+    try {
+      await pipeline(Readable.from(zipStream(entries)), res);
+    } catch (err) {
+      // Headers are already out, so no JSON error can be sent. Cut the
+      // connection: a download that stops short must look broken to the
+      // browser (and the archive has no central directory yet, so it can
+      // never open as a complete-looking one), not like a finished file.
+      // Also the normal outcome when the user cancels the download.
+      res.destroy();
     }
   });
 
