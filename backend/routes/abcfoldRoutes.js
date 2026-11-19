@@ -9,6 +9,8 @@ const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
+const { resolveRunName } = require('../services/runName');
+const { describeFailure } = require('../services/failureReason');
 
 // Fixed filename the Slurm module requires inside workDir before it will
 // submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
@@ -270,7 +272,10 @@ async function buildSettingsResponse(coreApi, req, settings) {
 // missing Content-Type, or a caller that posts with nothing) leaves
 // req.body undefined rather than {} - fall through to the normal "name is
 // required" validation error instead of throwing on the destructure below.
-async function buildJobArtifacts(coreApi, req, conn, body) {
+// jobNumber: the job's per-owner J<n> number when it already exists (a create,
+// computed just before this call, or a resubmit) - only used for the
+// run-name fallback; a preview has none.
+async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   const {
     name, sequences, modelSeeds, models,
     mmseqs2, templates, customTemplatePath,
@@ -298,7 +303,12 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
   const { partition, gres } = await resolveClusterResources(coreApi, req, settings, requestedGpuCount);
 
   const seeds = (modelSeeds && modelSeeds.length > 0) ? modelSeeds : [1];
-  const af3Input = buildAf3Input({ name, sequences, modelSeeds: seeds });
+  // The user's own name stays as typed (shown in the app, stored as `name`);
+  // the AF3 input JSON carries the name AlphaFold 3 itself would derive for
+  // its output folder, so ABCFold's search of output/ finds it - see
+  // services/runName.js. Never empty.
+  const runName = resolveRunName(name, jobNumber);
+  const af3Input = buildAf3Input({ name: runName, sequences, modelSeeds: seeds });
   const inputErrors = validateAf3Input(af3Input);
   if (inputErrors.length > 0) {
     return { error: { status: 400, body: { error: 'Invalid job input', details: inputErrors } } };
@@ -329,7 +339,7 @@ async function buildJobArtifacts(coreApi, req, conn, body) {
     resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
   });
 
-  return { error: null, name, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
+  return { error: null, name, runName, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
 }
 
 // Shared by POST /jobs (the one automatic attempt right after creation) and
@@ -367,7 +377,7 @@ async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
 
   const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
     workDir: job.output_dir,
-    jobName: job.name
+    jobName: job.run_name || resolveRunName(job.name, job.job_number)
   });
   if (!result.success) {
     return { success: false, status: result.status || 502, error: result.error };
@@ -376,6 +386,15 @@ async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
   await conn.query('UPDATE abcfold_jobs SET status = ?, slurm_job_id = ? WHERE id = ?', ['SUBMITTED', result.jobId, job.id]);
   const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
   return { success: true, job: updated[0] };
+}
+
+// Stores (or, with null, clears) why a job failed - what the app shows
+// instead of a bare FAILED. Capped well under the TEXT column.
+async function recordFailure(conn, jobId, reason, exitCode) {
+  await conn.query(
+    'UPDATE abcfold_jobs SET failure_reason = ?, exit_code = ? WHERE id = ?',
+    [reason ? String(reason).slice(-4000) : null, exitCode === undefined ? null : exitCode, jobId]
+  );
 }
 
 module.exports = function buildRouter(coreApi) {
@@ -436,7 +455,7 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
-        'SELECT id, job_number, name, status, models_selected, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        'SELECT id, job_number, name, run_name, status, models_selected, failure_reason, exit_code, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
         [req.user.id]
       );
       res.json(rows);
@@ -509,9 +528,22 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
+      // Per-owner sequential number (1, 2, 3, ...), not the row's own global
+      // id - shown to the user as "J<jobNumber>" and used to name this job's
+      // own workDir, under this module's own subfolder of the user's core
+      // workspace (workspace.path is just the user's raw core-provisioned
+      // directory - core has no notion of "module-ABCFold" inside it).
+      // Worked out before the artifacts so it can also be the run-name
+      // fallback (see services/runName.js).
+      const numberRows = await conn.query(
+        'SELECT COALESCE(MAX(job_number), 0) + 1 AS nextNumber FROM abcfold_jobs WHERE owner_id = ?',
+        [req.user.id]
+      );
+      const jobNumber = numberRows[0].nextNumber;
+
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, jobNumber);
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, models, workspace, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+      const { name, runName, models, workspace, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
       const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
         ? req.body.scriptContent
@@ -536,16 +568,6 @@ module.exports = function buildRouter(coreApi) {
         ? artifacts.inputJsonFilename
         : req.body.inputJsonFilename;
 
-      // Per-owner sequential number (1, 2, 3, ...), not the row's own global
-      // id - shown to the user as "J<jobNumber>" and used to name this job's
-      // own workDir, under this module's own subfolder of the user's core
-      // workspace (workspace.path is just the user's raw core-provisioned
-      // directory - core has no notion of "module-ABCFold" inside it).
-      const numberRows = await conn.query(
-        'SELECT COALESCE(MAX(job_number), 0) + 1 AS nextNumber FROM abcfold_jobs WHERE owner_id = ?',
-        [req.user.id]
-      );
-      const jobNumber = numberRows[0].nextNumber;
       // workDir: the real, absolute directory this job's submit.sh + input
       // JSON get written into (see submitJobToSlurm()), and what gets
       // handed to the Slurm module as workDir - it must already exist with
@@ -555,15 +577,16 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
+          (owner_id, job_number, name, run_name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
+        [req.user.id, jobNumber, name, runName, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
       );
       const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);
       const job = rows[0];
 
       const submitResult = await submitJobToSlurm(coreApi, req, conn, job, extractRunParams(req.body));
       if (!submitResult.success) {
+        await recordFailure(conn, job.id, `Failed to submit to Slurm: ${submitResult.error}`, null);
         return res.status(submitResult.status).json({
           error: 'Job created but failed to submit to Slurm', message: submitResult.error, job
         });
@@ -607,9 +630,9 @@ module.exports = function buildRouter(coreApi) {
         return res.status(409).json({ error: 'Job is still in progress' });
       }
 
-      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+      const { name, runName, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
       const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
         ? req.body.scriptContent
@@ -625,16 +648,18 @@ module.exports = function buildRouter(coreApi) {
 
       await conn.query(
         `UPDATE abcfold_jobs
-          SET name = ?, status = 'draft', slurm_job_id = NULL, models_selected = ?,
+          SET name = ?, run_name = ?, status = 'draft', slurm_job_id = NULL, models_selected = ?,
+              failure_reason = NULL, exit_code = NULL,
               input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
          WHERE id = ?`,
-        [name, models.join(','), inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
+        [name, runName, models.join(','), inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
       );
       const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [existingJob.id]);
       const job = rows[0];
 
       const submitResult = await submitJobToSlurm(coreApi, req, conn, job, extractRunParams(req.body));
       if (!submitResult.success) {
+        await recordFailure(conn, job.id, `Failed to submit to Slurm: ${submitResult.error}`, null);
         return res.status(submitResult.status).json({ error: 'Failed to submit job', message: submitResult.error, job });
       }
       res.json(submitResult.job);
@@ -695,7 +720,24 @@ module.exports = function buildRouter(coreApi) {
       }
 
       await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
-      res.json(result);
+
+      // A job that ended badly (anything terminal except COMPLETED) gets its
+      // reason stored: the last lines of its slurm.err plus Slurm's exit
+      // code, so the app can say why instead of a bare FAILED. Worked out
+      // again on every refresh of a finished job (cheap - one small read off
+      // the end of slurm.err) rather than once, so a slurm.err that was not
+      // flushed yet the first time still ends up quoted; only written when
+      // it changed.
+      let failure = null;
+      if (TERMINAL_STATES.includes(result.state) && result.state !== 'COMPLETED') {
+        failure = await describeFailure(job.output_dir, result);
+        if (failure.reason !== job.failure_reason || failure.exitCode !== job.exit_code) {
+          await recordFailure(conn, job.id, failure.reason, failure.exitCode);
+        }
+      } else if (job.failure_reason || job.exit_code) {
+        await recordFailure(conn, job.id, null, null);
+      }
+      res.json({ ...result, failureReason: failure ? failure.reason : null });
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch job status', message: err.message });
     } finally {

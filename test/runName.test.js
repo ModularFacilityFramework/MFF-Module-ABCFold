@@ -1,0 +1,91 @@
+// AlphaFold 3 names its output folder after a sanitised form of the input
+// JSON's "name" (lower-case, spaces to "_", only a-z 0-9 _ - . kept), while
+// ABCFold searches output/ for the raw name. The module therefore writes the
+// sanitised name into the input JSON. These cases are the ones that bit
+// (a space: "my test") plus the other characters AF3 rewrites or drops.
+const test = require('node:test');
+const assert = require('node:assert');
+const { sanitiseRunName, resolveRunName } = require('../backend/services/runName');
+const { buildAf3Input } = require('../backend/services/af3InputBuilder');
+
+const SAFE = /^[a-z0-9_.-]+$/;
+
+test('the production case: a name with a space', () => {
+  assert.strictEqual(sanitiseRunName('my test'), 'my_test');
+});
+
+test('upper case is lowered, several spaces each become an underscore', () => {
+  assert.strictEqual(sanitiseRunName('My  Complex A'), 'my__complex_a');
+});
+
+test('slashes and backslashes are dropped, never kept as path parts', () => {
+  assert.strictEqual(sanitiseRunName('a/b'), 'ab');
+  assert.strictEqual(sanitiseRunName('../etc/passwd'), '..etcpasswd');
+  assert.strictEqual(sanitiseRunName('C:\\temp\\x'), 'ctempx');
+});
+
+test('brackets, quotes and other punctuation are dropped', () => {
+  assert.strictEqual(sanitiseRunName('complex [v2] (final)'), 'complex_v2_final');
+  assert.strictEqual(sanitiseRunName('{x}<y>"z"\'q\'|&;$`'), 'xyzq');
+  assert.strictEqual(sanitiseRunName('a+b=c,d:e'), 'abcde');
+});
+
+test('underscore, hyphen and dot are kept', () => {
+  assert.strictEqual(sanitiseRunName('p53_mdm2-v1.2'), 'p53_mdm2-v1.2');
+});
+
+test('non-ASCII letters and symbols are dropped, ASCII around them stays', () => {
+  assert.strictEqual(sanitiseRunName('Protéine β-sheet'), 'protine_-sheet');
+  assert.strictEqual(sanitiseRunName('蛋白质 complex'), '_complex');
+  assert.strictEqual(sanitiseRunName('naïve 🙂 test'), 'nave__test');
+});
+
+test('tabs, newlines and control characters are dropped (only a plain space becomes _)', () => {
+  assert.strictEqual(sanitiseRunName('a\tb\nc\u0000d'), 'abcd');
+});
+
+test('the result only ever holds characters AF3 keeps', () => {
+  const samples = ['my test', 'a/b', '[x]', 'Ünï cödé', ' leading and trailing ', '😀', 'ok-name_1.0'];
+  samples.forEach(s => {
+    const out = sanitiseRunName(s);
+    if (out) assert.match(out, SAFE, `input ${JSON.stringify(s)}`);
+  });
+});
+
+test('null / undefined / non-strings do not throw', () => {
+  assert.strictEqual(sanitiseRunName(undefined), '');
+  assert.strictEqual(sanitiseRunName(null), '');
+  assert.strictEqual(sanitiseRunName(12), '12');
+});
+
+test('an empty result falls back to job<number>, never empty', () => {
+  assert.strictEqual(resolveRunName('蛋白质', 7), 'job7');
+  assert.strictEqual(resolveRunName('///', 12), 'job12');
+  assert.strictEqual(resolveRunName('   ', 3), '___');   // spaces survive as underscores: a real, non-empty name
+  assert.strictEqual(resolveRunName('', 4), 'job4');
+  assert.strictEqual(resolveRunName(undefined, 5), 'job5');
+  assert.strictEqual(resolveRunName('蛋白质'), 'job');   // preview: no job number yet
+});
+
+test('a name of only dots is not a usable folder name and falls back', () => {
+  assert.strictEqual(resolveRunName('..', 9), 'job9');
+  assert.strictEqual(resolveRunName('.', 9), 'job9');
+  assert.strictEqual(resolveRunName('...', 9), 'job9');
+  assert.strictEqual(resolveRunName('.a', 9), '.a');
+});
+
+test('a normal name is unchanged by resolveRunName', () => {
+  assert.strictEqual(resolveRunName('my test', 1), 'my_test');
+});
+
+test('the input JSON ABCFold receives carries the cleaned name, not the typed one', () => {
+  const typed = 'my test';
+  const input = buildAf3Input({
+    name: resolveRunName(typed, 1),
+    sequences: [{ type: 'protein', id: 'A', sequence: 'MKT' }],
+    modelSeeds: [1]
+  });
+  assert.strictEqual(input.name, 'my_test');
+  assert.notStrictEqual(input.name, typed);
+  assert.strictEqual(input.dialect, 'alphafold3');
+});
