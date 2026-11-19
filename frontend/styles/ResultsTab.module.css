@@ -285,3 +285,12 @@
 .downloadAllRow {
   margin: 0 0 12px;
 }
+
+/* A job waiting in the user's queue. */
+.queueBox {
+  margin: 10px 0;
+  padding: 12px;
+  background-color: #f3f4f6;
+  border: 1px solid #d5d8dc;
+  border-radius: 4px;
+}

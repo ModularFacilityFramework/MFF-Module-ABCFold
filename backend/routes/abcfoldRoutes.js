@@ -14,6 +14,8 @@ const { describeFailure } = require('../services/failureReason');
 const { zipStream, listZipEntries } = require('../services/zipStream');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
+const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
+const { createStore, withOwnerLock, advanceQueue } = require('../services/jobQueue');
 const { Readable } = require('stream');
 
 // Fixed filename the Slurm module requires inside workDir before it will
@@ -62,7 +64,7 @@ function extractRunParams(body) {
 // frontend/components/ResultsTab.js (frontend and backend can't share a
 // JS module directly in this architecture) - keep both lists in sync if
 // this ever changes.
-const TERMINAL_STATES = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'NODE_FAIL', 'OUT_OF_MEMORY', 'PREEMPTED', 'DEADLINE', 'BOOT_FAIL'];
+// (TERMINAL_STATES comes from services/jobStates.js, shared with the queue.)
 
 // Used whenever a user has no abcfold_settings row yet, so GET always
 // returns something PUT can upsert without the frontend special-casing
@@ -361,7 +363,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
 async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
   const workspace = await coreApi.getUserWorkspacePath(req.user);
   if (!workspace.active) {
-    return { success: false, status: 503, error: 'Workspace storage is not available for this user.' };
+    return { success: false, status: 503, error: 'Workspace storage is not available for this user.', retryable: false };
   }
 
   try {
@@ -376,7 +378,7 @@ async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
     await fs.writeFile(path.join(job.output_dir, job.input_json_filename), job.input_json, 'utf8');
     await fs.writeFile(path.join(job.output_dir, JOB_PARAMS_FILENAME), JSON.stringify(runParams, null, 2), 'utf8');
   } catch (fsErr) {
-    return { success: false, status: 502, error: fsErr.message };
+    return { success: false, status: 502, error: fsErr.message, retryable: false };
   }
 
   const result = await slurmClient.submitJob(coreApi, req.headers.authorization, {
@@ -384,10 +386,17 @@ async function submitJobToSlurm(coreApi, req, conn, job, runParams) {
     jobName: job.run_name || resolveRunName(job.name, job.job_number)
   });
   if (!result.success) {
-    return { success: false, status: result.status || 502, error: result.error };
+    // Slurm not reachable / refusing this user for now (0, 403, 5xx): worth
+    // trying again later, the job keeps its place in the queue. Anything
+    // else (a 4xx about this job itself) will not get better by waiting.
+    const retryable = result.status === 0 || result.status === 403 || result.status >= 500;
+    return { success: false, status: result.status || 502, error: result.error, retryable };
   }
 
-  await conn.query('UPDATE abcfold_jobs SET status = ?, slurm_job_id = ? WHERE id = ?', ['SUBMITTED', result.jobId, job.id]);
+  await conn.query(
+    'UPDATE abcfold_jobs SET status = ?, slurm_job_id = ?, queued_at = NULL, failure_reason = NULL, exit_code = NULL WHERE id = ?',
+    ['SUBMITTED', result.jobId, job.id]
+  );
   const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
   return { success: true, job: updated[0] };
 }
@@ -399,6 +408,93 @@ async function recordFailure(conn, jobId, reason, exitCode) {
     'UPDATE abcfold_jobs SET failure_reason = ?, exit_code = ? WHERE id = ?',
     [reason ? String(reason).slice(-4000) : null, exitCode === undefined ? null : exitCode, jobId]
   );
+}
+
+// Re-reads one job that is with Slurm and stores what came back: its state,
+// and - for one that ended badly - why (see services/failureReason.js). Used
+// by the status route and by the queue, which has to know whether a user's
+// running job has ended before it sends their next one.
+async function refreshJobStatus(coreApi, req, conn, job) {
+  const result = await slurmClient.getJobStatus(coreApi, req.headers.authorization, job.slurm_job_id);
+  if (!result.success) return { success: false, status: result.status, error: result.error };
+
+  await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
+
+  // A job that ended badly (anything terminal except COMPLETED) gets its
+  // reason stored: the last lines of its slurm.err plus Slurm's exit
+  // code, so the app can say why instead of a bare FAILED. Worked out
+  // again on every refresh of a finished job (cheap - one small read off
+  // the end of slurm.err) rather than once, so a slurm.err that was not
+  // flushed yet the first time still ends up quoted; only written when
+  // it changed.
+  let failure = null;
+  if (TERMINAL_STATES.includes(result.state) && result.state !== 'COMPLETED') {
+    failure = await describeFailure(job.output_dir, result);
+    if (failure.reason !== job.failure_reason || failure.exitCode !== job.exit_code) {
+      await recordFailure(conn, job.id, failure.reason, failure.exitCode);
+    }
+  } else if (job.failure_reason || job.exit_code) {
+    await recordFailure(conn, job.id, null, null);
+  }
+  return { success: true, state: result.state, result, failure };
+}
+
+// Sends one queued job to Slurm (called by the queue, which has already made
+// sure none of the user's other jobs is running). The run parameters come
+// from the row (run_params) - the request that created the job is long gone.
+async function sendQueuedJob(coreApi, req, conn, job) {
+  let params = {};
+  try {
+    params = job.run_params ? JSON.parse(job.run_params) : {};
+  } catch (parseErr) {
+    params = {};
+  }
+  const sent = await submitJobToSlurm(coreApi, req, conn, job, params);
+  if (sent.success) return { success: true };
+  if (sent.retryable) {
+    // Stays queued, first in line; the reason is shown on the job.
+    await recordFailure(conn, job.id, `Waiting to be sent to Slurm: ${sent.error}`, null);
+    return { success: false, retryable: true, error: sent.error };
+  }
+  await conn.query("UPDATE abcfold_jobs SET status = 'draft', queued_at = NULL WHERE id = ?", [job.id]);
+  await recordFailure(conn, job.id, `Failed to submit to Slurm: ${sent.error}`, null);
+  return { success: false, retryable: false, error: sent.error, status: sent.status };
+}
+
+// Sends the next queued job of the calling user, if their running one is done.
+function advanceUserQueue(coreApi, req, conn) {
+  return advanceQueue({
+    store: createStore(conn),
+    ownerId: req.user.id,
+    refreshActive: job => refreshJobStatus(coreApi, req, conn, job),
+    send: job => sendQueuedJob(coreApi, req, conn, job)
+  });
+}
+
+// The same, after the response has gone out, on a connection of its own - for
+// requests (job list, status refresh) that must not wait for Slurm.
+function advanceUserQueueInBackground(coreApi, req) {
+  setImmediate(async () => {
+    let conn;
+    try {
+      conn = await coreApi.pool.getConnection();
+      await advanceUserQueue(coreApi, req, conn);
+    } catch (err) {
+      console.error('abcfold: advancing the job queue failed:', err.message);
+    } finally {
+      if (conn) conn.release();
+    }
+  });
+}
+
+// A job row as the app gets it: plus its place in the user's queue
+// (1 = next to be sent), or null when it is not queued.
+async function jobWithQueuePosition(conn, jobId, ownerId) {
+  const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [jobId, ownerId]);
+  if (rows.length === 0) return null;
+  const job = rows[0];
+  const positions = job.status === QUEUED ? await createStore(conn).queuePositions(ownerId) : null;
+  return { ...job, queue_position: positions ? positions.get(String(job.id)) || null : null };
 }
 
 module.exports = function buildRouter(coreApi) {
@@ -454,15 +550,21 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // GET /api/abcfold/jobs - the caller's own job drafts, list view
+  // GET /api/abcfold/jobs - the caller's own jobs, list view. Queued jobs
+  // carry queue_position (1 = next to be sent). The Results tab polls this
+  // while anything is queued or running, so this is also where the caller's
+  // queue gets moving: when something is queued, the queue is advanced right
+  // after the response (see services/jobQueue.js for why it needs a request).
   router.get('/jobs', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
-        'SELECT id, job_number, name, run_name, status, models_selected, failure_reason, exit_code, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, failure_reason, exit_code, queued_at, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
         [req.user.id]
       );
-      res.json(rows);
+      const positions = await createStore(conn).queuePositions(req.user.id);
+      res.json(rows.map(row => ({ ...row, queue_position: row.status === QUEUED ? positions.get(String(row.id)) || null : null })));
+      if (positions.size > 0) advanceUserQueueInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch jobs', message: err.message });
     } finally {
@@ -475,12 +577,11 @@ module.exports = function buildRouter(coreApi) {
   router.get('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const rows = await conn.query(
-        'SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?',
-        [req.params.id, req.user.id]
-      );
-      if (rows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      res.json(rows[0]);
+      const job = await jobWithQueuePosition(conn, req.params.id, req.user.id);
+      if (!job) return res.status(404).json({ error: 'Job not found' });
+      res.json(job);
+      // Someone watching a queued job is the clock for their queue.
+      if (job.status === QUEUED) advanceUserQueueInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch job', message: err.message });
     } finally {
@@ -581,21 +682,20 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, run_name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, runName, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
+          (owner_id, job_number, name, run_name, status, queued_at, run_params, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, ?, ?, ?, ?, ?)`,
+        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
       );
-      const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [result.insertId]);
-      const job = rows[0];
 
-      const submitResult = await submitJobToSlurm(coreApi, req, conn, job, extractRunParams(req.body));
-      if (!submitResult.success) {
-        await recordFailure(conn, job.id, `Failed to submit to Slurm: ${submitResult.error}`, null);
-        return res.status(submitResult.status).json({
-          error: 'Job created but failed to submit to Slurm', message: submitResult.error, job
-        });
+      // The job is in the user's queue now. If none of their other jobs is
+      // with Slurm it is sent right away, in this request, exactly as before
+      // queueing existed; otherwise it waits for its turn.
+      await advanceUserQueue(coreApi, req, conn);
+      const job = await jobWithQueuePosition(conn, result.insertId, req.user.id);
+      if (job.status === 'draft') {
+        return res.status(502).json({ error: 'Job created but failed to submit to Slurm', message: job.failure_reason, job });
       }
-      res.status(201).json(submitResult.job);
+      res.status(201).json(job);
     } catch (err) {
       res.status(500).json({ error: 'Failed to create job', message: err.message });
     } finally {
@@ -603,72 +703,113 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs/:id/submit - resubmit path, for either a job
-  // stuck in status='draft' (POST /jobs's own automatic submit attempt
-  // failed - workspace gone, fs error, Slurm unreachable) or a job that
-  // already reached Slurm and finished (TERMINAL_STATES below - failed,
-  // was cancelled, or even completed successfully and someone wants to
-  // run it again). Unlike the original create-only flow, this now takes a
-  // full body (same shape as POST /jobs's) and regenerates everything from
-  // it via buildJobArtifacts() - the Run tab always routes a resubmit
-  // through itself first (pre-filled from this job's own job.json, see
-  // GET /jobs/:id/download?file=job.json), so someone gets a real chance to
-  // edit sequences/models/settings before it runs again, not just a blind
-  // rerun of whatever was stored at creation time. Reuses this same job's
-  // row and workDir (job_number/output_dir are never reassigned - a
-  // resubmit is still "this job, again", not a new one; see submitJobToSlurm
-  // for the workDir-cleaning step that makes reusing it safe) - creating an
-  // actually-new job from the same starting parameters is what "Clone" in
-  // ResultsTab.js is for instead, via the ordinary POST /jobs. 409s only
-  // while a job is genuinely still in flight (has a slurm_job_id AND its
-  // cached status isn't terminal yet) - resubmitting that would double-run
-  // it; a stale tab / double click on an in-flight job still can't submit
-  // it twice.
+  // POST /api/abcfold/jobs/:id/submit - resubmit AND edit-while-queued. For a
+  // job that is stuck in status='draft' (could not be sent), one that already
+  // reached Slurm and finished (TERMINAL_STATES - failed, was cancelled, or
+  // even completed and someone wants to run it again), or one that is still
+  // queued and being edited before it is sent. Takes a full body (same shape
+  // as POST /jobs's) and regenerates everything from it via
+  // buildJobArtifacts() - the Run tab always routes a resubmit through itself
+  // first (pre-filled from this job's own job.json, or run_params while it is
+  // queued), so someone gets a real chance to edit sequences/models/settings
+  // before it runs again. Reuses this same job's row and workDir
+  // (job_number/output_dir are never reassigned - this is still "this job,
+  // again", not a new one; see submitJobToSlurm for the workDir-cleaning step
+  // that makes reusing it safe) - creating an actually-new job from the same
+  // starting parameters is what "Clone" in ResultsTab.js is for instead, via
+  // the ordinary POST /jobs.
+  // The job goes (back) into the user's queue and is sent when its turn comes
+  // - at once if none of their other jobs is with Slurm. A job being edited
+  // while queued keeps its place in line. 409s while a job is genuinely still
+  // with Slurm (has a slurm_job_id AND its cached status isn't terminal yet)
+  // - resubmitting that would double-run it - and when the job was sent in the
+  // moment between the user opening the editor and saving. The change itself
+  // runs under the user's queue lock, so it can never race the send of the
+  // same job.
   router.post('/jobs/:id/submit', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const existingJob = jobRows[0];
-      if (existingJob.slurm_job_id && !TERMINAL_STATES.includes(existingJob.status)) {
-        return res.status(409).json({ error: 'Job is still in progress' });
+      const changed = await withOwnerLock(createStore(conn), req.user.id, 10, async () => {
+        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+        if (jobRows.length === 0) return { status: 404, body: { error: 'Job not found' } };
+        const existingJob = jobRows[0];
+        if (existingJob.slurm_job_id && !TERMINAL_STATES.includes(existingJob.status)) {
+          return { status: 409, body: { error: 'Job is still in progress' } };
+        }
+
+        const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
+        if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
+        const { name, runName, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+
+        const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
+          ? req.body.scriptContent
+          : sbatchScript;
+        // Same reasoning as POST /jobs: when scriptContent is a preview the
+        // Run tab generated earlier, the input filename actually referenced
+        // inside it is whatever that earlier preview minted, not this
+        // request's own fresh one - honor the filename the Run tab threads
+        // back through req.body.inputJsonFilename so the two never disagree.
+        const inputJsonFilename = (scriptContent === sbatchScript || typeof req.body.inputJsonFilename !== 'string' || !req.body.inputJsonFilename.trim())
+          ? artifacts.inputJsonFilename
+          : req.body.inputJsonFilename;
+
+        // A queued job being edited keeps its place; anything else joins the
+        // back of the line now.
+        const keepPlace = existingJob.status === QUEUED && existingJob.queued_at ? existingJob.queued_at : null;
+        await conn.query(
+          `UPDATE abcfold_jobs
+            SET name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
+                models_selected = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
+                input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
+           WHERE id = ?`,
+          [name, runName, keepPlace, models.join(','), JSON.stringify(extractRunParams(req.body)),
+            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
+        );
+        return { id: existingJob.id };
+      });
+      if (!changed.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
+      if (changed.value.status) return res.status(changed.value.status).json(changed.value.body);
+
+      await advanceUserQueue(coreApi, req, conn);
+      const job = await jobWithQueuePosition(conn, changed.value.id, req.user.id);
+      if (job.status === 'draft') {
+        return res.status(502).json({ error: 'Failed to submit job', message: job.failure_reason, job });
       }
-
-      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
-      if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, runName, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
-
-      const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
-        ? req.body.scriptContent
-        : sbatchScript;
-      // Same reasoning as POST /jobs: when scriptContent is a preview the
-      // Run tab generated earlier, the input filename actually referenced
-      // inside it is whatever that earlier preview minted, not this
-      // request's own fresh one - honor the filename the Run tab threads
-      // back through req.body.inputJsonFilename so the two never disagree.
-      const inputJsonFilename = (scriptContent === sbatchScript || typeof req.body.inputJsonFilename !== 'string' || !req.body.inputJsonFilename.trim())
-        ? artifacts.inputJsonFilename
-        : req.body.inputJsonFilename;
-
-      await conn.query(
-        `UPDATE abcfold_jobs
-          SET name = ?, run_name = ?, status = 'draft', slurm_job_id = NULL, models_selected = ?,
-              failure_reason = NULL, exit_code = NULL,
-              input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
-         WHERE id = ?`,
-        [name, runName, models.join(','), inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
-      );
-      const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [existingJob.id]);
-      const job = rows[0];
-
-      const submitResult = await submitJobToSlurm(coreApi, req, conn, job, extractRunParams(req.body));
-      if (!submitResult.success) {
-        await recordFailure(conn, job.id, `Failed to submit to Slurm: ${submitResult.error}`, null);
-        return res.status(submitResult.status).json({ error: 'Failed to submit job', message: submitResult.error, job });
-      }
-      res.json(submitResult.job);
+      res.json(job);
     } catch (err) {
       res.status(500).json({ error: 'Failed to submit job', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // POST /api/abcfold/jobs/:id/cancel - takes a QUEUED job out of the queue
+  // before it is sent: it becomes CANCELLED (a finished state - it can be
+  // resubmitted, cloned or deleted like any other), and the jobs behind it
+  // move up. A job that is already with Slurm cannot be cancelled from here
+  // (the Slurm module has no cancel route). Under the user's queue lock, so
+  // it cannot race the send of the same job: if the send won, this answers
+  // 409 and the job is simply running.
+  router.post('/jobs/:id/cancel', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const cancelled = await withOwnerLock(createStore(conn), req.user.id, 10, async () => {
+        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+        if (jobRows.length === 0) return { status: 404, body: { error: 'Job not found' } };
+        if (jobRows[0].status !== QUEUED) {
+          return { status: 409, body: { error: 'Only a queued job can be cancelled here - this one is not waiting any more' } };
+        }
+        await conn.query(
+          "UPDATE abcfold_jobs SET status = 'CANCELLED', queued_at = NULL, failure_reason = ?, exit_code = NULL WHERE id = ?",
+          ['Cancelled before it was sent to Slurm.', jobRows[0].id]
+        );
+        return { id: jobRows[0].id };
+      });
+      if (!cancelled.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
+      if (cancelled.value.status) return res.status(cancelled.value.status).json(cancelled.value.body);
+      res.json(await jobWithQueuePosition(conn, cancelled.value.id, req.user.id));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to cancel job', message: err.message });
     } finally {
       conn.release();
     }
@@ -718,30 +859,14 @@ module.exports = function buildRouter(coreApi) {
       const job = jobRows[0];
       if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
-      const result = await slurmClient.getJobStatus(coreApi, req.headers.authorization, job.slurm_job_id);
-      if (!result.success) {
-        return res.status(result.status || 502).json({ error: 'Failed to fetch job status', message: result.error });
+      const refreshed = await refreshJobStatus(coreApi, req, conn, job);
+      if (!refreshed.success) {
+        return res.status(refreshed.status || 502).json({ error: 'Failed to fetch job status', message: refreshed.error });
       }
-
-      await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
-
-      // A job that ended badly (anything terminal except COMPLETED) gets its
-      // reason stored: the last lines of its slurm.err plus Slurm's exit
-      // code, so the app can say why instead of a bare FAILED. Worked out
-      // again on every refresh of a finished job (cheap - one small read off
-      // the end of slurm.err) rather than once, so a slurm.err that was not
-      // flushed yet the first time still ends up quoted; only written when
-      // it changed.
-      let failure = null;
-      if (TERMINAL_STATES.includes(result.state) && result.state !== 'COMPLETED') {
-        failure = await describeFailure(job.output_dir, result);
-        if (failure.reason !== job.failure_reason || failure.exitCode !== job.exit_code) {
-          await recordFailure(conn, job.id, failure.reason, failure.exitCode);
-        }
-      } else if (job.failure_reason || job.exit_code) {
-        await recordFailure(conn, job.id, null, null);
-      }
-      res.json({ ...result, failureReason: failure ? failure.reason : null });
+      res.json({ ...refreshed.result, failureReason: refreshed.failure ? refreshed.failure.reason : null });
+      // A job that has ended frees this user's slot: send their next queued
+      // job, if any (after the response - Slurm is not asked twice here).
+      if (TERMINAL_STATES.includes(refreshed.state)) advanceUserQueueInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch job status', message: err.message });
     } finally {
