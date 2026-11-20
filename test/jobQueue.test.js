@@ -736,3 +736,46 @@ test('ensureSchema: a database that is not reachable is reported, never thrown',
   const r = await ensureSchema({ getConnection: async () => { throw new Error('no database'); } }, { log: { log() {}, warn() {}, error() {} } });
   assert.strictEqual(r.error, 'no database');
 });
+
+test('ensureSchema: the exact production shape - queued_at missing, the other new columns carrying core\'s literal \'NULL\' default and text - is repaired', opts, async () => {
+  const { ensureSchema } = require('../backend/services/ensureSchema'); // eslint-disable-line global-require
+  const quiet = { log() {}, warn() {}, error() {} };
+  const admin = newPool();
+  await admin.query('DROP DATABASE IF EXISTS abcfold_prod');
+  await admin.query('CREATE DATABASE abcfold_prod');
+  await admin.end();
+  const mariadb = require('mariadb'); // eslint-disable-line global-require
+  const pool = mariadb.createPool({ socketPath: socket, user: 'root', database: 'abcfold_prod', connectionLimit: 4, bigIntAsNumber: true, insertIdAsNumber: true });
+  try {
+    const newer = ['run_name', 'failure_reason', 'exit_code', 'queued_at', 'run_params'];
+    const oldSql = fsSync.readFileSync(SCHEMA, 'utf8').split('\n')
+      .filter(line => !newer.some(c => line.startsWith(`  ${c} `)))
+      .join('\n');
+    execFileSync(BIN.client, ['--no-defaults', '-S', socket, '-uroot', 'abcfold_prod'], { input: oldSql });
+    const base = "owner_id, job_number, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script";
+    const rest = "'alphafold3', '/w', 'in.json', '{}', 'abcfold', '#!/bin/bash'";
+    await pool.query(`INSERT INTO abcfold_jobs (${base}) VALUES (1, 1, 'job one', 'COMPLETED', ${rest}), (1, 2, 'job two', 'FAILED', ${rest})`);
+    // what core's schema sync left behind: ADD COLUMN ... DEFAULT 'NULL' (the datetime one failed)
+    await pool.query("ALTER TABLE abcfold_jobs ADD COLUMN run_name VARCHAR(255) NULL DEFAULT 'NULL', ADD COLUMN failure_reason TEXT NULL DEFAULT 'NULL', ADD COLUMN exit_code VARCHAR(20) NULL DEFAULT 'NULL', ADD COLUMN run_params LONGTEXT NULL DEFAULT 'NULL'");
+    await pool.query("UPDATE abcfold_jobs SET failure_reason = 'real reason' WHERE name = 'job two'");
+
+    const r = await ensureSchema(pool, { log: quiet });
+    assert.deepStrictEqual(r.added, ['abcfold_jobs.queued_at']);
+    assert.deepStrictEqual(r.repaired.sort(), ['abcfold_jobs.exit_code', 'abcfold_jobs.failure_reason', 'abcfold_jobs.run_name', 'abcfold_jobs.run_params']);
+    const rows = await pool.query('SELECT name, run_name, failure_reason, exit_code, run_params FROM abcfold_jobs ORDER BY id');
+    assert.deepStrictEqual([rows[0].run_name, rows[0].failure_reason, rows[0].exit_code, rows[0].run_params], [null, null, null, null]);
+    assert.strictEqual(rows[1].failure_reason, 'real reason', 'a real value is kept');
+    // a row inserted without those columns now gets real NULLs, not the text
+    await pool.query(`INSERT INTO abcfold_jobs (${base}) VALUES (1, 3, 'job three', 'draft', ${rest})`);
+    const [three] = await pool.query("SELECT run_name, failure_reason, exit_code, run_params FROM abcfold_jobs WHERE name = 'job three'");
+    assert.deepStrictEqual(Object.values(three), [null, null, null, null]);
+    // a second start finds nothing left to do
+    const again = await ensureSchema(pool, { log: quiet });
+    assert.deepStrictEqual([again.added, again.repaired, again.skipped, again.error], [[], [], [], null]);
+  } finally {
+    await pool.end();
+    const cleanup = newPool();
+    await cleanup.query('DROP DATABASE IF EXISTS abcfold_prod');
+    await cleanup.end();
+  }
+});
