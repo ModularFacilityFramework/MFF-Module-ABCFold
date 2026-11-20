@@ -664,3 +664,75 @@ test('background: a core that cannot act for users yet changes nothing and does 
     await eventually(async () => byName(await backend.rows(), 'second').status === 'SUBMITTED', 'sent by the user\'s own request');
   } finally { await backend.stop(); }
 });
+
+// ---- columns added by the module itself (ensureSchema.js) --------------------
+
+test('ensureSchema: parses every column of the real schema.sql, commas inside defaults and types included', () => {
+  const { parseSchema, safeToAdd } = require('../backend/services/ensureSchema'); // eslint-disable-line global-require
+  const tables = parseSchema(fsSync.readFileSync(SCHEMA, 'utf8'));
+  assert.deepStrictEqual(tables.map(t => t.table), ['abcfold_settings', 'abcfold_jobs']);
+  const jobs = tables[1].columns;
+  for (const name of ['id', 'owner_id', 'job_number', 'name', 'run_name', 'status', 'slurm_job_id', 'failure_reason', 'exit_code', 'queued_at', 'run_params', 'created_at']) {
+    assert.ok(jobs.find(c => c.name === name), `column ${name} found`);
+  }
+  assert.strictEqual(jobs.find(c => c.name === 'queued_at').definition, 'DATETIME(3) NULL');
+  assert.ok(!jobs.find(c => /^(KEY|UNIQUE)$/i.test(c.name)), 'keys are not columns');
+  const settings = tables[0].columns;
+  assert.strictEqual(settings.find(c => c.name === 'slurm_mail_type').definition, "VARCHAR(50) NOT NULL DEFAULT 'BEGIN,END,FAIL'");
+  assert.strictEqual(safeToAdd('DATETIME(3) NULL'), true);
+  assert.strictEqual(safeToAdd("VARCHAR(50) NOT NULL DEFAULT 'x'"), true);
+  assert.strictEqual(safeToAdd('VARCHAR(50) NOT NULL'), false);
+  assert.strictEqual(safeToAdd('BIGINT AUTO_INCREMENT PRIMARY KEY'), false);
+});
+
+test('ensureSchema: a table created before the newer columns got them added, rows intact, and the queue works', opts, async () => {
+  const { ensureSchema } = require('../backend/services/ensureSchema'); // eslint-disable-line global-require
+  const quiet = { log() {}, warn() {}, error() {} };
+  const admin = newPool();
+  await admin.query('DROP DATABASE IF EXISTS abcfold_old');
+  await admin.query('CREATE DATABASE abcfold_old');
+  await admin.end();
+  const mariadb = require('mariadb'); // eslint-disable-line global-require
+  const pool = mariadb.createPool({ socketPath: socket, user: 'root', database: 'abcfold_old', connectionLimit: 4, bigIntAsNumber: true, insertIdAsNumber: true });
+  try {
+    // the table as it was before run_name / failure_reason / exit_code / queued_at / run_params existed
+    const newer = ['run_name', 'failure_reason', 'exit_code', 'queued_at', 'run_params'];
+    const oldSql = fsSync.readFileSync(SCHEMA, 'utf8').split('\n')
+      .filter(line => !newer.some(c => line.startsWith(`  ${c} `)))
+      .join('\n');
+    execFileSync(BIN.client, ['--no-defaults', '-S', socket, '-uroot', 'abcfold_old'], { input: oldSql });
+    await pool.query(
+      "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script) VALUES (1, 1, 'old job', 'COMPLETED', 'alphafold3', '/w', 'in.json', '{}', 'abcfold', '#!/bin/bash')"
+    );
+    const columns = async () => (await pool.query("SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'abcfold_old' AND TABLE_NAME = 'abcfold_jobs'")).map(r => r.c);
+    assert.ok(!(await columns()).includes('queued_at'), 'precondition: the old table has no queued_at');
+    await assert.rejects(pool.query("INSERT INTO abcfold_jobs (owner_id, job_number, name, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script) VALUES (1, 2, 'x', NOW(3), 'a', '/w', 'i', '{}', 'a', 'b')"), /Unknown column 'queued_at'/);
+
+    const first = await ensureSchema(pool, { log: quiet });
+    assert.deepStrictEqual(first.added.sort(), newer.map(c => `abcfold_jobs.${c}`).sort());
+    assert.deepStrictEqual(first.skipped, []);
+    assert.strictEqual(first.error, null);
+    for (const c of newer) assert.ok((await columns()).includes(c), `${c} now exists`);
+
+    // existing data untouched, new columns empty
+    const [row] = await pool.query("SELECT name, status, queued_at, run_params FROM abcfold_jobs WHERE name = 'old job'");
+    assert.deepStrictEqual([row.name, row.status, row.queued_at, row.run_params], ['old job', 'COMPLETED', null, null]);
+    // the insert that failed in production now works
+    await pool.query("INSERT INTO abcfold_jobs (owner_id, job_number, name, run_name, status, queued_at, run_params, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script) VALUES (1, 2, 'new', 'new', 'queued', NOW(3), '{}', 'a', '/w', 'i', '{}', 'a', 'b')");
+
+    // running it again (or two processes at once) changes nothing and does not fail
+    const again = await Promise.all([ensureSchema(pool, { log: quiet }), ensureSchema(pool, { log: quiet })]);
+    for (const r of again) assert.deepStrictEqual([r.added, r.skipped, r.error], [[], [], null]);
+  } finally {
+    await pool.end();
+    const cleanup = newPool();
+    await cleanup.query('DROP DATABASE IF EXISTS abcfold_old');
+    await cleanup.end();
+  }
+});
+
+test('ensureSchema: a database that is not reachable is reported, never thrown', opts, async () => {
+  const { ensureSchema } = require('../backend/services/ensureSchema'); // eslint-disable-line global-require
+  const r = await ensureSchema({ getConnection: async () => { throw new Error('no database'); } }, { log: { log() {}, warn() {}, error() {} } });
+  assert.strictEqual(r.error, 'no database');
+});
