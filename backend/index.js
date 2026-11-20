@@ -7,6 +7,7 @@ const manifest = require('../module.manifest.json');
 const createPool = require('./config/database');
 const buildAbcfoldRouter = require('./routes/abcfoldRoutes');
 const { createQueueTicker } = require('./services/queueTicker');
+const { ensureSchema } = require('./services/ensureSchema');
 
 module.exports = function register(coreApi) {
   // createPool needs coreApi.getModuleConfig(), which is only bound to this
@@ -14,10 +15,15 @@ module.exports = function register(coreApi) {
   // pool at require() time like before (see config/database.js).
   const moduleApi = { ...coreApi, pool: createPool(coreApi) };
   const router = express.Router();
+  // Adds any column schema.sql has and the live table lacks (see
+  // services/ensureSchema.js) before the first request is served or the first
+  // queue tick runs - a missing column otherwise breaks every query using it.
+  const schemaReady = ensureSchema(moduleApi.pool);
+  router.use((req, res, next) => { schemaReady.then(() => next(), () => next()); });
   router.use(buildAbcfoldRouter(moduleApi));
   // Moves every user's job queue on by itself - no browser needed (see
   // services/queueTicker.js; needs "actsAsUsers" in the manifest).
-  createQueueTicker(moduleApi).start();
+  schemaReady.then(() => createQueueTicker(moduleApi).start());
   return {
     router,
     moduleId: manifest.id,
