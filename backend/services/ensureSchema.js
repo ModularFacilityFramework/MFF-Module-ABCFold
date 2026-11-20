@@ -9,7 +9,15 @@
 // unusable until someone fixes the database by hand. So the module checks for
 // itself, once when it starts, and adds what is missing.
 //
-// It does exactly what core's diffing does and no more: ADD COLUMN only, for a
+// It also undoes one known side effect of core's diffing (seen in production,
+// 2026-11): core adds a nullable column to an existing table with the literal
+// text 'NULL' as its DEFAULT (and so a text column such as run_name,
+// failure_reason, exit_code or run_params then reads 'NULL' - a failure box
+// saying "NULL", a job run under the name "NULL" - on every row that did not
+// set it). For a column schema.sql declares with no DEFAULT, the module drops
+// that default again and turns the stored text 'NULL' back into a real NULL.
+//
+// Adding does exactly what core's diffing does and no more: ADD COLUMN only, for a
 // column that is nullable or has a DEFAULT (so it is safe on a table that
 // already has rows). It never alters, renames or drops anything, never touches
 // a table that does not exist yet (creating tables is core's CREATE TABLE IF
@@ -92,18 +100,33 @@ function safeToAdd(definition) {
 
 // pool: this module's own mariadb pool. Never throws; returns what it did.
 async function ensureSchema(pool, { schemaPath = SCHEMA_PATH, log = console } = {}) {
-  const result = { added: [], skipped: [], error: null };
+  const result = { added: [], skipped: [], repaired: [], error: null };
   let conn;
   try {
     const tables = parseSchema(await fs.readFile(schemaPath, 'utf8'));
     conn = await pool.getConnection();
     for (const { table, columns } of tables) {
       const existing = await conn.query(
-        'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+        'SELECT COLUMN_NAME AS name, COLUMN_DEFAULT AS dflt FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
         [table]
       );
       if (existing.length === 0) continue; // not created yet: core's CREATE TABLE IF NOT EXISTS does that
       const have = new Set(existing.map(row => String(row.name).toLowerCase()));
+      const literalNullDefault = new Set(existing.filter(row => row.dflt === "'NULL'").map(row => String(row.name).toLowerCase()));
+      for (const column of columns) {
+        // MariaDB shows a real "no default" as NULL / NULL-without-quotes and a
+        // literal text default with quotes: only the quoted one is the damage.
+        if (!literalNullDefault.has(column.name.toLowerCase())) continue;
+        if (/DEFAULT/i.test(column.definition) || /NOT\s+NULL/i.test(column.definition)) continue;
+        try {
+          await conn.query(`ALTER TABLE \`${table}\` ALTER COLUMN \`${column.name}\` SET DEFAULT NULL`);
+          const fixed = await conn.query(`UPDATE \`${table}\` SET \`${column.name}\` = NULL WHERE \`${column.name}\` = 'NULL'`);
+          result.repaired.push(`${table}.${column.name}`);
+          log.log(`abcfold: ${table}.${column.name} had the text 'NULL' as its default; fixed it (${Number(fixed.affectedRows) || 0} stored values turned back into NULL)`);
+        } catch (err) {
+          log.error(`abcfold: could not repair the default of ${table}.${column.name}: ${err.message}`);
+        }
+      }
       for (const column of columns) {
         if (have.has(column.name.toLowerCase())) continue;
         if (!safeToAdd(column.definition)) {

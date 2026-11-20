@@ -551,8 +551,8 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, run_name, status, queued_at, run_params, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, ?, ?, ?, ?, ?)`,
+          (owner_id, job_number, name, run_name, status, queued_at, run_params, failure_reason, exit_code, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
         [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
       );
 
