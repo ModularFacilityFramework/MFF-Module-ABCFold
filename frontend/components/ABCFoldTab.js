@@ -14,6 +14,7 @@
 // (see docs/MFF-Core_module-core-api.md), against the pages declared in
 // module.manifest.json. Admins set it in core's Access screen.
 import React, { useState } from 'react';
+import { usePageState } from '../usePageState';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
 import ResultsTab from './ResultsTab';
@@ -30,7 +31,10 @@ function ABCFoldTab({ coreApi }) {
   // pages is null when nothing is restricted (every declared tab shows),
   // otherwise the page keys this user may see.
   const { loading, visible, pages } = coreApi.useModuleAccess(manifest.id);
-  const [activeTab, setActiveTab] = useState(null);
+  // Which tab is open, remembered per user across leaving the page and reloads
+  // (see usePageState.js). A saved tab this user can no longer see falls back
+  // to the default below.
+  const [activeTab, setActiveTab] = usePageState(coreApi, 'tab', null);
   // Run tab prefill, and which job (if any) it's editing in place - see
   // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
   // editingJobId props. null editingJobId with a non-null prefill is
@@ -42,7 +46,10 @@ function ABCFoldTab({ coreApi }) {
   // bare nullable prefill value used to produce either way.
   const [runPrefill, setRunPrefill] = useState(null);
   const [runPrefillStatus, setRunPrefillStatus] = useState(null);
-  const [editingJobId, setEditingJobId] = useState(null);
+  // Which job the Run tab is re-running in place. Remembered with the Run
+  // tab's own saved draft: after a reload the form is still that edit, not a
+  // new job (the fields themselves are the Run tab's saved draft).
+  const [editingJobId, setEditingJobId] = usePageState(coreApi, 'run.editingJobId', null);
 
   if (loading) return <div className={styles.loading}>Loading...</div>;
 
@@ -73,6 +80,13 @@ function ABCFoldTab({ coreApi }) {
       prefill: runPrefill,
       prefillStatus: runPrefillStatus,
       editingJobId,
+      // The prefill is applied once; after that the Run tab's own saved draft
+      // is the form (see RunTab.js).
+      onPrefillApplied: () => {
+        setRunPrefill(null);
+        setRunPrefillStatus(null);
+      },
+      onEditingGone: () => setEditingJobId(null),
       onJobCreated: () => {
         setRunPrefill(null);
         setRunPrefillStatus(null);

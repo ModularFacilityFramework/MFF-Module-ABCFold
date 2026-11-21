@@ -1,7 +1,8 @@
 // Setup tab - sbatch/cluster and ABCFold defaults, one row per user
 // (GET/PUT /abcfold/settings). Only ever touches core through the coreApi
 // prop - see docs/MFF-Core_module-core-api.md for the contract.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { usePageState } from '../usePageState';
 import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
@@ -33,6 +34,14 @@ const CHECKBOXES = [
   { key: 'default_templates', label: 'Use templates by default' }
 ];
 
+// The settings a person can change here. Unsaved edits to them are kept as a
+// draft (see usePageState.js) so leaving the tab, reloading or logging out does
+// not throw them away; Save clears it.
+const EDITABLE_FIELDS = [
+  'env_manager', 'env_name', 'slurm_mail_type', 'default_partition', 'default_cpus_per_task',
+  'default_mem', 'default_time', 'default_mmseqs2', 'default_database_dir', 'default_templates'
+];
+
 function SetupTab({ coreApi }) {
   const { api } = coreApi;
   const [form, setForm] = useState(null);
@@ -45,6 +54,9 @@ function SetupTab({ coreApi }) {
   // unrelated field 400ms later would silently clobber a manual edit.
   // "Reset to generated preview" is the explicit way back to live-synced.
   const [previewEdited, setPreviewEdited] = useState(false);
+  const [savedDraft, setSavedDraft] = usePageState(coreApi, 'setup.draft', null);
+  // True once the person has changed something that is not saved yet.
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     api.get('/abcfold/settings')
@@ -58,10 +70,27 @@ function SetupTab({ coreApi }) {
         const gpuPartitions = partitions.filter(p => p.gpusPerNode > 0);
         const isValid = partitions.some(p => p.name === data.default_partition);
         const resolvedDefaultPartition = (!isValid && gpuPartitions.length > 0) ? gpuPartitions[0].name : data.default_partition;
-        setForm({ ...data, default_partition: resolvedDefaultPartition });
+        let loaded = { ...data, default_partition: resolvedDefaultPartition };
+        // Unsaved edits from an earlier visit go back on top of what is saved.
+        // A partition that is no longer on this cluster is not restored.
+        if (savedDraft && typeof savedDraft === 'object' && savedDraft.fields && typeof savedDraft.fields === 'object') {
+          const fields = {};
+          for (const key of EDITABLE_FIELDS) if (savedDraft.fields[key] !== undefined) fields[key] = savedDraft.fields[key];
+          if (partitions.length > 0 && fields.default_partition !== undefined && !partitions.some(p => p.name === fields.default_partition)) {
+            delete fields.default_partition;
+          }
+          loaded = { ...loaded, ...fields };
+          if (savedDraft.previewEdited && typeof savedDraft.sbatchPreview === 'string') {
+            loaded.sbatchPreview = savedDraft.sbatchPreview;
+            setPreviewEdited(true);
+          }
+          dirtyRef.current = true;
+        }
+        setForm(loaded);
       })
       .catch(err => setError(err.message))
       .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
   function refreshPreview() {
@@ -87,9 +116,19 @@ function SetupTab({ coreApi }) {
   ]);
 
   function updateField(key, value) {
+    dirtyRef.current = true;
     setForm(f => ({ ...f, [key]: value }));
     setSaved(false);
   }
+
+  // Keeps the unsaved edits saved as the draft, as they happen.
+  useEffect(() => {
+    if (!form || !dirtyRef.current) return;
+    const fields = {};
+    for (const key of EDITABLE_FIELDS) fields[key] = form[key];
+    setSavedDraft({ fields, previewEdited, sbatchPreview: previewEdited ? form.sbatchPreview : undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form, previewEdited]);
 
   function handleSubmit(e) {
     e.preventDefault();
@@ -97,6 +136,8 @@ function SetupTab({ coreApi }) {
     setError('');
     api.put('/abcfold/settings', form)
       .then(res => {
+        dirtyRef.current = false;
+        setSavedDraft(null);
         setForm(res.data);
         setSaved(true);
       })
@@ -266,6 +307,7 @@ function SetupTab({ coreApi }) {
         className={styles.scriptEditor}
         value={form.sbatchPreview ?? ''}
         onChange={e => {
+          dirtyRef.current = true;
           setPreviewEdited(true);
           setForm(f => ({ ...f, sbatchPreview: e.target.value }));
         }}

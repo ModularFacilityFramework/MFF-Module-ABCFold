@@ -20,6 +20,7 @@
 // which wipes it clean first), Clone always creates a brand new one
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useRef, useState } from 'react';
+import { usePageState } from '../usePageState';
 import LogViewer from './LogViewer';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -109,6 +110,17 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const [selectedJob, setSelectedJob] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('script');
+  // Which job is open and - once the person has picked one themselves - which
+  // of its tabs, remembered per user across leaving the page and reloads (see
+  // usePageState.js). { jobId, tab } or null for the list. The tab is null
+  // while it is still just following the job's state (see tabPickedRef).
+  const [savedView, setSavedView] = usePageState(coreApi, 'results.view', null);
+  // False until the saved view has been put back (or found to be gone), so
+  // the effect that saves the view cannot overwrite it with the empty list
+  // this component starts out showing.
+  const [viewRestored, setViewRestored] = useState(false);
+  // The tab to switch to once the restored job has loaded.
+  const pendingTabRef = useRef(null);
 
   // Loading state shared by both Resubmit and Clone while job.json is
   // being fetched, before handing off to ABCFoldTab.js and switching away
@@ -413,6 +425,31 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // which their choice stays put. Opening another job, or a Rerun, starts
   // following again.
   const tabPickedRef = useRef(false);
+
+  // Puts the saved view back on mount: reopens the job that was open (a job
+  // deleted since just leaves the list, quietly).
+  useEffect(() => {
+    if (savedView && savedView.jobId) viewJob(savedView.jobId, TABS.some(t => t.key === savedView.tab) ? savedView.tab : null, true);
+    else setViewRestored(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // ...and its tab once the job is there (selectTab needs selectedIdRef, set
+  // by the effect above, to know which job's file to read).
+  useEffect(() => {
+    if (!selectedJobId || !pendingTabRef.current) return;
+    const tab = pendingTabRef.current;
+    pendingTabRef.current = null;
+    tabPickedRef.current = true;
+    selectTab(tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJobId]);
+  // Saves what is open as it changes.
+  useEffect(() => {
+    if (!viewRestored) return;
+    if (selectedJobId) setSavedView({ jobId: selectedJobId, tab: tabPickedRef.current ? activeTab : null });
+    else if (!detailLoading) setSavedView(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewRestored, selectedJobId, activeTab, detailLoading]);
   useEffect(() => {
     if (!selectedJobId || !openJobStatus || tabPickedRef.current) return;
     let wanted = 'stdout';
@@ -466,7 +503,10 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openJobQueued, selectedJobId, api]);
 
-  function viewJob(id) {
+  // restoring: the job comes from a saved view, not a click - if it is gone
+  // (or cannot be read) the list is shown without an error.
+  function viewJob(id, restoreTab = null, restoring = false) {
+    pendingTabRef.current = restoreTab;
     setDetailLoading(true);
     setParamsError('');
     setRerunError('');
@@ -490,8 +530,14 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
           refreshFiles(id);
         }
       })
-      .catch(err => setError(err.message))
-      .finally(() => setDetailLoading(false));
+      .catch(err => {
+        pendingTabRef.current = null;
+        if (!restoring) setError(err.message);
+      })
+      .finally(() => {
+        setDetailLoading(false);
+        if (restoring) setViewRestored(true);
+      });
   }
 
   // Reads a job's own job.json back (written by submitJobToSlurm() next to
