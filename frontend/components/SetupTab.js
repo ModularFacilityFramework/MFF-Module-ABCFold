@@ -54,7 +54,10 @@ function SetupTab({ coreApi }) {
   // unrelated field 400ms later would silently clobber a manual edit.
   // "Reset to generated preview" is the explicit way back to live-synced.
   const [previewEdited, setPreviewEdited] = useState(false);
-  const [savedDraft, setSavedDraft] = usePageState(coreApi, 'setup.draft', null);
+  const [savedDraft, setSavedDraft] = usePageState(
+    coreApi, 'setup.draft', null,
+    v => v === null || (typeof v === 'object' && v !== null && typeof v.fields === 'object' && v.fields !== null)
+  );
   // True once the person has changed something that is not saved yet.
   const dirtyRef = useRef(false);
 
