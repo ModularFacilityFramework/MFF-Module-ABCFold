@@ -4,8 +4,9 @@
 // Whatever's in the sbatch script preview box below - regenerated live as
 // fields change, or hand-edited - is exactly what gets sent and run; there's
 // no "was it edited" distinction anywhere in this module.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
+import { usePageState } from '../usePageState';
 
 // No RoseTTAFold3 entry - confirmed against the real, installed abcfold
 // CLI's own --help (v1.1.2, "Tool to run & compare AlphaFold3, Boltz,
@@ -28,30 +29,82 @@ function newLigandEntry() {
   return { key: nextEntryKey++, type: 'ligand', id: '', smiles: '', ccd: '' };
 }
 
-function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId }) {
+// Everything typed into this form, kept as ONE saved draft (see usePageState.js):
+// leaving the tab, reloading the browser or logging out must not cost anyone a
+// half-filled form. Starts as a fresh form, and goes back to one once the job
+// has been created. The sbatch script / input JSON previews are part of it,
+// because a hand-edited script cannot be regenerated.
+function freshDraft() {
+  return {
+    jobName: '',
+    entries: [newProteinEntry()],
+    modelSeeds: '1',
+    models: { alphafold3: true, boltz: true, chai1: true, openfold3: true, protenix: true },
+    mmseqs2: true,
+    templates: false,
+    customTemplatePath: '',
+    ligandSmilesAffinity: '',
+    ligandCcdAffinity: '',
+    ligandChainAffinity: '',
+    modelParamsPath: '',
+    override: true,
+    noVisuals: false,
+    noServer: true,
+    gpuCount: 1,
+    scriptPreview: '',
+    inputJsonFilename: '',
+    inputJsonPreview: '',
+    previewEdited: false
+  };
+}
+
+// A saved draft is only trusted if it still has the shape this form needs;
+// anything else (an older version of the form, a damaged value) starts fresh.
+function usableDraft(draft) {
+  return draft && typeof draft === 'object' && Array.isArray(draft.entries) && draft.entries.length > 0
+    && draft.models && typeof draft.models === 'object' && typeof draft.jobName === 'string';
+}
+
+function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId }) {
   const { api } = coreApi;
-  const [jobName, setJobName] = useState('');
-  const [entries, setEntries] = useState([newProteinEntry()]);
-  const [modelSeeds, setModelSeeds] = useState('1');
-  const [models, setModels] = useState({
-    alphafold3: true, boltz: true, chai1: true, openfold3: true, protenix: true
-  });
-  const [mmseqs2, setMmseqs2] = useState(true);
-  const [templates, setTemplates] = useState(false);
-  const [customTemplatePath, setCustomTemplatePath] = useState('');
-  const [ligandSmilesAffinity, setLigandSmilesAffinity] = useState('');
-  const [ligandCcdAffinity, setLigandCcdAffinity] = useState('');
-  const [ligandChainAffinity, setLigandChainAffinity] = useState('');
-  const [modelParamsPath, setModelParamsPath] = useState('');
-  const [override, setOverride] = useState(true);
-  const [noVisuals, setNoVisuals] = useState(false);
-  const [noServer, setNoServer] = useState(true);
-  const [gpuCount, setGpuCount] = useState(1);
+  const [savedDraft, setDraft, { restored }] = usePageState(coreApi, 'run.draft', null);
+  // One fresh form per mount (new entry keys must not change on every render).
+  const freshRef = useRef(null);
+  if (freshRef.current === null) freshRef.current = freshDraft();
+  const baseOf = current => (usableDraft(current) ? { ...freshRef.current, ...current } : freshRef.current);
+  const draft = baseOf(savedDraft);
+  const restoredDraft = restored && usableDraft(savedDraft);
+  // Entry keys must stay unique after a restore.
+  draft.entries.forEach(e => { if (e.key >= nextEntryKey) nextEntryKey = e.key + 1; });
+  // [value, setter] for one field of the draft; the setter takes a value or
+  // an updater function exactly like useState's.
+  const field = name => [
+    draft[name],
+    value => setDraft(current => {
+      const base = baseOf(current);
+      return { ...base, [name]: typeof value === 'function' ? value(base[name]) : value };
+    })
+  ];
+  const [jobName, setJobName] = field('jobName');
+  const [entries, setEntries] = field('entries');
+  const [modelSeeds, setModelSeeds] = field('modelSeeds');
+  const [models, setModels] = field('models');
+  const [mmseqs2, setMmseqs2] = field('mmseqs2');
+  const [templates, setTemplates] = field('templates');
+  const [customTemplatePath, setCustomTemplatePath] = field('customTemplatePath');
+  const [ligandSmilesAffinity, setLigandSmilesAffinity] = field('ligandSmilesAffinity');
+  const [ligandCcdAffinity, setLigandCcdAffinity] = field('ligandCcdAffinity');
+  const [ligandChainAffinity, setLigandChainAffinity] = field('ligandChainAffinity');
+  const [modelParamsPath, setModelParamsPath] = field('modelParamsPath');
+  const [override, setOverride] = field('override');
+  const [noVisuals, setNoVisuals] = field('noVisuals');
+  const [noServer, setNoServer] = field('noServer');
+  const [gpuCount, setGpuCount] = field('gpuCount');
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [scriptPreview, setScriptPreview] = useState('');
+  const [scriptPreview, setScriptPreview] = field('scriptPreview');
   // The exact input-JSON filename baked into scriptPreview's abcfoldCommand
   // line by the preview call that generated it - must travel with
   // scriptContent at submit time (POST /jobs), otherwise the backend would
@@ -59,17 +112,17 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   // while the (possibly several seconds older) script text still asks for
   // the one from this preview, and the job fails on the cluster looking
   // for a file that was never created under that name.
-  const [inputJsonFilename, setInputJsonFilename] = useState('');
+  const [inputJsonFilename, setInputJsonFilename] = field('inputJsonFilename');
   // The actual AF3 input JSON text (not just its filename) - only needed
   // for the "Download files" button below, so a user can take the exact
   // submit.sh + input JSON this tab would submit and run/debug it by hand
   // outside this module entirely.
-  const [inputJsonPreview, setInputJsonPreview] = useState('');
+  const [inputJsonPreview, setInputJsonPreview] = field('inputJsonPreview');
   // Guards only the live-refresh below from overwriting a manual edit
   // mid-typing - it has no bearing on what gets submitted. Whatever's in
   // scriptPreview at "Run job" time is sent, full stop, regardless of
   // this flag.
-  const [previewEdited, setPreviewEdited] = useState(false);
+  const [previewEdited, setPreviewEdited] = field('previewEdited');
   // Mirrors prefillStatus into local state so it can be dismissed (the
   // 'found' case) without the parent needing to track that too - null
   // means no restore was attempted (an ordinary fresh Run tab), 'found'
@@ -81,13 +134,18 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   useEffect(() => {
     api.get('/abcfold/settings').then(res => {
       const s = res.data;
-      setMmseqs2(!!s.default_mmseqs2);
-      setTemplates(!!s.default_templates);
+      // The Setup defaults only start a NEW form; a restored draft keeps
+      // whatever the user had chosen in it.
+      if (!restoredDraft) {
+        setMmseqs2(!!s.default_mmseqs2);
+        setTemplates(!!s.default_templates);
+      }
       if (s.workspace && !s.workspace.active) {
         setWorkspaceActive(false);
         setSettingsWarning('Your workspace storage isn’t available, so ABCFold jobs can’t be created — check the Setup tab.');
       }
     }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
   // prefill: a job's own job.json (see abcfoldRoutes.js's JOB_PARAMS_FILENAME),
@@ -105,6 +163,7 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
   useEffect(() => {
     if (prefillStatus === 'not_found') {
       setRestoreBanner('not_found');
+      if (onPrefillApplied) onPrefillApplied();
       return;
     }
     if (prefillStatus !== 'found' || !prefill) return;
@@ -129,7 +188,24 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
     setGpuCount(prefill.gpuCount || 1);
     setPreviewEdited(false);
     setRestoreBanner('found');
+    // Used once: the form is a saved draft from here on, so leaving the tab
+    // and coming back must show what was typed since, not apply this again.
+    if (onPrefillApplied) onPrefillApplied();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillStatus, prefill]);
+
+  // A Resubmit that is still open after a reload or a long absence refers to a
+  // job that may have been deleted since: then it is no longer an edit of that
+  // job, just a form - the draft stays, without an error.
+  useEffect(() => {
+    if (!editingJobId) return;
+    let cancelled = false;
+    api.get(`/abcfold/jobs/${editingJobId}`).catch(err => {
+      if (!cancelled && err.response && err.response.status === 404 && onEditingGone) onEditingGone();
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingJobId]);
 
   function buildPayload() {
     return {
@@ -236,7 +312,12 @@ function RunTab({ coreApi, onJobCreated, prefill, prefillStatus, editingJobId })
       : api.post('/abcfold/jobs', payload);
 
     request
-      .then(() => onJobCreated())
+      .then(() => {
+        // The job exists now: the next visit starts a fresh form.
+        freshRef.current = freshDraft();
+        setDraft(null);
+        onJobCreated();
+      })
       .catch(err => setError(err.response?.data?.message || err.response?.data?.error || err.message))
       .finally(() => setSubmitting(false));
   }
