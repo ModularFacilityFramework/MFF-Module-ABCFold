@@ -29,11 +29,11 @@ function newLigandEntry() {
   return { key: nextEntryKey++, type: 'ligand', id: '', smiles: '', ccd: '' };
 }
 
-// Everything typed into this form, kept as ONE saved draft (see usePageState.js):
+// Everything typed into this form is kept as a saved draft (see usePageState.js):
 // leaving the tab, reloading the browser or logging out must not cost anyone a
 // half-filled form. Starts as a fresh form, and goes back to one once the job
-// has been created. The sbatch script / input JSON previews are part of it,
-// because a hand-edited script cannot be regenerated.
+// has been created. The sbatch script / input JSON previews are saved too
+// (separately), because a hand-edited script cannot be regenerated.
 function freshDraft() {
   return {
     jobName: '',
@@ -51,11 +51,16 @@ function freshDraft() {
     noVisuals: false,
     noServer: true,
     gpuCount: 1,
-    scriptPreview: '',
-    inputJsonFilename: '',
-    inputJsonPreview: '',
     previewEdited: false
   };
+}
+
+// The generated sbatch script and the input JSON it refers to.
+const SCRIPT_FIELDS = ['scriptPreview', 'inputJsonFilename', 'inputJsonPreview'];
+function pickFields(source, names) {
+  const out = {};
+  names.forEach(n => { out[n] = source[n] !== undefined ? source[n] : ''; });
+  return out;
 }
 
 // A saved draft is only trusted if it still has the shape this form needs;
@@ -67,12 +72,20 @@ function usableDraft(draft) {
 
 function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId }) {
   const { api } = coreApi;
-  const [savedDraft, setDraft, { restored }] = usePageState(coreApi, 'run.draft', null);
+  // The form fields are one saved draft. The generated script and input JSON
+  // are saved separately: each saved value has a size limit, and a long
+  // sequence list must not push the form itself over it.
+  const [savedDraft, setDraft, { restored }] = usePageState(coreApi, 'run.draft', null, v => v === null || usableDraft(v));
+  const [savedScript, setScript] = usePageState(coreApi, 'run.script', null, v => v === null || typeof v === 'object');
   // One fresh form per mount (new entry keys must not change on every render).
   const freshRef = useRef(null);
   if (freshRef.current === null) freshRef.current = freshDraft();
   const baseOf = current => (usableDraft(current) ? { ...freshRef.current, ...current } : freshRef.current);
-  const draft = baseOf(savedDraft);
+  const draft = {
+    ...baseOf(savedDraft),
+    ...pickFields({}, SCRIPT_FIELDS),
+    ...(savedScript && typeof savedScript === 'object' ? savedScript : {})
+  };
   const restoredDraft = restored && usableDraft(savedDraft);
   // Entry keys must stay unique after a restore.
   draft.entries.forEach(e => { if (e.key >= nextEntryKey) nextEntryKey = e.key + 1; });
@@ -80,10 +93,19 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
   // an updater function exactly like useState's.
   const field = name => [
     draft[name],
-    value => setDraft(current => {
-      const base = baseOf(current);
-      return { ...base, [name]: typeof value === 'function' ? value(base[name]) : value };
-    })
+    value => {
+      if (SCRIPT_FIELDS.includes(name)) {
+        setScript(current => {
+          const base = { ...pickFields(freshRef.current, SCRIPT_FIELDS), ...(current || {}) };
+          return { ...base, [name]: typeof value === 'function' ? value(base[name]) : value };
+        });
+      } else {
+        setDraft(current => {
+          const base = baseOf(current);
+          return { ...base, [name]: typeof value === 'function' ? value(base[name]) : value };
+        });
+      }
+    }
   ];
   const [jobName, setJobName] = field('jobName');
   const [entries, setEntries] = field('entries');
@@ -316,6 +338,7 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
         // The job exists now: the next visit starts a fresh form.
         freshRef.current = freshDraft();
         setDraft(null);
+        setScript(null);
         onJobCreated();
       })
       .catch(err => setError(err.response?.data?.message || err.response?.data?.error || err.message))

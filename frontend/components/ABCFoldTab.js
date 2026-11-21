@@ -34,7 +34,7 @@ function ABCFoldTab({ coreApi }) {
   // Which tab is open, remembered per user across leaving the page and reloads
   // (see usePageState.js). A saved tab this user can no longer see falls back
   // to the default below.
-  const [activeTab, setActiveTab] = usePageState(coreApi, 'tab', null);
+  const [activeTab, setActiveTab] = usePageState(coreApi, 'tab', null, v => v === null || TABS.some(t => t.key === v));
   // Run tab prefill, and which job (if any) it's editing in place - see
   // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
   // editingJobId props. null editingJobId with a non-null prefill is
@@ -49,7 +49,7 @@ function ABCFoldTab({ coreApi }) {
   // Which job the Run tab is re-running in place. Remembered with the Run
   // tab's own saved draft: after a reload the form is still that edit, not a
   // new job (the fields themselves are the Run tab's saved draft).
-  const [editingJobId, setEditingJobId] = usePageState(coreApi, 'run.editingJobId', null);
+  const [editingJobId, setEditingJobId] = usePageState(coreApi, 'run.editingJobId', null, v => v === null || Number.isFinite(Number(v)));
 
   if (loading) return <div className={styles.loading}>Loading...</div>;
 

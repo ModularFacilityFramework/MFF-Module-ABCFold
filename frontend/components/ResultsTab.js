@@ -114,7 +114,10 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   // of its tabs, remembered per user across leaving the page and reloads (see
   // usePageState.js). { jobId, tab } or null for the list. The tab is null
   // while it is still just following the job's state (see tabPickedRef).
-  const [savedView, setSavedView] = usePageState(coreApi, 'results.view', null);
+  const [savedView, setSavedView] = usePageState(
+    coreApi, 'results.view', null,
+    v => v === null || (typeof v === 'object' && v !== null && v.jobId !== undefined && v.jobId !== null)
+  );
   // False until the saved view has been put back (or found to be gone), so
   // the effect that saves the view cannot overwrite it with the empty list
   // this component starts out showing.
