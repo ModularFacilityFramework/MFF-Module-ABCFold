@@ -1,3 +1,5 @@
+const moduleCall = require('./moduleCall');
+
 // Thin wrapper around coreApi.callModule() for the Slurm module's own
 // /external/* routes. There is no coreApi.slurm.* and never will be - core
 // stays generic on principle (see docs/MFF-Core_module-core-api.md's
@@ -53,27 +55,15 @@ function describeFailure(r) {
 }
 
 // Every function below takes `call`, a function (method, path, options) ->
-// callModule-style result, bound to ONE person. There are two ways to get it:
-//  - asCaller(coreApi, token): a person's own request - their own token,
-//    passed straight through (as before).
-//  - asUser(coreApi, userId): the queue's background run, with no request and
-//    no browser: coreApi.callModuleAsUser(), which core allows only for a
-//    module that declares "actsAsUsers" and only for the Slurm module this
-//    one `requires` (docs: see manifest). Slurm sees that same person either
-//    way and applies its own per-user gate. Against a core that does not have
-//    callModuleAsUser yet it answers status 0 (nothing is ever sent) instead
-//    of throwing.
+// callModule-style result, bound to ONE person (see moduleCall.js): their own
+// request's token, or - from the module's timer - core's callModuleAsUser.
+// Slurm sees that same person either way and applies its own per-user gate.
 function asCaller(coreApi, token) {
-  return (method, path, options) => coreApi.callModule(token, 'slurm', method, path, options);
+  return moduleCall.asCaller(coreApi, token, 'slurm');
 }
 
 function asUser(coreApi, userId) {
-  return async (method, path, options) => {
-    if (typeof coreApi.callModuleAsUser !== 'function') {
-      return { ok: false, status: 0, error: 'This core cannot act for a user in the background yet.', refused: true, reason: 'unsupported' };
-    }
-    return coreApi.callModuleAsUser(userId, 'slurm', method, path, options);
-  };
+  return moduleCall.asUser(coreApi, userId, 'slurm');
 }
 
 async function listGpuPartitions(call) {

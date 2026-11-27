@@ -14,16 +14,42 @@
 // advisory lock in jobQueue.js means only one of them sends a given user's next
 // job; the others see 'busy' and carry on. One user failing (refused, Slurm
 // down, a bug) never stops the others - each is handled on its own.
-const { backgroundActor, advanceForActor } = require('./queueWorker');
+const { backgroundActor, advanceForActor, refreshJobStatus } = require('./queueWorker');
+const { syncOwnerItems, ownersWithPendingItems } = require('./projectItems');
+const { TERMINAL_STATES, QUEUED, DRAFT } = require('./jobStates');
 
 const DEFAULT_INTERVAL_MS = 30 * 1000;
 const FIRST_TICK_DELAY_MS = 5 * 1000;
+// Every this many ticks (about 5 minutes) the running jobs of projects are
+// re-read from Slurm even with nothing queued behind them, so the status
+// Science shows for them follows without anyone opening ABCFold.
+const STATUS_EVERY_TICKS = 10;
 
-function createQueueTicker(coreApi, { intervalMs = DEFAULT_INTERVAL_MS, firstDelayMs = FIRST_TICK_DELAY_MS, log = console } = {}) {
+function createQueueTicker(coreApi, {
+  intervalMs = DEFAULT_INTERVAL_MS, firstDelayMs = FIRST_TICK_DELAY_MS,
+  statusEveryTicks = STATUS_EVERY_TICKS, log = console
+} = {}) {
   let timer = null;
   let firstTimer = null;
   let running = false;
   let warnedUnsupported = false;
+  let ticks = 0;
+
+  async function refreshProjectJobs(conn) {
+    const finished = [...TERMINAL_STATES, QUEUED, DRAFT];
+    const jobs = await conn.query(
+      `SELECT * FROM abcfold_jobs WHERE project_id IS NOT NULL AND slurm_job_id IS NOT NULL
+         AND status NOT IN (${finished.map(() => '?').join(', ')}) ORDER BY id`,
+      finished
+    );
+    for (const job of jobs) {
+      try {
+        await refreshJobStatus(backgroundActor(coreApi, job.owner_id), conn, job);
+      } catch (err) {
+        log.error(`abcfold: refreshing job ${job.id} failed: ${err.message}`);
+      }
+    }
+  }
 
   // One pass over everyone with queued jobs. Never throws, never overlaps
   // itself (a slow Slurm must not pile ticks up). Returns a small summary.
@@ -55,6 +81,17 @@ function createQueueTicker(coreApi, { intervalMs = DEFAULT_INTERVAL_MS, firstDel
         } catch (err) {
           summary.outcomes.error = (summary.outcomes.error || 0) + 1;
           log.error(`abcfold: advancing the queue of user ${userId} failed: ${err.message}`);
+        }
+      }
+      ticks += 1;
+      if (ticks % statusEveryTicks === 0) await refreshProjectJobs(conn);
+      // Tell Science what changed: new items, statuses, removals, and the
+      // move of jobs without a project into the "Project template".
+      for (const userId of await ownersWithPendingItems(conn)) {
+        try {
+          await syncOwnerItems(backgroundActor(coreApi, userId).science, conn, userId);
+        } catch (err) {
+          log.error(`abcfold: updating the project items of user ${userId} failed: ${err.message}`);
         }
       }
     } catch (err) {

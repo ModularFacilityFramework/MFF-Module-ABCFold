@@ -16,6 +16,8 @@ const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
 const { createStore, withOwnerLock } = require('../services/jobQueue');
 const { requestActor, refreshJobStatus, advanceForActor } = require('../services/queueWorker');
+const { projectAccess, whyCannotRun, parseProjectId, readableProjects } = require('../services/projects');
+const { queueRemoval, syncOwnerItems } = require('../services/projectItems');
 const { Readable } = require('stream');
 
 // Relative subfolder (inside workDir) the abcfold CLI itself writes its
@@ -31,7 +33,7 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 const RUN_PARAM_FIELDS = [
   'name', 'sequences', 'modelSeeds', 'models', 'mmseqs2', 'templates',
   'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
-  'modelParamsPath', 'override', 'noVisuals', 'noServer', 'gpuCount'
+  'modelParamsPath', 'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId'
 ];
 function extractRunParams(body) {
   const params = {};
@@ -356,6 +358,59 @@ function advanceUserQueueInBackground(coreApi, req) {
   });
 }
 
+// Tells Science about the caller's changed project items, after the response
+// has gone out (the module's timer retries whatever does not get through).
+function syncItemsInBackground(coreApi, req) {
+  setImmediate(async () => {
+    let conn;
+    try {
+      conn = await coreApi.pool.getConnection();
+      await syncOwnerItems(requestActor(coreApi, req).science, conn, req.user.id);
+    } catch (err) {
+      console.error('abcfold: updating project items failed:', err.message);
+    } finally {
+      if (conn) conn.release();
+    }
+  });
+}
+
+// May the caller see this job of theirs? Its project has to be readable.
+// (Jobs without a project, and old ones moved into the template, are their
+// owner's as before.) Returns null when yes, else { status, body }.
+async function whyCannotSee(coreApi, req, job) {
+  if (!job.project_id || job.in_template) return null;
+  const access = await projectAccess(coreApi, req.user, job.project_id);
+  if (access.state !== 'ok') return { status: 503, body: { error: `Projects are not available right now: ${access.error}` } };
+  if (!access.canRead) return { status: 404, body: { error: 'Job not found' } };
+  return null;
+}
+
+// The caller's own job, if they may see it; otherwise answers the request and
+// returns null.
+async function findVisibleJob(coreApi, req, res, conn) {
+  const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  if (rows.length === 0) {
+    res.status(404).json({ error: 'Job not found' });
+    return null;
+  }
+  const hidden = await whyCannotSee(coreApi, req, rows[0]);
+  if (hidden) {
+    res.status(hidden.status).json(hidden.body);
+    return null;
+  }
+  return rows[0];
+}
+
+// The project a create/resubmit asks to run in, checked: write access, not
+// archived. Returns { projectId } or { status, body }.
+async function checkRunProject(coreApi, req, requested) {
+  const projectId = parseProjectId(requested);
+  if (!projectId) return { status: 400, body: { error: 'Choose a project to run this job in' } };
+  const refusal = whyCannotRun(await projectAccess(coreApi, req.user, projectId));
+  if (refusal) return { status: refusal.status, body: { error: refusal.message } };
+  return { projectId };
+}
+
 // A job row as the app gets it: plus its place in the user's queue
 // (1 = next to be sent), or null when it is not queued.
 async function jobWithQueuePosition(conn, jobId, ownerId) {
@@ -428,12 +483,26 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
-        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, failure_reason, exit_code, queued_at, created_at FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, failure_reason, exit_code, queued_at, created_at, project_id, in_template FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
         [req.user.id]
       );
       const positions = await createStore(conn).queuePositions(req.user.id);
-      res.json(rows.map(row => ({ ...row, queue_position: row.status === QUEUED ? positions.get(String(row.id)) || null : null })));
+      // A job in a project is shown only while the caller can read it. The
+      // template is asked about too, for its number and title, but never hides
+      // anyone's own old jobs.
+      const seen = await readableProjects(coreApi, req.user, rows.filter(r => r.project_id).map(r => r.project_id));
+      if (seen.unavailable) return res.status(503).json({ error: `Projects are not available right now: ${seen.unavailable}` });
+      const visible = rows.filter(r => !r.project_id || r.in_template || seen.projects.has(r.project_id));
+      res.json(visible.map(row => {
+        const project = row.project_id ? seen.projects.get(row.project_id) : null;
+        return {
+          ...row,
+          project: project ? { id: row.project_id, number: project.number, title: project.title } : null,
+          queue_position: row.status === QUEUED ? positions.get(String(row.id)) || null : null
+        };
+      }));
       if (positions.size > 0) advanceUserQueueInBackground(coreApi, req);
+      if (rows.length > 0) syncItemsInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch jobs', message: err.message });
     } finally {
@@ -448,6 +517,8 @@ module.exports = function buildRouter(coreApi) {
     try {
       const job = await jobWithQueuePosition(conn, req.params.id, req.user.id);
       if (!job) return res.status(404).json({ error: 'Job not found' });
+      const hidden = await whyCannotSee(coreApi, req, job);
+      if (hidden) return res.status(hidden.status).json(hidden.body);
       res.json(job);
       // Someone watching a queued job is the clock for their queue.
       if (job.status === QUEUED) advanceUserQueueInBackground(coreApi, req);
@@ -502,6 +573,10 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
+      // Every job runs in a project the caller can write.
+      const target = await checkRunProject(coreApi, req, req.body && req.body.projectId);
+      if (!target.projectId) return res.status(target.status).json(target.body);
+
       // Per-owner sequential number (1, 2, 3, ...), not the row's own global
       // id - shown to the user as "J<jobNumber>" and used to name this job's
       // own workDir, under this module's own subfolder of the user's core
@@ -551,9 +626,9 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, run_name, status, queued_at, run_params, failure_reason, exit_code, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
+          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
       );
 
       // The job is in the user's queue now. If none of their other jobs is
@@ -561,6 +636,7 @@ module.exports = function buildRouter(coreApi) {
       // queueing existed; otherwise it waits for its turn.
       await advanceUserQueue(coreApi, req, conn);
       const job = await jobWithQueuePosition(conn, result.insertId, req.user.id);
+      syncItemsInBackground(coreApi, req);
       if (job.status === 'draft') {
         return res.status(502).json({ error: 'Job created but failed to submit to Slurm', message: job.failure_reason, job });
       }
@@ -606,6 +682,14 @@ module.exports = function buildRouter(coreApi) {
           return { status: 409, body: { error: 'Job is still in progress' } };
         }
 
+        // Runs in the project asked for, else the one it is already in. A job
+        // from before projects sits in the template, which nobody can write,
+        // so it needs a project chosen.
+        const requested = (req.body && req.body.projectId) || (existingJob.in_template ? null : existingJob.project_id);
+        const target = await checkRunProject(coreApi, req, requested);
+        if (!target.projectId) return { status: target.status, body: target.body };
+        const moves = existingJob.project_id !== target.projectId || !!existingJob.in_template;
+
         const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
         if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
         const { name, runName, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
@@ -625,13 +709,14 @@ module.exports = function buildRouter(coreApi) {
         // A queued job being edited keeps its place; anything else joins the
         // back of the line now.
         const keepPlace = existingJob.status === QUEUED && existingJob.queued_at ? existingJob.queued_at : null;
+        if (moves) await queueRemoval(conn, existingJob);
         await conn.query(
           `UPDATE abcfold_jobs
-            SET name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
+            SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
                 models_selected = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
                 input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
            WHERE id = ?`,
-          [name, runName, keepPlace, models.join(','), JSON.stringify(extractRunParams(req.body)),
+          [target.projectId, name, runName, keepPlace, models.join(','), JSON.stringify(extractRunParams(req.body)),
             inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
         );
         return { id: existingJob.id };
@@ -641,6 +726,7 @@ module.exports = function buildRouter(coreApi) {
 
       await advanceUserQueue(coreApi, req, conn);
       const job = await jobWithQueuePosition(conn, changed.value.id, req.user.id);
+      syncItemsInBackground(coreApi, req);
       if (job.status === 'draft') {
         return res.status(502).json({ error: 'Failed to submit job', message: job.failure_reason, job });
       }
@@ -677,6 +763,7 @@ module.exports = function buildRouter(coreApi) {
       if (!cancelled.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
       if (cancelled.value.status) return res.status(cancelled.value.status).json(cancelled.value.body);
       res.json(await jobWithQueuePosition(conn, cancelled.value.id, req.user.id));
+      syncItemsInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to cancel job', message: err.message });
     } finally {
@@ -707,8 +794,12 @@ module.exports = function buildRouter(coreApi) {
       } catch (fsErr) {
         return res.status(502).json({ error: 'Failed to delete job folder', message: fsErr.message });
       }
+      // Its project item goes too (kept as a pending removal until Science
+      // has done it).
+      await queueRemoval(conn, job);
       await conn.query('DELETE FROM abcfold_jobs WHERE id = ?', [job.id]);
       res.status(200).json({ success: true });
+      syncItemsInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to delete job', message: err.message });
     } finally {
@@ -723,9 +814,8 @@ module.exports = function buildRouter(coreApi) {
   router.get('/jobs/:id/status', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = jobRows[0];
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
       if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
       const refreshed = await refreshJobStatus(requestActor(coreApi, req), conn, job);
@@ -733,6 +823,7 @@ module.exports = function buildRouter(coreApi) {
         return res.status(refreshed.status || 502).json({ error: 'Failed to fetch job status', message: refreshed.error });
       }
       res.json({ ...refreshed.result, failureReason: refreshed.failure ? refreshed.failure.reason : null });
+      syncItemsInBackground(coreApi, req);
       // A job that has ended frees this user's slot: send their next queued
       // job, if any (after the response - Slurm is not asked twice here).
       if (TERMINAL_STATES.includes(refreshed.state)) advanceUserQueueInBackground(coreApi, req);
@@ -761,9 +852,8 @@ module.exports = function buildRouter(coreApi) {
   router.get('/jobs/:id/files', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = jobRows[0];
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
 
       try {
         const entries = await fs.readdir(job.output_dir, { recursive: true });
@@ -804,9 +894,8 @@ module.exports = function buildRouter(coreApi) {
 
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = jobRows[0];
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
 
       const resolvedDir = path.resolve(job.output_dir);
       const resolvedFile = path.resolve(job.output_dir, file);
@@ -838,9 +927,9 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/:id/download-ticket', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT id FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      res.json({ ticket: mintDownloadTicket(jobRows[0].id) });
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
+      res.json({ ticket: mintDownloadTicket(job.id) });
     } catch (err) {
       res.status(500).json({ error: 'Failed to prepare the download', message: err.message });
     } finally {
@@ -913,9 +1002,8 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/:id/report-ticket', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = jobRows[0];
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
 
       try {
         const stat = await fs.stat(path.join(job.output_dir, ABCFOLD_OUTPUT_SUBDIR, REPORT_ENTRY_FILE));

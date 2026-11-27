@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.99",
+  "version": "0.1.100",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -24,7 +24,8 @@
   "backendEntry": "backend/index.js",
   "frontendEntry": "frontend/index.js",
   "requires": [
-    "slurm"
+    "slurm",
+    "science"
   ],
   "actsAsUsers": true,
   "publicRoutes": [
