@@ -71,7 +71,7 @@ function fakeScience() {
       const project = science.projects.get(Number(projectId));
       const level = project && project.grants[userId];
       if (!level) return { ok: true, access: 'none', can_read: false, can_write: false, project: null, error: null };
-      return { ok: true, access: level, can_read: true, can_write: level === 'write', project: { id: Number(projectId), number: project.number, title: project.title, archived: project.archived }, error: null };
+      return { ok: true, access: level, can_read: true, can_write: level === 'write', project: { id: Number(projectId), number: project.number, title: project.title, archived: project.archived, is_template: Number(projectId) === TEMPLATE_ID }, error: null };
     },
     handle(userId, method, apiPath, opts = {}) {
       science.calls.push({ userId, method, apiPath, body: opts.body });
@@ -862,12 +862,17 @@ test('projects: a job needs a project the user can write that is not archived; n
       [2, 2, 403, /only read/],
       [1, 3, 409, /archived/],
       [1, 42, 403, /do not have access/],
-      [1, TEMPLATE_ID, 403, /only read/]
+      [1, TEMPLATE_ID, 409, /template only holds older work/]
     ]) {
       const res = await attempt(user, projectId);
       assert.strictEqual(res.status, status, `user ${user}, project ${projectId}`);
       assert.match(res.body.error, message);
     }
+    // administrators and developers have write on the template too: still no new jobs in it
+    slurm.science.projects.get(TEMPLATE_ID).grants[1] = 'write';
+    const asAdmin = await attempt(1, TEMPLATE_ID);
+    assert.strictEqual(asAdmin.status, 409);
+    assert.match(asAdmin.body.error, /template only holds older work/);
     slurm.science.mode = 'unavailable';
     assert.strictEqual((await attempt(1, 1)).status, 503);
     assert.strictEqual((await backend.rows()).length, 0);

@@ -47,7 +47,7 @@ function ABCFoldTab({ coreApi }) {
   const [runPrefill, setRunPrefill] = useState(null);
   const [runPrefillStatus, setRunPrefillStatus] = useState(null);
   // Set between a submit on the Run tab and the Results tab showing it, so
-  // saved Results state cannot hide the new job (see afterSubmit.js).
+  // saved Results state cannot hide the new job (see projectView.js).
   const [submitted, setSubmitted] = useState(null);
   // Which job the Run tab is re-running in place. Remembered with the Run
   // tab's own saved draft: after a reload the form is still that edit, not a
@@ -68,6 +68,10 @@ function ABCFoldTab({ coreApi }) {
   if (!currentTab) return <div className={styles.loading}>No ABCFold pages are available to you.</div>;
 
   const ActiveComponent = currentTab.component;
+  // One tab per project at the top of the page, drawn by core; the chosen one
+  // is remembered per user. Everything below shows that project. Missing on a
+  // core older than v0.1.227.
+  const ProjectTabs = coreApi.ui && coreApi.ui.ProjectTabs;
   // RunTab and ResultsTab are the two tabs that need extra props, all for
   // the same reason: jumping to another tab is plain React state here, not
   // routing. RunTab needs to land on Results after creating/resubmitting a
@@ -122,7 +126,8 @@ function ABCFoldTab({ coreApi }) {
     };
   }
 
-  return (
+  // A plain function, not a component: it must not use hooks.
+  const renderPage = selection => (
     <div>
       <div className={styles.tabBar}>
         {visibleTabs.map(tab => (
@@ -138,9 +143,26 @@ function ABCFoldTab({ coreApi }) {
       </div>
 
       <div className={styles.content}>
-        <ActiveComponent coreApi={coreApi} {...extraProps} />
+        {currentTab.key === 'results' && selection && !selection.ready
+          ? null // nothing project-specific until the tabs have loaded
+          : (
+            <ActiveComponent
+              // Each project keeps its own Results view (open job and tab).
+              key={currentTab.key === 'results' ? `results-${(selection && selection.projectId) || 0}` : currentTab.key}
+              coreApi={coreApi}
+              selection={selection}
+              {...extraProps}
+            />
+          )}
       </div>
     </div>
+  );
+
+  if (!ProjectTabs) return renderPage(null);
+  return (
+    <ProjectTabs rememberAs={`${manifest.id}.main`} moduleId={manifest.id}>
+      {renderPage}
+    </ProjectTabs>
   );
 }
 

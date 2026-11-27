@@ -21,7 +21,7 @@
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useRef, useState } from 'react';
 import { usePageState } from '../usePageState';
-import { resultsStateAfterSubmit } from '../afterSubmit';
+import { jobBelongsToTab, viewAfterSubmit } from '../projectView';
 import LogViewer from './LogViewer';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -107,7 +107,7 @@ function projectLabel(project) {
   return project ? `${project.number} — ${project.title}` : 'No project';
 }
 
-function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, onSubmittedShown }) {
+function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, submitted, onSubmittedShown }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -119,13 +119,12 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
   // of its tabs, remembered per user across leaving the page and reloads (see
   // usePageState.js). { jobId, tab } or null for the list. The tab is null
   // while it is still just following the job's state (see tabPickedRef).
+  // Each project tab keeps its own: this component is remounted per project.
+  const tabProjectId = (selection && selection.projectId) || 0;
   const [savedView, setSavedView] = usePageState(
-    coreApi, 'results.view', null,
+    coreApi, `results.view.p${tabProjectId}`, null,
     v => v === null || (typeof v === 'object' && v !== null && v.jobId !== undefined && v.jobId !== null)
   );
-  // The project the job list is narrowed to (null = every project).
-  const [projectFilter, setProjectFilter] = usePageState(coreApi, 'results.project', null, v => v === null || Number(v) > 0);
-  const ProjectPicker = coreApi.ui && coreApi.ui.ProjectPicker;
   // False until the saved view has been put back (or found to be gone), so
   // the effect that saves the view cannot overwrite it with the empty list
   // this component starts out showing.
@@ -439,14 +438,10 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
 
   // Puts the saved view back on mount: reopens the job that was open (a job
   // deleted since just leaves the list, quietly). Straight after a submit,
-  // whatever would hide the submitted job is set aside first.
+  // another open job is set aside so the submitted one is seen.
   useEffect(() => {
-    const start = resultsStateAfterSubmit(projectFilter, savedView, submitted);
-    if (submitted) {
-      if (start.filter !== projectFilter) setProjectFilter(start.filter);
-      onSubmittedShown();
-    }
-    const view = start.view;
+    const view = viewAfterSubmit(savedView, submitted, tabProjectId);
+    if (submitted) onSubmittedShown();
     if (view && view.jobId) viewJob(view.jobId, TABS.some(t => t.key === view.tab) ? view.tab : null, true);
     else setViewRestored(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -461,6 +456,11 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
     selectTab(tab);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedJobId]);
+  // A job that has since moved to another project belongs under that tab.
+  useEffect(() => {
+    if (selectedJob && !jobBelongsToTab(selectedJob, selection)) setSelectedJob(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedJob, tabProjectId]);
   // Saves what is open as it changes.
   useEffect(() => {
     if (!viewRestored) return;
@@ -619,6 +619,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
   // with otherwise (a job predating this module's job.json feature, e.g.),
   // and that's a real, honest limitation, not a bug to work around.
   function handleRerun() {
+    if (selection && !selection.canCreate) return;
     setRerunning(true);
     setRerunError('');
     const id = selectedJob.id;
@@ -638,7 +639,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
         setReportUrl(null);
         setReportError('');
         tabPickedRef.current = false;
-        return api.post(`/abcfold/jobs/${id}/submit`, result.params);
+        return api.post(`/abcfold/jobs/${id}/submit`, { ...result.params, projectId: (selection && selection.projectId) || undefined });
       })
       .then(res => {
         if (!res) return;
@@ -881,6 +882,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
             {' '}Resubmit and Clone both go to the Run tab to review or edit first; Rerun runs it again
             immediately, unchanged.
+            {selection && !selection.canCreate && ` Rerun is off here${selection.reason ? ` (${selection.reason})` : ''}: use Resubmit or Clone, then choose a project tab you can write.`}
           </p>
         )}
 
@@ -900,7 +902,13 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
               <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
                 {paramsLoading ? 'Loading...' : 'Resubmit'}
               </button>
-              <button type="button" className={styles.refreshButton} onClick={handleRerun} disabled={rerunning}>
+              <button
+                type="button"
+                className={styles.refreshButton}
+                onClick={handleRerun}
+                disabled={rerunning || Boolean(selection && !selection.canCreate)}
+                title={selection && !selection.canCreate ? selection.reason || undefined : undefined}
+              >
                 {rerunning ? 'Rerunning...' : 'Rerun'}
               </button>
             </>
@@ -1024,27 +1032,12 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, on
   if (loading) return <div className={styles.loading}>Loading...</div>;
   if (error) return <div className={styles.errorBanner}>{error}</div>;
 
-  const shownJobs = projectFilter ? jobs.filter(j => String(j.project_id) === String(projectFilter)) : jobs;
+  const shownJobs = jobs.filter(j => jobBelongsToTab(j, selection));
 
   return (
     <div className={styles.list}>
-      {ProjectPicker && (
-        <div className={styles.projectFilter}>
-          <span>Project</span>
-          <ProjectPicker
-            mode="single"
-            includeArchived
-            rememberAs="abcfold.results.projectPicker"
-            value={projectFilter}
-            onChange={id => setProjectFilter(id === undefined ? null : id)}
-          />
-          {projectFilter
-            ? <button type="button" className={styles.refreshButton} onClick={() => setProjectFilter(null)}>Show all projects</button>
-            : <span className={styles.hint}>Showing jobs from all projects.</span>}
-        </div>
-      )}
       {shownJobs.length === 0 ? (
-        <p className={styles.empty}>{jobs.length === 0 ? 'No jobs yet — create one in the Run tab.' : 'No jobs of yours in this project.'}</p>
+        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs of yours in this project.'}</p>
       ) : (
         <div className={styles.cardGrid}>
           {shownJobs.map(job => (
