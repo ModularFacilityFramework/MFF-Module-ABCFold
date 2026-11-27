@@ -102,6 +102,10 @@ function formatSlurmTime(value) {
   return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
 }
 
+function projectLabel(project) {
+  return project ? `${project.number} — ${project.title}` : 'No project';
+}
+
 function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
@@ -118,6 +122,9 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
     coreApi, 'results.view', null,
     v => v === null || (typeof v === 'object' && v !== null && v.jobId !== undefined && v.jobId !== null)
   );
+  // The project the job list is narrowed to (null = every project).
+  const [projectFilter, setProjectFilter] = usePageState(coreApi, 'results.project', null, v => v === null || Number(v) > 0);
+  const ProjectPicker = coreApi.ui && coreApi.ui.ProjectPicker;
   // False until the saved view has been put back (or found to be gone), so
   // the effect that saves the view cannot overwrite it with the empty list
   // this component starts out showing.
@@ -788,6 +795,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
+        <p className={styles.hint}>Project: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}</p>
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
           // The name typed above is what this app shows; AlphaFold 3 names
           // its own output folder after the cleaned-up form, which is what
@@ -1008,13 +1016,30 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   if (loading) return <div className={styles.loading}>Loading...</div>;
   if (error) return <div className={styles.errorBanner}>{error}</div>;
 
+  const shownJobs = projectFilter ? jobs.filter(j => String(j.project_id) === String(projectFilter)) : jobs;
+
   return (
     <div className={styles.list}>
-      {jobs.length === 0 ? (
-        <p className={styles.empty}>No jobs yet — create one in the Run tab.</p>
+      {ProjectPicker && (
+        <div className={styles.projectFilter}>
+          <span>Project</span>
+          <ProjectPicker
+            mode="single"
+            includeArchived
+            rememberAs="abcfold.results.projectPicker"
+            value={projectFilter}
+            onChange={id => setProjectFilter(id === undefined ? null : id)}
+          />
+          {projectFilter
+            ? <button type="button" className={styles.refreshButton} onClick={() => setProjectFilter(null)}>Show all projects</button>
+            : <span className={styles.hint}>Showing jobs from all projects.</span>}
+        </div>
+      )}
+      {shownJobs.length === 0 ? (
+        <p className={styles.empty}>{jobs.length === 0 ? 'No jobs yet — create one in the Run tab.' : 'No jobs of yours in this project.'}</p>
       ) : (
         <div className={styles.cardGrid}>
-          {jobs.map(job => (
+          {shownJobs.map(job => (
             <div
               key={job.id}
               className={styles.card}
@@ -1030,6 +1055,7 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
                   {job.failure_reason.split('\n').pop()}
                 </div>
               )}
+              <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{job.models_selected}</div>
               <div className={styles.cardMeta}>{new Date(job.created_at).toLocaleString()}</div>
             </div>

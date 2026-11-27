@@ -133,7 +133,34 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- Clone while the job is still queued, are made from. NULL on jobs created
   -- before queueing existed (they have their job.json already).
   run_params LONGTEXT NULL,
+  -- The Science project this job runs in (core's coreApi.projects; no FK, it
+  -- is another module's data). NULL only on jobs created before jobs had
+  -- projects, until they are moved into Science's "Project template".
+  project_id BIGINT NULL,
+  -- 1 for a job that was moved into the template that way: it was never
+  -- "run in" that project (nobody can write it), and its item there goes
+  -- through Science's template routes with a neutral title.
+  in_template TINYINT(1) NOT NULL DEFAULT 0,
+  -- What Science's project item list has been told about this job
+  -- ("<project_id>:<status>", see backend/services/projectItems.js); when it
+  -- differs from the job, registering is pending. retry_at spaces out retries.
+  project_item_state VARCHAR(80) NULL,
+  project_item_retry_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_owner_id (owner_id),
   UNIQUE KEY uniq_owner_job_number (owner_id, job_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Project items still to be removed from Science: the job was deleted, or
+-- moved to another project (backend/services/projectItems.js). Rows go once
+-- Science has removed the item.
+CREATE TABLE IF NOT EXISTS abcfold_item_removals (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  owner_id BIGINT NOT NULL,
+  project_id BIGINT NOT NULL,
+  item_id VARCHAR(40) NOT NULL,
+  from_template TINYINT(1) NOT NULL DEFAULT 0,
+  retry_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_owner (owner_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -122,6 +122,18 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
   const [noVisuals, setNoVisuals] = field('noVisuals');
   const [noServer, setNoServer] = field('noServer');
   const [gpuCount, setGpuCount] = field('gpuCount');
+  // The project the job will run in: required, and only one the user can
+  // write. Saved apart from the form draft, so the next new job starts in the
+  // same project.
+  const [projectId, setProjectId] = usePageState(coreApi, 'run.project', null, v => v === null || Number(v) > 0);
+  const ProjectPicker = coreApi.ui && coreApi.ui.ProjectPicker;
+  // The picker repeats its own remembered choice once when it appears (with no
+  // project object); that must not replace a project this form already has,
+  // such as the one of a job being resubmitted or cloned.
+  function handleProjectChange(id, project) {
+    if (project === null && id !== null && id !== undefined && projectId && String(id) !== String(projectId)) return;
+    setProjectId(id === undefined ? null : id);
+  }
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -190,6 +202,8 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
     }
     if (prefillStatus !== 'found' || !prefill) return;
     setJobName(prefill.name || '');
+    // A job from before projects has none saved: one has to be chosen.
+    if (prefill.projectId) setProjectId(prefill.projectId);
     const restoredEntries = (prefill.sequences || []).map(s => (s.type === 'protein'
       ? { key: nextEntryKey++, type: 'protein', id: s.id || '', sequence: s.sequence || '' }
       : { key: nextEntryKey++, type: 'ligand', id: s.id || '', smiles: s.smiles || '', ccd: s.ccd || '' }));
@@ -247,7 +261,8 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
       override,
       noVisuals,
       noServer,
-      gpuCount
+      gpuCount,
+      projectId: projectId || undefined
     };
   }
 
@@ -293,6 +308,7 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
   }
 
   function validate() {
+    if (!projectId) return 'Choose a project to run this job in';
     if (!jobName.trim()) return 'Job name is required';
     if (entries.length === 0) return 'At least one sequence entry is required';
     for (const e of entries) {
@@ -393,6 +409,21 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
         there. GRES scales with the GPU count you choose below. Your account and notification email are
         pulled automatically, from your core account.
       </p>
+
+      <div className={styles.field}>
+        <span>Project</span>
+        {ProjectPicker ? (
+          <ProjectPicker
+            mode="single"
+            requireWrite
+            rememberAs="abcfold.run.projectPicker"
+            value={projectId}
+            onChange={handleProjectChange}
+          />
+        ) : (
+          <p className={styles.warning}>Projects are not available in this version of the app, so jobs can&apos;t be run.</p>
+        )}
+      </div>
 
       <label className={styles.field}>
         <span>Job name</span>

@@ -12,10 +12,14 @@
 //   userId        the abcfold owner_id
 //   slurm         (method, path, options) -> callModule-style result, as that
 //                 person (see slurmClient.asCaller / asUser)
+//   science       the same, towards Science (project items)
 //   getWorkspace  () -> { active, path, reason }  that person's workspace
+//   projectAccess (projectId) -> that person's access, see projects.js
 const fs = require('fs/promises');
 const path = require('path');
 const slurmClient = require('./slurmClient');
+const moduleCall = require('./moduleCall');
+const { projectAccess, whyCannotRun } = require('./projects');
 const { describeFailure } = require('./failureReason');
 const { resolveRunName } = require('./runName');
 const { TERMINAL_STATES } = require('./jobStates');
@@ -39,7 +43,9 @@ function requestActor(coreApi, req) {
   return {
     userId: req.user.id,
     slurm: slurmClient.asCaller(coreApi, req.headers.authorization),
-    getWorkspace: () => coreApi.getUserWorkspacePath(req.user)
+    science: moduleCall.asCaller(coreApi, req.headers.authorization, 'science'),
+    getWorkspace: () => coreApi.getUserWorkspacePath(req.user),
+    projectAccess: projectId => projectAccess(coreApi, req.user, projectId)
   };
 }
 
@@ -51,6 +57,8 @@ function backgroundActor(coreApi, userId) {
   return {
     userId,
     slurm: slurmClient.asUser(coreApi, userId),
+    science: moduleCall.asUser(coreApi, userId, 'science'),
+    projectAccess: projectId => projectAccess(coreApi, userId, projectId),
     getWorkspace: async () => {
       if (typeof coreApi.getUserWorkspacePathForUserId !== 'function') {
         return { active: false, path: null, reason: 'forbidden' };
@@ -165,7 +173,15 @@ async function sendQueuedJob(actor, conn, job) {
   } catch (parseErr) {
     params = {};
   }
-  const sent = await submitJobToSlurm(actor, conn, job, params);
+  // The job may have waited a long time: its owner still has to be able to
+  // run it in its project now. (A job queued before jobs had projects has
+  // none, or has since been moved into the template: it still runs.)
+  let sent = null;
+  if (job.project_id && !job.in_template) {
+    const refusal = whyCannotRun(await actor.projectAccess(job.project_id));
+    if (refusal) sent = { success: false, status: refusal.status, error: refusal.message, retryable: refusal.retryable };
+  }
+  if (!sent) sent = await submitJobToSlurm(actor, conn, job, params);
   if (sent.success) return { success: true };
   if (sent.retryable) {
     // Stays queued, first in line; the reason is shown on the job. Only

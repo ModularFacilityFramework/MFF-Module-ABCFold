@@ -294,3 +294,11 @@
   border: 1px solid #d5d8dc;
   border-radius: 4px;
 }
+
+.projectFilter {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 16px;
+}

@@ -47,6 +47,62 @@ function newPool() {
   return mariadb.createPool({ socketPath: socket, user: 'root', database: DB, connectionLimit: 8, bigIntAsNumber: true, insertIdAsNumber: true });
 }
 
+// Science (and core's projects) as far as abcfold can see them, following
+// Science's published contract (docs/MFF-Module-Science_projects.md and its
+// template routes): project 1 is writable by users 1 and 2, 2 is writable by
+// user 1 only and read by user 2, 3 is archived, 99 is the "Project template"
+// that everyone reads and nobody writes.
+const TEMPLATE_ID = 99;
+function fakeScience() {
+  const science = {
+    mode: 'up',             // 'up' | 'down' (status 0) | 'unavailable' (projects.access cannot decide)
+    templateMissing: false, // Science without the template routes
+    projects: new Map([
+      [1, { number: 'P-0001', title: 'Shared', archived: false, grants: { 1: 'write', 2: 'write' } }],
+      [2, { number: 'P-0002', title: 'Mine', archived: false, grants: { 1: 'write', 2: 'read' } }],
+      [3, { number: 'P-0003', title: 'Old', archived: true, grants: { 1: 'write' } }],
+      [TEMPLATE_ID, { number: 'P-0099', title: 'Project template', archived: false, grants: { 1: 'read', 2: 'read' } }]
+    ]),
+    items: new Map(),       // `${projectId}:${itemId}` -> item
+    calls: [],
+    access(userOrUserId, projectId) {
+      const userId = typeof userOrUserId === 'object' ? userOrUserId.id : userOrUserId;
+      if (science.mode === 'unavailable') return { ok: false, can_read: false, can_write: false, error: 'Could not check project access' };
+      const project = science.projects.get(Number(projectId));
+      const level = project && project.grants[userId];
+      if (!level) return { ok: true, access: 'none', can_read: false, can_write: false, project: null, error: null };
+      return { ok: true, access: level, can_read: true, can_write: level === 'write', project: { id: Number(projectId), number: project.number, title: project.title, archived: project.archived }, error: null };
+    },
+    handle(userId, method, apiPath, opts = {}) {
+      science.calls.push({ userId, method, apiPath, body: opts.body });
+      if (science.mode === 'down') return { ok: false, status: 0, data: null, error: 'Science is not reachable' };
+      const fail = status => ({ ok: false, status, data: {}, error: `science ${status}` });
+      if (apiPath.startsWith('/external/template') && science.templateMissing) return fail(404);
+      if (method === 'GET' && apiPath === '/external/template') return { ok: true, status: 200, data: { id: TEMPLATE_ID, number: 'P-0099', title: 'Project template', archived: false } };
+      if (method === 'POST' && apiPath === '/external/template/items') {
+        for (const item of opts.body.items) science.items.set(`${TEMPLATE_ID}:${item.item_id}`, item);
+        return { ok: true, status: 200, data: { saved: opts.body.items.length, skipped: [] } };
+      }
+      let m = /^\/external\/template\/items\/job\/(\d+)$/.exec(apiPath);
+      if (method === 'DELETE' && m) { science.items.delete(`${TEMPLATE_ID}:${m[1]}`); return { ok: true, status: 200, data: { success: true } }; }
+      m = /^\/external\/projects\/(\d+)\/items(?:\/job\/(\d+))?$/.exec(apiPath);
+      if (!m) return fail(404);
+      const pid = Number(m[1]);
+      const a = science.access(userId, pid);
+      if (!a.can_read) return fail(404);
+      if (!a.can_write) return fail(403);
+      if (method === 'POST') {
+        if (a.project.archived) return fail(409);
+        science.items.set(`${pid}:${opts.body.item_id}`, opts.body);
+        return { ok: true, status: 201, data: { success: true } };
+      }
+      science.items.delete(`${pid}:${m[2]}`);
+      return { ok: true, status: 200, data: { success: true } };
+    }
+  };
+  return science;
+}
+
 // The Slurm module as far as abcfold can see it, controllable by the test.
 function fakeSlurm() {
   const slurm = {
@@ -55,6 +111,7 @@ function fakeSlurm() {
     jobs: new Map(),       // jobId -> { token, state, exitCode, workDir, jobName }
     violations: [],        // a job was sent while the same user already had one running
     submissions: [],
+    science: fakeScience(),
     refused: new Map(),    // userId -> reason core gives for refusing to act for them
     finish(jobId, state = 'COMPLETED', exitCode = '0:0') {
       const job = slurm.jobs.get(String(jobId));
@@ -102,14 +159,17 @@ async function startBackend(slurm, { background = true } = {}) {
     pool,
     listUsers: async () => [{ id: 1, email: 'u1@example.org' }, { id: 2, email: 'u2@example.org' }],
     getUserWorkspacePath: async user => ({ active: true, path: path.join(tmp, 'ws', String(user.id)), reason: null }),
-    callModule: slurm.callModule
+    callModule: (token, moduleId, method, apiPath, o) => (moduleId === 'science'
+      ? Promise.resolve(slurm.science.handle(Number(token.replace('Bearer u', '')), method, apiPath, o))
+      : slurm.callModule(token, moduleId, method, apiPath, o)),
+    projects: { access: async (user, id) => slurm.science.access(user, id) }
   };
   // What core v0.1.193 adds: acting for a user with no request (manifest
   // "actsAsUsers"). slurm.refused maps a user id to core's refusal reason.
   if (background) {
     coreApi.callModuleAsUser = async (userId, moduleId, method, apiPath, o) => {
       if (slurm.refused.has(userId)) return { ok: false, status: 0, data: null, error: `refused: ${slurm.refused.get(userId)}`, refused: true, reason: slurm.refused.get(userId) };
-      return slurm.callModule(`Bearer u${userId}`, moduleId, method, apiPath, o);
+      return coreApi.callModule(`Bearer u${userId}`, moduleId, method, apiPath, o);
     };
     coreApi.getUserWorkspacePathForUserId = async userId => {
       if (slurm.refused.has(userId)) return { active: false, path: null, reason: 'forbidden' };
@@ -160,7 +220,7 @@ async function startBackend(slurm, { background = true } = {}) {
 }
 
 function jobBody(name) {
-  return { name, sequences: [{ id: 'A', type: 'protein', sequence: 'MKTAYIAKQR' }], models: ['alphafold3'], modelSeeds: [1], gpuCount: 1 };
+  return { projectId: 1, name, sequences: [{ id: 'A', type: 'protein', sequence: 'MKTAYIAKQR' }], models: ['alphafold3'], modelSeeds: [1], gpuCount: 1 };
 }
 
 async function eventually(fn, what, ms = 6000) {
@@ -184,6 +244,7 @@ const statusOf = (list, name) => list.find(j => j.name === name).status;
 async function resetTables() {
   const pool = newPool();
   await pool.query('DELETE FROM abcfold_jobs');
+  await pool.query('DELETE FROM abcfold_item_removals');
   await pool.end();
 }
 
@@ -670,7 +731,7 @@ test('background: a core that cannot act for users yet changes nothing and does 
 test('ensureSchema: parses every column of the real schema.sql, commas inside defaults and types included', () => {
   const { parseSchema, safeToAdd } = require('../backend/services/ensureSchema'); // eslint-disable-line global-require
   const tables = parseSchema(fsSync.readFileSync(SCHEMA, 'utf8'));
-  assert.deepStrictEqual(tables.map(t => t.table), ['abcfold_settings', 'abcfold_jobs']);
+  assert.deepStrictEqual(tables.map(t => t.table), ['abcfold_settings', 'abcfold_jobs', 'abcfold_item_removals']);
   const jobs = tables[1].columns;
   for (const name of ['id', 'owner_id', 'job_number', 'name', 'run_name', 'status', 'slurm_job_id', 'failure_reason', 'exit_code', 'queued_at', 'run_params', 'created_at']) {
     assert.ok(jobs.find(c => c.name === name), `column ${name} found`);
@@ -778,4 +839,188 @@ test('ensureSchema: the exact production shape - queued_at missing, the other ne
     await cleanup.query('DROP DATABASE IF EXISTS abcfold_prod');
     await cleanup.end();
   }
+});
+
+// ---- jobs run in Science projects --------------------------------------------
+
+async function sql(statement, values) {
+  const pool = newPool();
+  try { return await pool.query(statement, values); } finally { await pool.end(); }
+}
+const items = slurm => Object.fromEntries([...slurm.science.items.entries()].map(([k, v]) => [k, `${v.title} | ${v.status}`]));
+const dueNow = () => sql('UPDATE abcfold_jobs SET project_item_retry_at = NULL').then(() => sql('UPDATE abcfold_item_removals SET retry_at = NULL'));
+
+test('projects: a job needs a project the user can write that is not archived; nothing is created otherwise', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const attempt = async (user, projectId) => backend.call(user, 'POST', '/jobs', { ...jobBody('x'), projectId });
+    for (const [user, projectId, status, message] of [
+      [1, undefined, 400, /Choose a project/],
+      [1, 'abc', 400, /Choose a project/],
+      [2, 2, 403, /only read/],
+      [1, 3, 409, /archived/],
+      [1, 42, 403, /do not have access/],
+      [1, TEMPLATE_ID, 403, /only read/]
+    ]) {
+      const res = await attempt(user, projectId);
+      assert.strictEqual(res.status, status, `user ${user}, project ${projectId}`);
+      assert.match(res.body.error, message);
+    }
+    slurm.science.mode = 'unavailable';
+    assert.strictEqual((await attempt(1, 1)).status, 503);
+    assert.strictEqual((await backend.rows()).length, 0);
+    assert.strictEqual(slurm.submissions.length, 0);
+  } finally { await backend.stop(); }
+});
+
+test('projects: a job is registered as an item of its project, and its status follows - also with no browser', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('my fold'))).body;
+    assert.strictEqual(job.project_id, 1);
+    await eventually(async () => items(slurm)[`1:${job.id}`] === 'J1 my fold | SUBMITTED', 'registered');
+    const sent = slurm.science.items.get(`1:${job.id}`);
+    assert.deepStrictEqual([sent.item_type, sent.item_id, sent.link], ['job', String(job.id), '/dashboard?tab=abcfold']);
+    assert.strictEqual(JSON.parse((await sql('SELECT run_params FROM abcfold_jobs'))[0].run_params).projectId, 1, 'kept for Clone/Resubmit');
+
+    // nothing queued behind it: the timer still re-reads running project jobs now and then
+    slurm.finish(job.slurm_job_id);
+    for (let i = 0; i < 10; i++) await backend.ticker.tick();
+    assert.strictEqual(items(slurm)[`1:${job.id}`], 'J1 my fold | COMPLETED');
+    // up to date: further ticks send Science nothing
+    const calls = slurm.science.calls.length;
+    await backend.ticker.tick();
+    assert.strictEqual(slurm.science.calls.length, calls);
+  } finally { await backend.stop(); }
+});
+
+test('projects: Science being down never stops a job; the item is registered later, retries spaced out', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.science.mode = 'down';
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('a'))).body;
+    assert.strictEqual(job.status, 'SUBMITTED');
+    await eventually(async () => (await sql('SELECT project_item_retry_at FROM abcfold_jobs'))[0].project_item_retry_at !== null, 'retry noted');
+    const calls = slurm.science.calls.length;
+    await backend.ticker.tick();
+    assert.strictEqual(slurm.science.calls.length, calls, 'not retried before it is due');
+    slurm.science.mode = 'up';
+    await dueNow();
+    await backend.ticker.tick();
+    assert.strictEqual(items(slurm)[`1:${job.id}`], 'J1 a | SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
+test('projects: write access is checked again when a queued job is sent', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(2, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(2, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    slurm.science.mode = 'unavailable';
+    await backend.ticker.tick();
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'queued', 'core cannot decide: wait');
+    slurm.science.mode = 'up';
+    slurm.science.projects.get(1).grants[2] = 'read';
+    await backend.ticker.tick();
+    const second = byName(await backend.rows(), 'second');
+    assert.strictEqual(second.status, 'draft', 'really refused: not sent');
+    assert.match(second.failure_reason, /only read/);
+    assert.strictEqual(slurm.submissions.length, 1);
+  } finally { await backend.stop(); }
+});
+
+test('projects: old jobs move into the Project template under a neutral title; old queued ones still run', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const old = "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold', '#!/bin/bash')";
+    const dir = n => path.join(tmp, 'ws', 'old', String(n));
+    await sql(old, [1, 1, 'secret protein name', 'COMPLETED', null, dir(1)]);
+    await sql(old, [1, 2, 'waiting', 'queued', new Date(), dir(2)]);
+    await sql(old, [2, 1, 'other users', 'FAILED', null, dir(3)]);
+
+    // Science without the template routes yet: nothing is lost, tried again later
+    slurm.science.templateMissing = true;
+    await backend.ticker.tick();
+    assert.deepStrictEqual((await sql('SELECT project_id FROM abcfold_jobs')).map(r => r.project_id), [null, null, null]);
+    assert.strictEqual(byName(await backend.rows(), 'waiting').status, 'SUBMITTED', 'an old queued job still runs');
+
+    slurm.science.templateMissing = false;
+    await dueNow();
+    await backend.ticker.tick();
+    const rows = await sql('SELECT id, project_id, in_template FROM abcfold_jobs ORDER BY id');
+    assert.deepStrictEqual(rows.map(r => [r.project_id, r.in_template]), [[99, 1], [99, 1], [99, 1]]);
+    assert.strictEqual(slurm.science.items.size, 3);
+    for (const item of slurm.science.items.values()) {
+      assert.match(item.title, /^ABCFold job \d+$/, 'no private job name in the template');
+    }
+    assert.deepStrictEqual([...slurm.science.items.values()].map(i => i.created_by).sort(), [1, 1, 2]);
+
+    // still the owner's own jobs, labelled with the template
+    const list = await listOf(backend, 2);
+    assert.deepStrictEqual(list.map(j => [j.name, j.project.title]), [['other users', 'Project template']]);
+
+    // nobody can write the template: running one again needs a real project
+    const id = rows[0].id;
+    const refused = await backend.call(1, 'POST', `/jobs/${id}/submit`, { ...jobBody('again'), projectId: undefined });
+    assert.strictEqual(refused.status, 400);
+    const moved = await backend.call(1, 'POST', `/jobs/${id}/submit`, { ...jobBody('again'), projectId: 2 });
+    assert.strictEqual(moved.status, 200);
+    await eventually(async () => slurm.science.items.has(`2:${id}`) && !slurm.science.items.has(`99:${id}`), 'moved out of the template');
+  } finally { await backend.stop(); }
+});
+
+test('projects: moving or deleting a job removes its old item, retried if Science is down', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('a'))).body;
+    await eventually(async () => slurm.science.items.has(`1:${job.id}`), 'registered');
+    slurm.finish(job.slurm_job_id);
+    await backend.call(1, 'GET', `/jobs/${job.id}/status`);
+    const again = await backend.call(1, 'POST', `/jobs/${job.id}/submit`, { ...jobBody('a'), projectId: 2 });
+    assert.strictEqual(again.status, 200);
+    await eventually(async () => slurm.science.items.has(`2:${job.id}`) && !slurm.science.items.has(`1:${job.id}`), 'moved');
+
+    slurm.finish(again.body.slurm_job_id);
+    await backend.call(1, 'GET', `/jobs/${job.id}/status`);
+    await eventually(async () => (await sql('SELECT project_item_state FROM abcfold_jobs'))[0].project_item_state === '2:COMPLETED', 'status sent');
+    slurm.science.mode = 'down';
+    assert.strictEqual((await backend.call(1, 'DELETE', `/jobs/${job.id}`)).status, 200);
+    await eventually(async () => (await sql('SELECT retry_at FROM abcfold_item_removals')).some(r => r.retry_at !== null), 'removal pending');
+    slurm.science.mode = 'up';
+    await dueNow();
+    await backend.ticker.tick();
+    assert.strictEqual(slurm.science.items.size, 0);
+    assert.strictEqual((await sql('SELECT * FROM abcfold_item_removals')).length, 0);
+  } finally { await backend.stop(); }
+});
+
+test('projects: a job in a project the user can no longer read is not shown; "cannot tell" is an error, not an empty list', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const kept = (await backend.call(2, 'POST', '/jobs', jobBody('kept'))).body;
+    assert.deepStrictEqual((await listOf(backend, 2))[0].project, { id: 1, number: 'P-0001', title: 'Shared' });
+    delete slurm.science.projects.get(1).grants[2];
+    assert.deepStrictEqual(await listOf(backend, 2), []);
+    for (const [method, route] of [['GET', ''], ['GET', '/status'], ['GET', '/files'], ['GET', '/download?file=submit.sh'], ['POST', '/download-ticket'], ['POST', '/report-ticket']]) {
+      assert.strictEqual((await backend.call(2, method, `/jobs/${kept.id}${route}`)).status, 404, `${method} ${route}`);
+    }
+    slurm.science.mode = 'unavailable';
+    assert.strictEqual((await backend.call(2, 'GET', '/jobs')).status, 503);
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${kept.id}`)).status, 503);
+  } finally { await backend.stop(); }
 });
