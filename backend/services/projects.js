@@ -4,10 +4,10 @@
 // core (coreApi.projects.access - docs/MFF-Core_module-core-api.md,
 // "Projects"), which fails closed. The rules (docs/MFF-Module-Science_projects.md):
 // reading a project is needed to see anything in it, write is needed to run a
-// job in it, and an archived project takes no new runs even though write is
-// not lowered by archiving.
+// job in it, and neither an archived project nor the "Project template" takes
+// new runs, even for someone who has write access to it.
 
-// { state: 'ok', canRead, canWrite, archived, project } or
+// { state: 'ok', canRead, canWrite, archived, isTemplate, project } or
 // { state: 'unavailable', error } when core cannot answer (no projects
 // provider, an older core, a failure). Never throws.
 async function projectAccess(coreApi, userOrId, projectId) {
@@ -22,6 +22,7 @@ async function projectAccess(coreApi, userOrId, projectId) {
       canRead: !!r.can_read,
       canWrite: !!r.can_write,
       archived: !!(r.project && r.project.archived),
+      isTemplate: !!(r.project && r.project.is_template),
       project: r.project || null
     };
   } catch (err) {
@@ -42,6 +43,9 @@ function whyCannotRun(access) {
     return { status: permanent ? 403 : 503, message: `Projects are not available right now: ${access.error}`, retryable: !permanent };
   }
   if (!access.canRead) return { status: 403, message: 'You do not have access to this project.', retryable: false };
+  // Administrators and developers have write on every project, the template
+  // included, so write access alone does not keep new jobs out of it.
+  if (access.isTemplate) return { status: 409, message: 'The Project template only holds older work: choose another project.', retryable: false };
   if (access.archived) return { status: 409, message: 'This project is archived: no new jobs can be run in it.', retryable: false };
   if (!access.canWrite) return { status: 403, message: 'You can only read this project: running a job needs write access.', retryable: false };
   return null;

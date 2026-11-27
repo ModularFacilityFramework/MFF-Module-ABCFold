@@ -70,7 +70,7 @@ function usableDraft(draft) {
     && draft.models && typeof draft.models === 'object' && typeof draft.jobName === 'string';
 }
 
-function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId }) {
+function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId }) {
   const { api } = coreApi;
   // The form fields are one saved draft. The generated script and input JSON
   // are saved separately: each saved value has a size limit, and a long
@@ -122,18 +122,13 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
   const [noVisuals, setNoVisuals] = field('noVisuals');
   const [noServer, setNoServer] = field('noServer');
   const [gpuCount, setGpuCount] = field('gpuCount');
-  // The project the job will run in: required, and only one the user can
-  // write. Saved apart from the form draft, so the next new job starts in the
-  // same project.
-  const [projectId, setProjectId] = usePageState(coreApi, 'run.project', null, v => v === null || Number(v) > 0);
-  const ProjectPicker = coreApi.ui && coreApi.ui.ProjectPicker;
-  // The picker repeats its own remembered choice once when it appears (with no
-  // project object); that must not replace a project this form already has,
-  // such as the one of a job being resubmitted or cloned.
-  function handleProjectChange(id, project) {
-    if (project === null && id !== null && id !== undefined && projectId && String(id) !== String(projectId)) return;
-    setProjectId(id === undefined ? null : id);
-  }
+  // The job runs in the project whose tab is selected. selection.canCreate is
+  // false for the Project template, an archived or read-only project, and a
+  // person with no project; the server checks all of that again.
+  const projectId = (selection && selection.projectId) || null;
+  const ProjectTask = coreApi.ui && coreApi.ui.ProjectTask;
+  // The job being resubmitted, to say when that moves it to another project.
+  const [editingJob, setEditingJob] = useState(null);
   const [settingsWarning, setSettingsWarning] = useState('');
   const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -202,8 +197,6 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
     }
     if (prefillStatus !== 'found' || !prefill) return;
     setJobName(prefill.name || '');
-    // A job from before projects has none saved: one has to be chosen.
-    if (prefill.projectId) setProjectId(prefill.projectId);
     const restoredEntries = (prefill.sequences || []).map(s => (s.type === 'protein'
       ? { key: nextEntryKey++, type: 'protein', id: s.id || '', sequence: s.sequence || '' }
       : { key: nextEntryKey++, type: 'ligand', id: s.id || '', smiles: s.smiles || '', ccd: s.ccd || '' }));
@@ -234,9 +227,12 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
   // job that may have been deleted since: then it is no longer an edit of that
   // job, just a form - the draft stays, without an error.
   useEffect(() => {
+    setEditingJob(null);
     if (!editingJobId) return;
     let cancelled = false;
-    api.get(`/abcfold/jobs/${editingJobId}`).catch(err => {
+    api.get(`/abcfold/jobs/${editingJobId}`).then(res => {
+      if (!cancelled) setEditingJob(res.data);
+    }).catch(err => {
       if (!cancelled && err.response && err.response.status === 404 && onEditingGone) onEditingGone();
     });
     return () => { cancelled = true; };
@@ -308,7 +304,8 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
   }
 
   function validate() {
-    if (!projectId) return 'Choose a project to run this job in';
+    if (!selection) return 'Jobs can’t be run: this version of the app has no project tabs.';
+    if (!projectId || !selection.canCreate) return selection.reason || 'Choose a project to run this job in';
     if (!jobName.trim()) return 'Job name is required';
     if (entries.length === 0) return 'At least one sequence entry is required';
     for (const e of entries) {
@@ -383,12 +380,21 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
     downloadTextFile(inputJsonFilename || 'input.json', inputJsonPreview);
   }
 
-  return (
+  const movesJob = Boolean(editingJob && selection && selection.canCreate
+    && (editingJob.in_template || String(editingJob.project_id) !== String(projectId)));
+
+  const form = (
     <form className={styles.form} onSubmit={handleSubmit}>
       {editingJobId && (
         <p className={styles.hint}>
           Editing job {editingJobId} — Resubmit runs it again in its own folder (which gets cleared
           first), overwriting its previous attempt.
+        </p>
+      )}
+      {movesJob && (
+        <p className={styles.warning}>
+          Resubmitting moves job J{editingJob.job_number} into the selected project
+          {selection.project ? ` (${selection.project.number} — ${selection.project.title})` : ''}.
         </p>
       )}
       {restoreBanner === 'found' && (
@@ -409,21 +415,6 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
         there. GRES scales with the GPU count you choose below. Your account and notification email are
         pulled automatically, from your core account.
       </p>
-
-      <div className={styles.field}>
-        <span>Project</span>
-        {ProjectPicker ? (
-          <ProjectPicker
-            mode="single"
-            requireWrite
-            rememberAs="abcfold.run.projectPicker"
-            value={projectId}
-            onChange={handleProjectChange}
-          />
-        ) : (
-          <p className={styles.warning}>Projects are not available in this version of the app, so jobs can&apos;t be run.</p>
-        )}
-      </div>
 
       <label className={styles.field}>
         <span>Job name</span>
@@ -588,6 +579,18 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
       </button>
     </form>
   );
+
+  if (!ProjectTask || !selection) {
+    return (
+      <>
+        <p className={styles.warning}>
+          This version of the app has no project tabs (it needs core v0.1.227 or later), so jobs can&apos;t be run.
+        </p>
+        {form}
+      </>
+    );
+  }
+  return <ProjectTask selection={selection}>{form}</ProjectTask>;
 }
 
 export default RunTab;
