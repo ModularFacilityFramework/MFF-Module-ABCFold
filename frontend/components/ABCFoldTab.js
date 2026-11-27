@@ -46,6 +46,9 @@ function ABCFoldTab({ coreApi }) {
   // bare nullable prefill value used to produce either way.
   const [runPrefill, setRunPrefill] = useState(null);
   const [runPrefillStatus, setRunPrefillStatus] = useState(null);
+  // Set between a submit on the Run tab and the Results tab showing it, so
+  // saved Results state cannot hide the new job (see afterSubmit.js).
+  const [submitted, setSubmitted] = useState(null);
   // Which job the Run tab is re-running in place. Remembered with the Run
   // tab's own saved draft: after a reload the form is still that edit, not a
   // new job (the fields themselves are the Run tab's saved draft).
@@ -87,7 +90,8 @@ function ABCFoldTab({ coreApi }) {
         setRunPrefillStatus(null);
       },
       onEditingGone: () => setEditingJobId(null),
-      onJobCreated: () => {
+      onJobCreated: info => {
+        setSubmitted(info);
         setRunPrefill(null);
         setRunPrefillStatus(null);
         setEditingJobId(null);
@@ -98,6 +102,8 @@ function ABCFoldTab({ coreApi }) {
   if (currentTab.key === 'results') {
     extraProps = {
       onGoToSetup: () => setActiveTab('setup'),
+      submitted,
+      onSubmittedShown: () => setSubmitted(null),
       // result is loadJobParams()'s own { status, params? } shape (see
       // ResultsTab.js) - passed straight through rather than unwrapped
       // here, so RunTab.js can tell "found" and "not_found" apart itself.

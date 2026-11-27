@@ -21,6 +21,7 @@
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useRef, useState } from 'react';
 import { usePageState } from '../usePageState';
+import { resultsStateAfterSubmit } from '../afterSubmit';
 import LogViewer from './LogViewer';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -106,7 +107,7 @@ function projectLabel(project) {
   return project ? `${project.number} — ${project.title}` : 'No project';
 }
 
-function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
+function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob, submitted, onSubmittedShown }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -437,9 +438,16 @@ function ResultsTab({ coreApi, onGoToSetup, onEditJob, onCloneJob }) {
   const tabPickedRef = useRef(false);
 
   // Puts the saved view back on mount: reopens the job that was open (a job
-  // deleted since just leaves the list, quietly).
+  // deleted since just leaves the list, quietly). Straight after a submit,
+  // whatever would hide the submitted job is set aside first.
   useEffect(() => {
-    if (savedView && savedView.jobId) viewJob(savedView.jobId, TABS.some(t => t.key === savedView.tab) ? savedView.tab : null, true);
+    const start = resultsStateAfterSubmit(projectFilter, savedView, submitted);
+    if (submitted) {
+      if (start.filter !== projectFilter) setProjectFilter(start.filter);
+      onSubmittedShown();
+    }
+    const view = start.view;
+    if (view && view.jobId) viewJob(view.jobId, TABS.some(t => t.key === view.tab) ? view.tab : null, true);
     else setViewRestored(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
