@@ -355,7 +355,7 @@ function RunTab({ coreApi, onJobCreated, onPrefillApplied, onEditingGone, prefil
         freshRef.current = freshDraft();
         setDraft(null);
         setScript(null);
-        onJobCreated();
+        onJobCreated({ projectId: payload.projectId, jobId: editingJobId || null });
       })
       .catch(err => setError(err.response?.data?.message || err.response?.data?.error || err.message))
       .finally(() => setSubmitting(false));
