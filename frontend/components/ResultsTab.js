@@ -22,6 +22,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePageState } from '../usePageState';
 import { jobBelongsToTab, viewAfterSubmit } from '../projectView';
+import { formatDateTime } from '../dates';
 import LogViewer from './LogViewer';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -84,23 +85,6 @@ const QUEUE_POLL_MS = 15000;
 const ANSI_COLOR = /\x1b\[[0-9;]*m/g;
 function cleanLog(text) {
   return text.replace(ANSI_COLOR, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-}
-
-// The Slurm module's status route hands back timestamps whose unit this
-// module can't see (it only proxies them) - they were being rendered through
-// `new Date(value)` directly, which treats a number as MILLISECONDS, so epoch
-// SECONDS (1793129625) came out as 21/01/1970 19:05:29 for submitted/started/
-// ended alike (they differ by only milliseconds when misread). Accept
-// whichever shape arrives: a number below 1e11 is seconds (epoch seconds are
-// ~1.8e9 now, epoch milliseconds ~1.8e12), a larger number is already
-// milliseconds, a string is parsed as a date. Anything unusable (null, 0,
-// "Unknown" for a job that hasn't ended) returns null so the row is hidden.
-function formatSlurmTime(value) {
-  if (value === null || value === undefined || value === '' || value === 0) return null;
-  const asNumber = typeof value === 'number' ? value : Number(value);
-  const ms = Number.isFinite(asNumber) ? (asNumber < 1e11 ? asNumber * 1000 : asNumber) : Date.parse(value);
-  const date = new Date(ms);
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
 }
 
 function projectLabel(project) {
@@ -740,9 +724,9 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   }
 
   // One status-grid row for a Slurm timestamp, or nothing when there's no
-  // usable value (see formatSlurmTime).
+  // usable value (see dates.js).
   function timeRow(label, value) {
-    const text = formatSlurmTime(value);
+    const text = formatDateTime(value);
     return text ? <><dt>{label}</dt><dd>{text}</dd></> : null;
   }
 
@@ -1058,7 +1042,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               )}
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{job.models_selected}</div>
-              <div className={styles.cardMeta}>{new Date(job.created_at).toLocaleString()}</div>
+              <div className={styles.cardMeta}>{formatDateTime(job.created_at)}</div>
             </div>
           ))}
         </div>
