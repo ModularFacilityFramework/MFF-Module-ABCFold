@@ -3,21 +3,23 @@
 //
 // slurm.err can be many megabytes (AlphaFold 3 is chatty), so only the last
 // chunk of the file is ever read.
-const fs = require('fs/promises');
 const path = require('path');
+const { realJobDir, openUnder, OUTSIDE, NOT_A_FILE } = require('./jobFiles');
 
 const STDERR_FILENAME = 'slurm.err';
 const TAIL_READ_BYTES = 64 * 1024;
 const TAIL_LINES = 20;
 const MAX_REASON_CHARS = 4000;
 
-// The last `lines` non-empty lines of a file, or '' when the file is missing
-// or empty. Reads at most TAIL_READ_BYTES from the end.
+// The last `lines` non-empty lines of a job folder's file, or '' when it is
+// missing, empty, or a link out of the folder (what is read here is shown to
+// the job's owner - see jobFiles.js). Reads at most TAIL_READ_BYTES from the end.
 async function readLogTail(filePath, lines = TAIL_LINES) {
   let handle;
   try {
-    handle = await fs.open(filePath, 'r');
-    const { size } = await handle.stat();
+    const opened = await openUnder(await realJobDir(path.dirname(filePath)), filePath);
+    handle = opened.handle;
+    const { size } = opened.stat;
     if (size === 0) return '';
     const length = Math.min(size, TAIL_READ_BYTES);
     const buffer = Buffer.alloc(length);
@@ -28,7 +30,7 @@ async function readLogTail(filePath, lines = TAIL_LINES) {
     if (size > length) text = text.slice(text.indexOf('\n') + 1);
     return text.split(/\r?\n/).filter(line => line.trim() !== '').slice(-lines).join('\n');
   } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return '';
+    if (['ENOENT', 'ENOTDIR', OUTSIDE, NOT_A_FILE].includes(err.code)) return '';
     throw err;
   } finally {
     if (handle) await handle.close();

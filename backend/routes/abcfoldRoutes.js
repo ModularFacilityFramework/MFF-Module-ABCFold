@@ -11,6 +11,8 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
 const { resolveRunName, archiveBaseName } = require('../services/runName');
 const { zipStream, listZipEntries } = require('../services/zipStream');
+const { realJobDir, assertOwnJobParent, openJobFile, OUTSIDE } = require('../services/jobFiles');
+const { chooseInputJsonName, BAD_INPUT_NAME } = require('../services/inputName');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
@@ -92,6 +94,33 @@ const ENV_MANAGERS = ['micromamba', 'conda'];
 
 function slugify(text) {
   return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'job';
+}
+
+// Headers of every report file.
+//  - CSP sandbox WITHOUT allow-same-origin: the page gets an origin of its
+//    own, so its scripts cannot read the application's storage (the login
+//    token) or call it as the person looking - in the Report tab, in a new
+//    tab, or when the link is passed to somebody else.
+//  - To such a page its own scripts, styles and structure files are
+//    "cross-origin", hence the two Cross-Origin / Allow-Origin headers. The
+//    ticket in the address is what protects the files.
+//  - no-referrer: the ticket must not travel to other sites the page loads from.
+// They replace what the application sets on its responses (a "self" policy
+// matches nothing in a sandboxed page and would block all of the report).
+const REPORT_HEADERS = {
+  'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-downloads',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+  'Access-Control-Allow-Origin': '*',
+  'Cache-Control': 'no-store'
+};
+const NO_SUCH_FILE = ['ENOENT', 'ENOTDIR', 'ENOTFILE', OUTSIDE];
+
+// A file of the job's report: only inside output/, which must be a real folder.
+// ABCFold's own assets live in ".feature_viewer" and ".plots".
+function openReportFile(jobDir, segments) {
+  return openJobFile(jobDir, path.join(ABCFOLD_OUTPUT_SUBDIR, ...segments), ABCFOLD_OUTPUT_SUBDIR);
 }
 
 // A relative path is safe to join onto workDir if every one of its segments
@@ -613,9 +642,8 @@ module.exports = function buildRouter(coreApi) {
       // own freshly generated name when no scriptContent override is in
       // play (or a non-UI caller sent scriptContent with no filename to
       // match it, which is no worse than before this fix).
-      const inputJsonFilename = (scriptContent === sbatchScript || typeof req.body.inputJsonFilename !== 'string' || !req.body.inputJsonFilename.trim())
-        ? artifacts.inputJsonFilename
-        : req.body.inputJsonFilename;
+      const inputJsonFilename = chooseInputJsonName(req.body.inputJsonFilename, artifacts.inputJsonFilename, scriptContent !== sbatchScript);
+      if (!inputJsonFilename) return res.status(400).json({ error: BAD_INPUT_NAME });
 
       // workDir: the real, absolute directory this job's submit.sh + input
       // JSON get written into (see submitJobToSlurm()), and what gets
@@ -702,9 +730,8 @@ module.exports = function buildRouter(coreApi) {
         // inside it is whatever that earlier preview minted, not this
         // request's own fresh one - honor the filename the Run tab threads
         // back through req.body.inputJsonFilename so the two never disagree.
-        const inputJsonFilename = (scriptContent === sbatchScript || typeof req.body.inputJsonFilename !== 'string' || !req.body.inputJsonFilename.trim())
-          ? artifacts.inputJsonFilename
-          : req.body.inputJsonFilename;
+        const inputJsonFilename = chooseInputJsonName(req.body.inputJsonFilename, artifacts.inputJsonFilename, scriptContent !== sbatchScript);
+        if (!inputJsonFilename) return { status: 400, body: { error: BAD_INPUT_NAME } };
 
         // A queued job being edited keeps its place; anything else joins the
         // back of the line now.
@@ -790,6 +817,7 @@ module.exports = function buildRouter(coreApi) {
       }
 
       try {
+        await assertOwnJobParent(job.output_dir);
         await fs.rm(job.output_dir, { recursive: true, force: true });
       } catch (fsErr) {
         return res.status(502).json({ error: 'Failed to delete job folder', message: fsErr.message });
@@ -856,15 +884,12 @@ module.exports = function buildRouter(coreApi) {
       if (!job) return;
 
       try {
-        const entries = await fs.readdir(job.output_dir, { recursive: true });
-        const filenames = [];
-        for (const entry of entries) {
-          const stat = await fs.stat(path.join(job.output_dir, entry));
-          if (stat.isFile()) filenames.push(entry);
-        }
-        res.json(filenames);
+        // Real files only: links are not listed (the same as "Download all").
+        const entries = await listZipEntries(await realJobDir(job.output_dir), '');
+        res.json(entries.map(entry => entry.name));
       } catch (fsErr) {
         if (fsErr.code === 'ENOENT') return res.json([]);
+        if (fsErr.code === OUTSIDE) return res.status(409).json({ error: fsErr.message });
         throw fsErr;
       }
     } catch (err) {
@@ -882,10 +907,9 @@ module.exports = function buildRouter(coreApi) {
   // readable). A query param, not a URL path segment, because `file` can
   // include a subfolder (e.g. "output/model.cif") and Express 5's own
   // path-segment wildcard syntax isn't worth fighting for this.
-  // isSafeRelativePath() rejects anything but a plain relative path, and
-  // the resolved path is double-checked to still be inside output_dir
-  // before reading, guarding against path traversal and Content-Disposition
-  // header injection.
+  // isSafeRelativePath() rejects anything but a plain relative path (path
+  // traversal, Content-Disposition header injection), and openJobFile()
+  // refuses whatever a link would take outside the job folder.
   router.get('/jobs/:id/download', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const file = req.query.file;
     if (typeof file !== 'string' || !isSafeRelativePath(file)) {
@@ -897,19 +921,19 @@ module.exports = function buildRouter(coreApi) {
       const job = await findVisibleJob(coreApi, req, res, conn);
       if (!job) return;
 
-      const resolvedDir = path.resolve(job.output_dir);
-      const resolvedFile = path.resolve(job.output_dir, file);
-      if (resolvedFile !== resolvedDir && !resolvedFile.startsWith(resolvedDir + path.sep)) {
-        return res.status(400).json({ error: 'Invalid filename' });
-      }
-
       let content;
       try {
-        content = await fs.readFile(resolvedFile);
+        const { handle } = await openJobFile(job.output_dir, file);
+        try {
+          content = await handle.readFile();
+        } finally {
+          await handle.close();
+        }
       } catch (fsErr) {
-        return res.status(404).json({ error: 'File not found', message: fsErr.message });
+        return res.status(404).json({ error: 'File not found' });
       }
 
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file)}"`);
       res.send(content);
     } catch (err) {
@@ -971,15 +995,17 @@ module.exports = function buildRouter(coreApi) {
     // on older jobs). Plain ASCII, so it is safe in a header too.
     const folder = archiveBaseName(job);
     try {
-      entries = await listZipEntries(job.output_dir, folder);
+      entries = await listZipEntries(await realJobDir(job.output_dir), folder);
     } catch (fsErr) {
       if (fsErr.code === 'ENOENT') return res.status(404).json({ error: 'No files yet' });
+      if (fsErr.code === OUTSIDE) return res.status(409).json({ error: fsErr.message });
       return res.status(500).json({ error: 'Failed to list job files', message: fsErr.message });
     }
     if (entries.length === 0) return res.status(404).json({ error: 'No files yet' });
 
     res.status(200);
     res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename="${folder}.zip"`);
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'HEAD') return res.end();
@@ -1006,10 +1032,10 @@ module.exports = function buildRouter(coreApi) {
       if (!job) return;
 
       try {
-        const stat = await fs.stat(path.join(job.output_dir, ABCFOLD_OUTPUT_SUBDIR, REPORT_ENTRY_FILE));
-        if (!stat.isFile()) throw Object.assign(new Error('not a file'), { code: 'ENOENT' });
+        const { handle } = await openReportFile(job.output_dir, [REPORT_ENTRY_FILE]);
+        await handle.close();
       } catch (fsErr) {
-        if (fsErr.code === 'ENOENT') return res.status(404).json({ error: 'No report for this job' });
+        if (NO_SUCH_FILE.includes(fsErr.code)) return res.status(404).json({ error: 'No report for this job' });
         throw fsErr;
       }
       res.json({ ticket: mintReportTicket(job.id), entry: REPORT_ENTRY_FILE });
@@ -1026,44 +1052,56 @@ module.exports = function buildRouter(coreApi) {
   // and confined to the job's output/ subfolder (job.output_dir is the whole
   // workDir; ABCFold writes everything, report included, into output/ inside
   // it) - lexically and after resolving symlinks.
-  // Deliberately no CSP `sandbox` header: it gives the report an opaque
-  // origin, and tried in a real browser pane that blocked every script and
-  // stylesheet request the page makes.
+  //
+  // This is HTML and script written by the job, which its owner controls, on
+  // the application's own address. REPORT_HEADERS keeps it away from the
+  // application: see the comment there.
   router.get('/jobs/:id/report/:ticket/*splat', async (req, res) => {
     if (!checkReportTicket(req.params.ticket, req.params.id)) {
       return res.status(401).json({ error: 'Report link expired - reopen the Report tab' });
     }
+    // Express decodes each segment, so an encoded slash arrives inside one.
     const segments = [].concat(req.params.splat);
-    if (segments.length === 0 || segments.some(seg => !seg || seg === '.' || seg === '..' || seg.includes('\0') || seg.includes('\\'))) {
+    if (segments.length === 0 || segments.some(seg => !seg || seg === '.' || seg === '..' || /[\0\\/]/.test(seg))) {
       return res.status(400).json({ error: 'Invalid path' });
     }
 
-    const conn = await coreApi.pool.getConnection();
+    let jobDir;
+    let conn;
     try {
+      conn = await coreApi.pool.getConnection();
       const jobRows = await conn.query('SELECT output_dir FROM abcfold_jobs WHERE id = ?', [req.params.id]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-
-      let realDir;
-      let realFile;
-      try {
-        realDir = await fs.realpath(path.join(jobRows[0].output_dir, ABCFOLD_OUTPUT_SUBDIR));
-        realFile = await fs.realpath(path.join(realDir, ...segments));
-      } catch (fsErr) {
-        return res.status(404).json({ error: 'File not found' });
-      }
-      if (realFile !== realDir && !realFile.startsWith(realDir + path.sep)) {
-        return res.status(400).json({ error: 'Invalid path' });
-      }
-
-      res.setHeader('Cache-Control', 'no-store');
-      // dotfiles: ABCFold's own assets live in ".feature_viewer" and ".plots".
-      res.sendFile(realFile, { dotfiles: 'allow' }, sendErr => {
-        if (sendErr && !res.headersSent) res.status(sendErr.status || 404).json({ error: 'File not found' });
-      });
+      jobDir = jobRows[0].output_dir;
     } catch (err) {
-      res.status(500).json({ error: 'Failed to read report file', message: err.message });
+      return res.status(500).json({ error: 'Failed to read report file', message: err.message });
     } finally {
-      conn.release();
+      // Not held while the file is sent.
+      if (conn) conn.release();
+    }
+
+    let opened;
+    try {
+      opened = await openReportFile(jobDir, segments);
+    } catch (fsErr) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    const { handle, stat } = opened;
+
+    Object.entries(REPORT_HEADERS).forEach(([name, value]) => res.setHeader(name, value));
+    // Whatever the application allows signed-in requests does not apply here.
+    res.removeHeader('Access-Control-Allow-Credentials');
+    res.type(path.extname(segments[segments.length - 1]) || 'application/octet-stream');
+    res.setHeader('Content-Length', stat.size);
+    if (req.method === 'HEAD' || stat.size === 0) {
+      await handle.close();
+      return res.end();
+    }
+    try {
+      // closes the handle when it ends or fails
+      await pipeline(handle.createReadStream({ start: 0, end: stat.size - 1 }), res);
+    } catch (err) {
+      res.destroy();
     }
   });
 

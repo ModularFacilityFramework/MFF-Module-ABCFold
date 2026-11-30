@@ -327,29 +327,6 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
       .finally(() => setReportLoading(false));
   }
 
-  // ABCFold's report opens its PAE plot pages and structure files with
-  // target="_blank" links. Left to the browser, a popup opened from this
-  // sandboxed frame inherits the frame's sandbox - not the same page you get
-  // from "open in a new tab". The frame is same-origin (allow-same-origin),
-  // so catch those clicks and open the link from this page instead: an
-  // ordinary, unrestricted new browser tab.
-  function handleReportFrameLoad(event) {
-    let doc = null;
-    try {
-      doc = event.target.contentDocument;
-    } catch (err) {
-      return;
-    }
-    if (!doc) return;
-    doc.addEventListener('click', clickEvent => {
-      if (clickEvent.defaultPrevented || clickEvent.button !== 0) return;
-      const link = clickEvent.target.closest ? clickEvent.target.closest('a[target="_blank"][href]') : null;
-      if (!link) return;
-      clickEvent.preventDefault();
-      window.open(link.href, '_blank', 'noopener,noreferrer');
-    });
-  }
-
   function selectTab(tab) {
     setActiveTab(tab);
     // Always re-read a log tab when it's opened (this used to load only
@@ -969,7 +946,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
                           Showing <code>output/index.html</code> — {reportUrl.replace(/\/report\/[0-9a-f]+\//, '/report/…/')} —{' '}
                           <a href={reportUrl} target="_blank" rel="noopener noreferrer">open in a new tab</a>
                         </p>
-                        <iframe className={styles.reportFrame} src={reportUrl} onLoad={handleReportFrameLoad} sandbox="allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads" title="ABCFold report" />
+                        <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-scripts allow-popups allow-downloads" title="ABCFold report" />
                       </>
                     )
                     : <p className={styles.empty}>No report found for this job.</p>

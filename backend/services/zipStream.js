@@ -17,10 +17,10 @@
 //   stat before the header is written), and for the end-of-archive records
 //   when the archive passes the 32-bit/16-bit limits. `zip64Threshold` is a
 //   parameter only so tests can exercise that path with small files.
-const fs = require('fs');
-const fsp = fs.promises;
+const fsp = require('fs').promises;
 const path = require('path');
 const zlib = require('zlib');
+const { openUnder } = require('./jobFiles');
 
 const SIG_LOCAL = 0x04034b50;
 const SIG_DESCRIPTOR = 0x08074b50;
@@ -63,6 +63,7 @@ function dosDateTime(mtime) {
 // a file or a folder - so an archive can never carry something from outside
 // the folder it was asked for. Sorted, so the archive order is stable.
 async function listZipEntries(rootDir, prefix) {
+  const root = await fsp.realpath(rootDir);
   const entries = [];
   async function walk(dir, relative) {
     const dirents = await fsp.readdir(dir, { withFileTypes: true });
@@ -75,11 +76,11 @@ async function listZipEntries(rootDir, prefix) {
         await walk(full, rel);
       } else if (dirent.isFile()) {
         const stat = await fsp.stat(full);
-        entries.push({ name: prefix ? `${prefix}/${rel}` : rel, filePath: full, size: stat.size, mtime: stat.mtime });
+        entries.push({ name: prefix ? `${prefix}/${rel}` : rel, filePath: full, root, size: stat.size, mtime: stat.mtime });
       }
     }
   }
-  await walk(rootDir, '');
+  await walk(root, '');
   return entries;
 }
 
@@ -121,7 +122,10 @@ async function* zipStream(entries, { zip64Threshold = DEFAULT_ZIP64_THRESHOLD, l
     let crc = 0;
     let usize = 0;
     let csize = 0;
-    const source = fs.createReadStream(entry.filePath);
+    // Opened with the same checks as any job file: a file swapped for a link
+    // since it was listed must not be followed out of the folder.
+    const { handle } = await openUnder(entry.root, entry.filePath);
+    const source = handle.createReadStream();
     const deflate = zlib.createDeflateRaw({ level });
     source.on('error', err => deflate.destroy(err));
     source.on('data', chunk => {

@@ -1029,3 +1029,60 @@ test('projects: a job in a project the user can no longer read is not shown; "ca
     assert.strictEqual((await backend.call(2, 'GET', `/jobs/${kept.id}`)).status, 503);
   } finally { await backend.stop(); }
 });
+
+test('a file name sent by the browser cannot make a job write outside its folder', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  const target = path.join(tmp, 'escaped.json');
+  try {
+    // from tmp/ws/1/module-ABCFold/J1 up to tmp
+    for (const name of ['../../../../escaped.json', target, 'sub/in.json', '..', 'slurm.err']) {
+      const res = await backend.call(1, 'POST', '/jobs', { ...jobBody('escape'), scriptContent: '#!/bin/bash\necho', inputJsonFilename: name });
+      assert.strictEqual(res.status, 400, `${name}: ${JSON.stringify(res.body)}`);
+    }
+    assert.strictEqual(fsSync.existsSync(target), false);
+    assert.deepStrictEqual(await backend.rows(), []);
+
+    // the same on a resubmit; the preview's own name is still accepted
+    const fine = await backend.call(1, 'POST', '/jobs', { ...jobBody('fine'), scriptContent: '#!/bin/bash\necho', inputJsonFilename: 'fine-1793129625000.input.json' });
+    assert.strictEqual(fine.status, 201, JSON.stringify(fine.body));
+    const queued = await backend.call(1, 'POST', '/jobs', jobBody('waits'));
+    const again = await backend.call(1, 'POST', `/jobs/${queued.body.id}/submit`, { ...jobBody('waits'), scriptContent: '#!/bin/bash\necho', inputJsonFilename: '../../../../escaped.json' });
+    assert.strictEqual(again.status, 400);
+    assert.strictEqual(fsSync.existsSync(target), false);
+  } finally {
+    await backend.stop();
+  }
+});
+
+test('a job is never written, or deleted, through a linked folder', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  const workspace = path.join(tmp, 'ws', '1');
+  const victim = path.join(tmp, 'victim');
+  try {
+    await fs.rm(workspace, { recursive: true, force: true });
+    await fs.mkdir(path.join(victim, 'J1'), { recursive: true });
+    await fs.writeFile(path.join(victim, 'J1', 'keep.txt'), 'keep');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.symlink(victim, path.join(workspace, 'module-ABCFold'));
+
+    const res = await backend.call(1, 'POST', '/jobs', jobBody('linked'));
+    assert.strictEqual(res.status, 502, JSON.stringify(res.body));
+    assert.strictEqual(slurm.submissions.length, 0);
+    assert.deepStrictEqual(await fs.readdir(path.join(victim, 'J1')), ['keep.txt']);
+
+    const gone = await backend.call(1, 'DELETE', `/jobs/${res.body.job.id}`);
+    assert.strictEqual(gone.status, 502, JSON.stringify(gone.body));
+    assert.deepStrictEqual(await fs.readdir(path.join(victim, 'J1')), ['keep.txt']);
+
+    // once the folder is a real one again, both work
+    await fs.rm(path.join(workspace, 'module-ABCFold'));
+    assert.strictEqual((await backend.call(1, 'DELETE', `/jobs/${res.body.job.id}`)).status, 200);
+  } finally {
+    await backend.stop();
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
