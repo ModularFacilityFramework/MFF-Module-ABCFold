@@ -726,7 +726,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   // One status-grid row for a Slurm timestamp, or nothing when there's no
   // usable value (see dates.js).
   function timeRow(label, value) {
-    const text = formatDateTime(value);
+    const text = formatDateTime(coreApi, value);
     return text ? <><dt>{label}</dt><dd>{text}</dd></> : null;
   }
 
@@ -1042,7 +1042,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               )}
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{job.models_selected}</div>
-              <div className={styles.cardMeta}>{formatDateTime(job.created_at)}</div>
+              <div className={styles.cardMeta}>{formatDateTime(coreApi, job.created_at)}</div>
             </div>
           ))}
         </div>
