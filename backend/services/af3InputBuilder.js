@@ -11,14 +11,20 @@
 // slurm.out). version 2 is what a colleague's own known-working input
 // (prot1.json) uses on this cluster with this abcfold.
 
-function buildAf3Input({ name, sequences, modelSeeds }) {
+const { firstProtein, copyIds } = require('./copies');
+
+// copies (1-50, already checked by services/copies.js): the first protein
+// entry becomes that many chains - one entry whose id is a list of chain ids.
+function buildAf3Input({ name, sequences, modelSeeds, copies = 1 }) {
+  const repeated = copies > 1 ? firstProtein(sequences) : null;
   return {
     dialect: 'alphafold3',
     version: 2,
     name,
     sequences: sequences.map(entry => {
       if (entry.type === 'protein') {
-        return { protein: { id: entry.id, sequence: entry.sequence } };
+        const id = entry === repeated ? copyIds(entry.id, copies, sequences) : entry.id;
+        return { protein: { id, sequence: entry.sequence } };
       }
       if (entry.ccd) {
         return { ligand: { id: entry.id, ccdCodes: [entry.ccd] } };

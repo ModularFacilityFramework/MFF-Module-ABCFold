@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- identifier, needed for every status/files/download call after that.
   slurm_job_id VARCHAR(100) NULL,
   models_selected VARCHAR(100) NOT NULL,
+  -- Homo-oligomer: how many copies of the job's first protein every engine is
+  -- given (1-50; 1 = a single chain). Also in run_params / job.json as
+  -- "copies"; kept here so the job list can show it.
+  homo_copies SMALLINT NOT NULL DEFAULT 1,
   -- This job's workDir - an absolute, on-disk path under the user's core
   -- workspace (coreApi.getUserWorkspacePath). Not created until
   -- POST /jobs/:id/submit actually writes submit.sh + the input JSON here

@@ -87,6 +87,13 @@ function cleanLog(text) {
   return text.replace(ANSI_COLOR, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
+// "Homo-oligomer: 4 copies of the first protein" for a job run with several copies of
+// its first protein; nothing for an ordinary job.
+function copiesLabel(copies) {
+  const n = Number(copies);
+  return Number.isInteger(n) && n > 1 ? `Homo-oligomer: ${n} copies of the first protein` : '';
+}
+
 function projectLabel(project) {
   return project ? `${project.number} — ${project.title}` : 'No project';
 }
@@ -766,6 +773,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
         <p className={styles.hint}>Project: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}</p>
+        {copiesLabel(selectedJob.homo_copies) && <p className={styles.hint}>{copiesLabel(selectedJob.homo_copies)}</p>}
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
           // The name typed above is what this app shows; AlphaFold 3 names
           // its own output folder after the cleaned-up form, which is what
@@ -1019,6 +1027,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               )}
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{job.models_selected}</div>
+              {copiesLabel(job.homo_copies) && <div className={styles.cardMeta}>{copiesLabel(job.homo_copies)}</div>}
               <div className={styles.cardMeta}>{formatDateTime(coreApi, job.created_at)}</div>
             </div>
           ))}

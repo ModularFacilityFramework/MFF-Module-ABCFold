@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs').promises;
 const path = require('path');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
+const { parseCopies, firstProtein } = require('../services/copies');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
@@ -35,7 +36,7 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 const RUN_PARAM_FIELDS = [
   'name', 'sequences', 'modelSeeds', 'models', 'mmseqs2', 'templates',
   'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
-  'modelParamsPath', 'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId'
+  'modelParamsPath', 'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId', 'copies'
 ];
 function extractRunParams(body) {
   const params = {};
@@ -302,7 +303,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
     mmseqs2, templates, customTemplatePath,
     ligandSmiles, ligandCcd, ligandChain,
     modelParamsPath, override, noVisuals, noServer,
-    gpuCount
+    gpuCount, copies: sentCopies
   } = body || {};
 
   if (!name || !name.trim()) return { error: { status: 400, body: { error: 'name is required' } } };
@@ -311,6 +312,13 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   }
   if (!Array.isArray(models) || models.length === 0) {
     return { error: { status: 400, body: { error: 'at least one model must be selected' } } };
+  }
+  // Homo-oligomer: copies of the first protein, 1-50.
+  const parsedCopies = parseCopies(sentCopies);
+  if (parsedCopies.error) return { error: { status: 400, body: { error: parsedCopies.error } } };
+  const copies = parsedCopies.copies;
+  if (copies > 1 && !firstProtein(sequences)) {
+    return { error: { status: 400, body: { error: 'Copies need a protein entry to repeat.' } } };
   }
   const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
 
@@ -329,7 +337,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   // its output folder, so ABCFold's search of output/ finds it - see
   // services/runName.js. Never empty.
   const runName = resolveRunName(name, jobNumber);
-  const af3Input = buildAf3Input({ name: runName, sequences, modelSeeds: seeds });
+  const af3Input = buildAf3Input({ name: runName, sequences, modelSeeds: seeds, copies });
   const inputErrors = validateAf3Input(af3Input);
   if (inputErrors.length > 0) {
     return { error: { status: 400, body: { error: 'Invalid job input', details: inputErrors } } };
@@ -360,7 +368,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
     resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
   });
 
-  return { error: null, name, runName, models, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
+  return { error: null, name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
 }
 
 // Sending jobs to Slurm, refreshing their state and advancing the per-user
@@ -512,7 +520,7 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
-        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, failure_reason, exit_code, queued_at, created_at, project_id, in_template FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
         [req.user.id]
       );
       const positions = await createStore(conn).queuePositions(req.user.id);
@@ -621,7 +629,7 @@ module.exports = function buildRouter(coreApi) {
 
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, jobNumber);
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, runName, models, workspace, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+      const { name, runName, models, copies, workspace, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
       const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
         ? req.body.scriptContent
@@ -654,9 +662,9 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
+          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, homo_copies, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
+         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
       );
 
       // The job is in the user's queue now. If none of their other jobs is
@@ -720,7 +728,7 @@ module.exports = function buildRouter(coreApi) {
 
         const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
         if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
-        const { name, runName, models, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+        const { name, runName, models, copies, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
         const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
           ? req.body.scriptContent
@@ -740,10 +748,10 @@ module.exports = function buildRouter(coreApi) {
         await conn.query(
           `UPDATE abcfold_jobs
             SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
-                models_selected = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
+                models_selected = ?, homo_copies = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
                 input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
            WHERE id = ?`,
-          [target.projectId, name, runName, keepPlace, models.join(','), JSON.stringify(extractRunParams(req.body)),
+          [target.projectId, name, runName, keepPlace, models.join(','), copies, JSON.stringify(extractRunParams(req.body)),
             inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
         );
         return { id: existingJob.id };
