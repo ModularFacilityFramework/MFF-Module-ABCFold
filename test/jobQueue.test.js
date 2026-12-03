@@ -1086,3 +1086,56 @@ test('a job is never written, or deleted, through a linked folder', opts, async 
     await fs.rm(workspace, { recursive: true, force: true });
   }
 });
+
+test('homo-oligomer: the copies are in the input, the job record, job.json and the list; wrong counts create nothing', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const body = {
+      ...jobBody('oligomer'),
+      sequences: [{ id: 'A', type: 'protein', sequence: 'MKTAYIAKQR' }, { id: 'B', type: 'ligand', smiles: 'CCO' }, { id: 'C', type: 'protein', sequence: 'GGGG' }],
+      models: ['alphafold3', 'boltz', 'chai1', 'protenix'],
+      copies: 4
+    };
+
+    // refused: nothing is created, and the preview refuses the same
+    for (const bad of [0, 51, -1, 2.5, 'many', '1e1']) {
+      for (const [route, payload] of [['/jobs', { ...body, copies: bad }], ['/jobs/preview', { ...body, copies: bad }]]) {
+        const res = await backend.call(1, 'POST', route, payload);
+        assert.strictEqual(res.status, 400, `${route} copies ${JSON.stringify(bad)}: ${JSON.stringify(res.body)}`);
+        assert.match(res.body.error, /1 to 50/);
+      }
+    }
+    const noProtein = await backend.call(1, 'POST', '/jobs', { ...body, sequences: [{ id: 'B', type: 'ligand', smiles: 'CCO' }], copies: 2 });
+    assert.strictEqual(noProtein.status, 400);
+    assert.deepStrictEqual(await listOf(backend, 1), []);
+
+    const preview = await backend.call(1, 'POST', '/jobs/preview', body);
+    assert.strictEqual(preview.status, 200);
+    assert.deepStrictEqual(JSON.parse(preview.body.inputJson).sequences[0].protein.id, ['A', 'D', 'E', 'F']);
+
+    const made = await backend.call(1, 'POST', '/jobs', body);
+    assert.strictEqual(made.status, 201, JSON.stringify(made.body));
+    assert.strictEqual(made.body.homo_copies, 4);
+    const sent = (await backend.call(1, 'GET', `/jobs/${made.body.id}`)).body;
+    const input = JSON.parse(sent.input_json);
+    assert.deepStrictEqual(input.sequences.map(e => (e.protein || e.ligand).id), [['A', 'D', 'E', 'F'], 'B', 'C']);
+    assert.deepStrictEqual(JSON.parse(await fs.readFile(path.join(sent.output_dir, sent.input_json_filename), 'utf8')), input, 'the file the engines read');
+    assert.strictEqual(JSON.parse(await fs.readFile(path.join(sent.output_dir, 'job.json'), 'utf8')).copies, 4);
+    assert.strictEqual((await listOf(backend, 1))[0].homo_copies, 4);
+
+    // an ordinary job is one copy; a resubmit changes the number
+    const plain = await backend.call(1, 'POST', '/jobs', jobBody('plain'));
+    assert.strictEqual(plain.body.homo_copies, 1);
+    const again = await backend.call(1, 'POST', `/jobs/${plain.body.id}/submit`, { ...jobBody('plain'), copies: '3' });
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.strictEqual(again.body.homo_copies, 3);
+    assert.deepStrictEqual(JSON.parse(again.body.input_json).sequences[0].protein.id, ['A', 'B', 'C']);
+    const refused = await backend.call(1, 'POST', `/jobs/${plain.body.id}/submit`, { ...jobBody('plain'), copies: 99 });
+    assert.strictEqual(refused.status, 400);
+    assert.strictEqual((await backend.call(1, 'GET', `/jobs/${plain.body.id}`)).body.homo_copies, 3, 'a refused change leaves the job alone');
+  } finally {
+    await backend.stop();
+  }
+});

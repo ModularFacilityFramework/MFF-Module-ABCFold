@@ -7,6 +7,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 import { usePageState } from '../usePageState';
+import { MAX_COPIES, COPIES_MESSAGE, copiesNumber } from '../copies';
 
 // No RoseTTAFold3 entry - confirmed against the real, installed abcfold
 // CLI's own --help (v1.1.2, "Tool to run & compare AlphaFold3, Boltz,
@@ -51,6 +52,9 @@ function freshDraft() {
     noVisuals: false,
     noServer: true,
     gpuCount: 1,
+    // Homo-oligomer: copies of the first protein, kept as typed (text) so a
+    // wrong value stays visible until it is corrected.
+    copies: '1',
     previewEdited: false
   };
 }
@@ -122,6 +126,11 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   const [noVisuals, setNoVisuals] = field('noVisuals');
   const [noServer, setNoServer] = field('noServer');
   const [gpuCount, setGpuCount] = field('gpuCount');
+  const [copies, setCopies] = field('copies');
+  // The count the Homo-oligomer button goes back to after it was switched off.
+  const lastCopiesRef = useRef(2);
+  const copiesValue = copiesNumber(copies);
+  if (copiesValue > 1) lastCopiesRef.current = copiesValue;
   // The job runs in the project whose tab is selected. selection.canCreate is
   // false for the Project template, an archived or read-only project, and a
   // person with no project; the server checks all of that again.
@@ -215,6 +224,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : false);
     setNoServer(prefill.noServer !== undefined ? !!prefill.noServer : true);
     setGpuCount(prefill.gpuCount || 1);
+    setCopies(String(copiesNumber(prefill.copies) || 1));
     setPreviewEdited(false);
     setRestoreBanner('found');
     // Used once: the form is a saved draft from here on, so leaving the tab
@@ -258,6 +268,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       noVisuals,
       noServer,
       gpuCount,
+      // A number when it is a good one; otherwise as typed, so the server
+      // refuses it too.
+      copies: copiesValue === null ? copies : copiesValue,
       projectId: projectId || undefined
     };
   }
@@ -285,12 +298,13 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   useEffect(() => {
     if (previewEdited) return undefined;
     if (!jobName.trim() || entries.every(e => !e.id.trim())) return undefined;
+    if (copiesValue === null) return undefined;
     const timer = setTimeout(refreshPreview, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     previewEdited, jobName, entries, modelSeeds, models, mmseqs2, templates, customTemplatePath,
-    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, modelParamsPath, override, noVisuals, noServer, gpuCount
+    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, modelParamsPath, override, noVisuals, noServer, gpuCount, copies
   ]);
 
   function updateEntry(key, field, value) {
@@ -313,6 +327,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       if (e.type === 'protein' && !e.sequence.trim()) return `Entry ${e.id} needs a protein sequence`;
       if (e.type === 'ligand' && !e.smiles.trim() && !e.ccd.trim()) return `Entry ${e.id} needs a SMILES string or CCD code`;
     }
+    if (copiesValue === null) return COPIES_MESSAGE;
+    if (copiesValue > 1 && !entries.some(e => e.type === 'protein')) return 'Copies need a protein entry to repeat.';
     if (Object.values(models).every(v => !v)) return 'At least one model must be selected';
     return '';
   }
@@ -379,6 +395,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     downloadTextFile('submit.sh', scriptPreview);
     downloadTextFile(inputJsonFilename || 'input.json', inputJsonPreview);
   }
+
+  const firstProteinEntry = entries.find(e => e.type === 'protein');
+  const firstProteinId = (firstProteinEntry && firstProteinEntry.id.trim()) || 'A';
 
   const movesJob = Boolean(editingJob && selection && selection.canCreate
     && (editingJob.in_template || String(editingJob.project_id) !== String(projectId)));
@@ -475,10 +494,38 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         </div>
       ))}
       <div className={styles.addButtons}>
+        <button
+          type="button"
+          className={copiesValue > 1 ? `${styles.addButton} ${styles.addButtonOn}` : styles.addButton}
+          aria-pressed={copiesValue > 1}
+          title="Give every engine several copies of the first protein, to predict a homo-oligomer"
+          onClick={() => setCopies(String(copiesValue > 1 ? 1 : lastCopiesRef.current))}
+        >
+          Homo-oligomer
+        </button>
+        <input
+          className={styles.copiesInput}
+          type="number"
+          min="1"
+          max={MAX_COPIES}
+          step="1"
+          value={copies}
+          aria-label={`Copies of protein ${firstProteinId}`}
+          aria-invalid={copiesValue === null}
+          onChange={e => setCopies(e.target.value)}
+        />
+        <span className={styles.copiesLabel}>{copiesValue === 1 ? `copy of protein ${firstProteinId}` : `copies of protein ${firstProteinId}`}</span>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
       </div>
 
+      {copiesValue === null && <p className={styles.fieldError}>{COPIES_MESSAGE}</p>}
+      {copiesValue > 1 && (
+        <p className={styles.hint}>
+          Every engine gets {copiesValue} copies of protein {firstProteinId}: {firstProteinId} plus {copiesValue - 1} more
+          chain{copiesValue - 1 === 1 ? '' : 's'} with new ids (A, B, … AA, AB, …, skipping any id used above).
+        </p>
+      )}
       <label className={styles.field}>
         <span>Model seeds (comma-separated)</span>
         <input type="text" value={modelSeeds} onChange={e => setModelSeeds(e.target.value)} />

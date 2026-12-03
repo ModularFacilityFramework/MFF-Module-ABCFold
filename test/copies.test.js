@@ -1,0 +1,102 @@
+// Homo-oligomer: N copies of the first protein, 1 to 50.
+const test = require('node:test');
+const assert = require('node:assert');
+const { parseCopies, copyIds, MAX_COPIES } = require('../backend/services/copies');
+const { buildAf3Input } = require('../backend/services/af3InputBuilder');
+
+const protein = (id, sequence = 'MKTAYIAKQR') => ({ type: 'protein', id, sequence });
+const ligand = (id, smiles = 'CCO') => ({ type: 'ligand', id, smiles });
+const build = (sequences, copies) => buildAf3Input({ name: 'j', sequences, modelSeeds: [1], copies });
+const idsOf = entry => [].concat((entry.protein || entry.ligand).id);
+
+test('the number of copies: 1 to 50, whole numbers only; anything else is refused, never rounded', () => {
+  for (const good of [1, 2, 7, 49, 50, '1', '12', ' 50 ', undefined, null, '', '  ']) {
+    const { copies, error } = parseCopies(good);
+    assert.ok(!error, `${JSON.stringify(good)}: ${error}`);
+    assert.ok(copies >= 1 && copies <= MAX_COPIES);
+  }
+  assert.strictEqual(parseCopies(undefined).copies, 1);
+  assert.strictEqual(parseCopies('12').copies, 12);
+  for (const bad of [0, 51, 100, -1, 2.5, NaN, Infinity, '0', '51', '-1', '2.5', '1e1', '0x5', 'two', '1,5', true, [], {}, [2]]) {
+    assert.ok(parseCopies(bad).error, `${JSON.stringify(bad)} should be refused`);
+  }
+});
+
+test('one copy is exactly what a job always was: a single chain with a plain id', () => {
+  const input = build([protein('A'), ligand('B')], 1);
+  assert.deepStrictEqual(input.sequences, [
+    { protein: { id: 'A', sequence: 'MKTAYIAKQR' } },
+    { ligand: { id: 'B', smiles: 'CCO' } }
+  ]);
+  assert.deepStrictEqual(build([protein('A'), ligand('B')]).sequences, input.sequences, 'no copies given = 1');
+});
+
+test('N copies are one protein entry whose id is a list of N chain ids, the first being its own', () => {
+  const input = build([protein('A')], 4);
+  assert.strictEqual(input.sequences.length, 1);
+  assert.deepStrictEqual(input.sequences[0], { protein: { id: ['A', 'B', 'C', 'D'], sequence: 'MKTAYIAKQR' } });
+  const user = build([protein('X')], 3).sequences[0].protein.id;
+  assert.deepStrictEqual(user, ['X', 'A', 'B'], 'the extra copies get new ids; the first keeps what was typed');
+});
+
+test('other entries keep their ids and never clash with the extra copies', () => {
+  const sequences = [protein('A'), ligand('B'), protein('C', 'GGGG'), ligand('d', 'CC')];
+  const input = build(sequences, 4);
+  assert.deepStrictEqual(idsOf(input.sequences[0]), ['A', 'E', 'F', 'G'], 'B, C and d (any case) are skipped');
+  assert.deepStrictEqual(input.sequences[1], { ligand: { id: 'B', smiles: 'CCO' } });
+  assert.deepStrictEqual(input.sequences[2], { protein: { id: 'C', sequence: 'GGGG' } }, 'only the FIRST protein is repeated');
+  assert.deepStrictEqual(input.sequences[3], { ligand: { id: 'd', smiles: 'CC' } });
+  const all = input.sequences.flatMap(idsOf).map(id => id.toUpperCase());
+  assert.strictEqual(new Set(all).size, all.length, 'every chain id is unique');
+  assert.strictEqual(all.length, 4 + 3);
+});
+
+test('the first protein is the one repeated, even after a ligand', () => {
+  const input = build([ligand('L'), protein('P')], 2);
+  assert.deepStrictEqual(input.sequences[0], { ligand: { id: 'L', smiles: 'CCO' } });
+  assert.deepStrictEqual(idsOf(input.sequences[1]), ['P', 'A']);
+});
+
+test('50 copies: 50 distinct ids, past Z into AA, AB, ...', () => {
+  const ids = copyIds('A', 50, [{ id: 'A' }]);
+  assert.strictEqual(ids.length, 50);
+  assert.strictEqual(new Set(ids).size, 50);
+  assert.deepStrictEqual(ids.slice(0, 3), ['A', 'B', 'C']);
+  assert.strictEqual(ids[25], 'Z');
+  assert.deepStrictEqual(ids.slice(26, 29), ['AA', 'AB', 'AC']);
+  assert.ok(ids.every(id => /^[A-Z]{1,2}$/.test(id)));
+});
+
+// What abcfold does with a protein entry for each engine, as read in its source
+// (rigdenlab/ABCFold, abcfold/<engine>/af3_to_<engine>.py - read, NOT run: the
+// tool and the engines are not on this machine). Each returns the chain ids the
+// engine ends up with for that entry. The point: every engine must see the
+// list as that many chains, so the id must be a list of unique strings and
+// never a plain string (Protenix walks a plain string id letter by letter).
+const ENGINES = {
+  boltz: protein => ({ entities: 1, chains: [].concat(protein.id) }), // one entity, id: [A, B, ...]
+  chai1: protein => ({ entities: 1, chains: [].concat(protein.id) }), // one FASTA record per id
+  openfold3: protein => ({ entities: 1, chains: [].concat(protein.id) }), // chain_ids passed through
+  protenix: protein => {
+    assert.ok(Array.isArray(protein.id), 'Protenix would count the letters of a plain string id');
+    return { entities: 1, count: protein.id.length, chains: protein.id };
+  }
+};
+
+test('every engine is given the right number of chains, for 1 to 50 copies with a ligand and another protein', () => {
+  for (const copies of [2, 3, 10, 26, 27, 50]) {
+    const input = build([protein('A'), ligand('B'), protein('C', 'GGGG')], copies);
+    const proteins = input.sequences.filter(e => e.protein).map(e => e.protein);
+    for (const [engine, convert] of Object.entries(ENGINES)) {
+      const first = convert(proteins[0]);
+      assert.strictEqual(first.chains.length, copies, `${engine}: ${copies} copies`);
+      assert.strictEqual(new Set(first.chains).size, copies, `${engine}: ids unique`);
+      assert.strictEqual(first.entities, 1, `${engine}: one entity, not ${copies} separate ones`);
+      if (first.count !== undefined) assert.strictEqual(first.count, copies);
+      assert.strictEqual(typeof proteins[1].id, 'string', `${engine}: the other protein stays one chain with a plain id`);
+    }
+    const total = input.sequences.flatMap(idsOf);
+    assert.strictEqual(total.length, copies + 2, 'all chains of the job');
+    assert.strictEqual(new Set(total.map(id => id.toUpperCase())).size, total.length);
+  }
+});
