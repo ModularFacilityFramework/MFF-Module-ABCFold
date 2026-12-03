@@ -8,9 +8,9 @@
 
 .submissionNote {
   font-size: 14px;
-  color: #856404;
-  background-color: #fff3cd;
-  border: 1px solid #ffc107;
+  color: var(--ink);
+  background-color: var(--surface-alt);
+  border: 1px solid var(--status-warn);
   border-radius: 4px;
   padding: 10px 15px;
   margin: 0 0 20px;
@@ -26,21 +26,21 @@
   display: flex;
   flex-direction: column;
   font-size: 13px;
-  color: #333;
+  color: var(--ink);
   gap: 4px;
 }
 
 .field input,
 .field select {
   padding: 6px 8px;
-  border: 1px solid #dee2e6;
+  border: 1px solid var(--line);
   border-radius: 4px;
   font-size: 13px;
 }
 
 .field input:disabled {
-  background-color: #f8f9fa;
-  color: #999;
+  background-color: var(--surface-alt);
+  color: var(--ink-muted);
   cursor: default;
 }
 
@@ -48,18 +48,18 @@
   margin: 20px 0 8px;
   font-size: 14px;
   font-weight: normal;
-  color: #333;
+  color: var(--ink);
 }
 
 .hint {
   font-size: 14px;
-  color: #666;
+  color: var(--ink-muted);
   margin: 0 0 8px;
 }
 
 .pre {
-  background: #f8f9fa;
-  border: 1px solid #ddd;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 12px;
   font-size: 12px;
@@ -71,8 +71,8 @@
 .scriptEditor {
   width: 100%;
   min-height: 320px;
-  background: #f8f9fa;
-  border: 1px solid #ddd;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 12px;
   font-size: 12px;
@@ -84,9 +84,9 @@
 
 .resetButton {
   padding: 4px 10px;
-  color: white;
-  background-color: #6c757d;
-  border: none;
+  color: var(--ink);
+  background-color: transparent;
+  border: 1px solid var(--line);
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
@@ -94,7 +94,7 @@
 }
 
 .tableWrapper {
-  border: 1px solid #ddd;
+  border: 1px solid var(--line);
   border-radius: 4px;
   overflow: auto;
 }
@@ -106,26 +106,26 @@
 }
 
 .table thead {
-  background-color: #f8f9fa;
+  background-color: var(--surface-alt);
 }
 
 .table th {
   padding: 12px;
   text-align: left;
-  border-bottom: 1px solid #ddd;
+  border-bottom: 1px solid var(--line);
 }
 
 .table td {
   padding: 12px;
   text-align: left;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid var(--line);
 }
 
 .empty {
   padding: 20px;
-  color: #999;
+  color: var(--ink-muted);
   font-style: italic;
-  border: 1px solid #ddd;
+  border: 1px solid var(--line);
   border-radius: 4px;
 }
 
@@ -141,7 +141,7 @@
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #333;
+  color: var(--ink);
 }
 
 .loading {
@@ -152,27 +152,27 @@
 .errorBanner {
   text-align: center;
   padding: 20px;
-  color: red;
-  background-color: #ffeeee;
+  color: var(--danger);
+  background-color: var(--surface-alt);
   border-radius: 4px;
   margin: 10px 0;
 }
 
 .fieldError {
-  color: #dc3545;
+  color: var(--danger);
   font-size: 13px;
 }
 
 .success {
-  color: #28a745;
+  color: var(--status-ok);
   font-size: 13px;
 }
 
 .saveButton {
   margin-top: 16px;
   padding: 6px 14px;
-  background-color: #007bff;
-  color: white;
+  background-color: var(--brand);
+  color: var(--on-chrome);
   border: none;
   border-radius: 4px;
   cursor: pointer;
