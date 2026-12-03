@@ -9,23 +9,23 @@
 
 .hint {
   font-size: 14px;
-  color: #666;
+  color: var(--ink-muted);
   margin: 0 0 8px;
 }
 
 .empty {
   padding: 20px;
-  color: #999;
+  color: var(--ink-muted);
   font-style: italic;
-  border: 1px solid #ddd;
+  border: 1px solid var(--line);
   border-radius: 4px;
 }
 
 .errorBanner {
   text-align: center;
   padding: 20px;
-  color: red;
-  background-color: #ffeeee;
+  color: var(--danger);
+  background-color: var(--surface-alt);
   border-radius: 4px;
   margin: 10px 0;
 }
@@ -37,8 +37,8 @@
 }
 
 .card {
-  background: #ffffff;
-  border: 1px solid #dee2e6;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 20px;
   cursor: pointer;
@@ -49,25 +49,25 @@
 
 .card:hover,
 .card:focus {
-  border-color: #007bff;
+  border-color: var(--brand);
   outline: none;
 }
 
 .cardTitle {
   font-size: 14px;
   font-weight: 600;
-  color: #333;
+  color: var(--ink);
 }
 
 .cardMeta {
   font-size: 13px;
-  color: #666;
+  color: var(--ink-muted);
 }
 
 .viewButton {
   padding: 4px 10px;
-  color: white;
-  background-color: #17a2b8;
+  color: var(--on-chrome);
+  background-color: var(--info);
   border: none;
   border-radius: 4px;
   cursor: pointer;
@@ -80,7 +80,7 @@
   margin: 1px 3px 1px 0;
   border-radius: 3px;
   font-size: 11px;
-  color: white;
+  color: var(--on-chrome);
 }
 
 .detail {
@@ -89,9 +89,9 @@
 
 .backButton {
   padding: 4px 10px;
-  color: white;
-  background-color: #6c757d;
-  border: none;
+  color: var(--ink);
+  background-color: transparent;
+  border: 1px solid var(--line);
   border-radius: 4px;
   cursor: pointer;
   margin-bottom: 12px;
@@ -100,9 +100,9 @@
 
 .submissionNote {
   font-size: 14px;
-  color: #856404;
-  background-color: #fff3cd;
-  border: 1px solid #ffc107;
+  color: var(--ink);
+  background-color: var(--surface-alt);
+  border: 1px solid var(--status-warn);
   border-radius: 4px;
   padding: 10px 15px;
   margin: 12px 0;
@@ -121,8 +121,8 @@
 }
 
 .pre {
-  background: #f8f9fa;
-  border: 1px solid #ddd;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 12px;
   font-size: 12px;
@@ -134,7 +134,7 @@
 .tabBar {
   display: flex;
   gap: 4px;
-  border-bottom: 1px solid #dee2e6;
+  border-bottom: 1px solid var(--line);
   margin: 16px 0 0;
 }
 
@@ -145,13 +145,13 @@
   background: none;
   cursor: pointer;
   font-size: 13px;
-  color: #666;
+  color: var(--ink-muted);
   border-bottom: 2px solid transparent;
 }
 
 .tabButtonActive {
-  color: #007bff;
-  border-bottom-color: #007bff;
+  color: var(--brand);
+  border-bottom-color: var(--brand);
   font-weight: 600;
 }
 
@@ -163,19 +163,19 @@
   width: 100%;
   height: 75vh;
   min-height: 500px;
-  border: 1px solid #ddd;
+  border: 1px solid var(--line);
   border-radius: 4px;
 }
 
 .fieldError {
-  color: #dc3545;
+  color: var(--danger);
   font-size: 13px;
 }
 
 .submitButton {
   padding: 6px 14px;
-  background-color: #28a745;
-  color: white;
+  background-color: var(--brand);
+  color: var(--on-chrome);
   border: none;
   border-radius: 4px;
   cursor: pointer;
@@ -190,9 +190,9 @@
 
 .refreshButton {
   padding: 4px 10px;
-  color: white;
-  background-color: #6c757d;
-  border: none;
+  color: var(--ink);
+  background-color: transparent;
+  border: 1px solid var(--line);
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
@@ -206,8 +206,8 @@
 
 .dangerButton {
   padding: 4px 10px;
-  color: white;
-  background-color: #dc3545;
+  color: var(--on-chrome);
+  background-color: var(--danger);
   border: none;
   border-radius: 4px;
   cursor: pointer;
@@ -230,12 +230,12 @@
 }
 
 .statusGrid dt {
-  color: #666;
+  color: var(--ink-muted);
 }
 
 .statusGrid dd {
   margin: 0;
-  color: #333;
+  color: var(--ink);
 }
 
 .fileList {
@@ -249,7 +249,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
 
@@ -257,10 +257,10 @@
 .failureBox {
   margin: 10px 0;
   padding: 12px;
-  background-color: #ffeeee;
-  border: 1px solid #f5c2c2;
+  background-color: var(--surface-alt);
+  border: 1px solid var(--danger);
   border-radius: 4px;
-  color: #a02020;
+  color: var(--danger);
 }
 
 .failureText {
@@ -270,13 +270,13 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 12px;
-  color: #333;
+  color: var(--ink);
 }
 
 .cardFailure {
   margin-top: 6px;
   font-size: 12px;
-  color: #a02020;
+  color: var(--danger);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -290,7 +290,7 @@
 .queueBox {
   margin: 10px 0;
   padding: 12px;
-  background-color: #f3f4f6;
-  border: 1px solid #d5d8dc;
+  background-color: var(--surface-alt);
+  border: 1px solid var(--line);
   border-radius: 4px;
 }

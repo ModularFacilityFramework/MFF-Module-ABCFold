@@ -31,21 +31,21 @@ import styles from '../styles/ResultsTab.module.css';
 // Slurm module's own state vocabulary, passed through verbatim from
 // GET /jobs/:id/status - not invented here.
 const STATUS_COLORS = {
-  draft: '#dc3545',
+  draft: 'var(--status-danger)',
   // This module's own: waiting in the user's queue, not sent to Slurm yet.
-  queued: '#6c757d',
-  SUBMITTED: '#17a2b8',
-  PENDING: '#6c757d',
-  RUNNING: '#17a2b8',
-  COMPLETED: '#28a745',
-  FAILED: '#dc3545',
-  CANCELLED: '#dc3545',
-  TIMEOUT: '#dc3545',
-  NODE_FAIL: '#dc3545',
-  OUT_OF_MEMORY: '#dc3545',
-  PREEMPTED: '#dc3545',
-  DEADLINE: '#dc3545',
-  BOOT_FAIL: '#dc3545'
+  queued: 'var(--ink-muted)',
+  SUBMITTED: 'var(--info)',
+  PENDING: 'var(--ink-muted)',
+  RUNNING: 'var(--info)',
+  COMPLETED: 'var(--status-ok)',
+  FAILED: 'var(--status-danger)',
+  CANCELLED: 'var(--status-danger)',
+  TIMEOUT: 'var(--status-danger)',
+  NODE_FAIL: 'var(--status-danger)',
+  OUT_OF_MEMORY: 'var(--status-danger)',
+  PREEMPTED: 'var(--status-danger)',
+  DEADLINE: 'var(--status-danger)',
+  BOOT_FAIL: 'var(--status-danger)'
 };
 
 // Slurm's own standard job-state vocabulary that means a job is done and
