@@ -7,6 +7,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 import { usePageState } from '../usePageState';
+import { Help, Tip } from '../help';
 import { MAX_COPIES, COPIES_MESSAGE, copiesNumber } from '../copies';
 
 // No RoseTTAFold3 entry - confirmed against the real, installed abcfold
@@ -427,7 +428,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           Couldn&apos;t find saved parameters for this job — fill in the form manually.
         </p>
       )}
-      {settingsWarning && <p className={styles.warning}>{settingsWarning}</p>}
+      {settingsWarning && (
+        <p className={styles.warning}>{settingsWarning} <Help coreApi={coreApi} page="faq" anchor="cannot-run" label="Why can't I run a job?" /></p>
+      )}
       <p className={styles.hint}>
         Partition is picked automatically from this cluster&apos;s real GPU partitions (see the Setup tab);
         CPUs, memory, and wall time use this module&apos;s own configured resource request, also editable
@@ -436,12 +439,12 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       </p>
 
       <label className={styles.field}>
-        <span>Job name</span>
+        <span><Tip coreApi={coreApi} tab="run" tipKey="job_name" anchor="run">Job name</Tip></span>
         <input type="text" value={jobName} onChange={e => setJobName(e.target.value)} />
       </label>
 
       <label className={styles.field}>
-        <span>GPU count</span>
+        <span><Tip coreApi={coreApi} tab="run" tipKey="gpu_count" anchor="run">GPU count</Tip></span>
         <input
           type="number"
           min="1"
@@ -450,7 +453,10 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         />
       </label>
 
-      <h4 className={styles.sectionTitle}>Sequences</h4>
+      <h4 className={styles.sectionTitle}>Sequences <Help coreApi={coreApi} page="run" anchor="run" label="Sequences" /></h4>
+      <p className={styles.hint}>
+        <Tip coreApi={coreApi} tab="run" tipKey="entry_id" anchor="run">Id</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="sequence" anchor="run">Protein sequence</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="smiles" anchor="run">SMILES</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="ccd" anchor="run">CCD code</Tip>
+      </p>
       {entries.map(entry => (
         <div key={entry.key} className={styles.entryRow}>
           <select value={entry.type} onChange={e => setEntries(list => list.map(x => (x.key === entry.key
@@ -514,7 +520,10 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           aria-invalid={copiesValue === null}
           onChange={e => setCopies(e.target.value)}
         />
-        <span className={styles.copiesLabel}>{copiesValue === 1 ? `copy of protein ${firstProteinId}` : `copies of protein ${firstProteinId}`}</span>
+        <span className={styles.copiesLabel}>
+          <Tip coreApi={coreApi} tab="run" tipKey="copies" anchor="homo-oligomer">{copiesValue === 1 ? `copy of protein ${firstProteinId}` : `copies of protein ${firstProteinId}`}</Tip>
+          {' '}<Help coreApi={coreApi} page="run" anchor="homo-oligomer" label="Homo-oligomers" />
+        </span>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
       </div>
@@ -527,11 +536,11 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         </p>
       )}
       <label className={styles.field}>
-        <span>Model seeds (comma-separated)</span>
+        <span><Tip coreApi={coreApi} tab="run" tipKey="model_seeds" anchor="run">Model seeds (comma-separated)</Tip></span>
         <input type="text" value={modelSeeds} onChange={e => setModelSeeds(e.target.value)} />
       </label>
 
-      <h4 className={styles.sectionTitle}>Models (at least one required)</h4>
+      <h4 className={styles.sectionTitle}><Tip coreApi={coreApi} tab="run" tipKey="models" anchor="run">Models (at least one required)</Tip></h4>
       <div className={styles.checkboxRow}>
         {Object.entries(MODEL_LABELS).map(([key, label]) => (
           <label key={key} className={styles.checkboxField}>
@@ -541,23 +550,23 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         ))}
       </div>
 
-      <h4 className={styles.sectionTitle}>MSA &amp; templates</h4>
+      <h4 className={styles.sectionTitle}>MSA &amp; templates <Help coreApi={coreApi} page="run" anchor="run" label="MSA and templates" /></h4>
       <div className={styles.checkboxRow}>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={mmseqs2} onChange={e => setMmseqs2(e.target.checked)} />
-          <span>Use MMseqs2</span>
+          <span><Tip coreApi={coreApi} tab="run" tipKey="mmseqs2" anchor="run">Use MMseqs2</Tip></span>
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={templates} onChange={e => setTemplates(e.target.checked)} />
-          <span>Use templates</span>
+          <span><Tip coreApi={coreApi} tab="run" tipKey="templates" anchor="run">Use templates</Tip></span>
         </label>
       </div>
       <label className={styles.field}>
-        <span>Custom template path (optional)</span>
+        <span><Tip coreApi={coreApi} tab="run" tipKey="custom_template_path" anchor="run">Custom template path (optional)</Tip></span>
         <input type="text" value={customTemplatePath} onChange={e => setCustomTemplatePath(e.target.value)} />
       </label>
 
-      <h4 className={styles.sectionTitle}>Ligand affinity scoring (Boltz-2, optional)</h4>
+      <h4 className={styles.sectionTitle}><Tip coreApi={coreApi} tab="run" tipKey="affinity" anchor="affinity">Ligand affinity scoring (Boltz-2, optional)</Tip> <Help coreApi={coreApi} page="run" anchor="affinity" label="Ligand affinity scoring" /></h4>
       <p className={styles.hint}>
         This is separate from the structure-prediction ligands entered above — it enables Boltz-2 affinity
         scoring for one specific ligand via the abcfold CLI&apos;s --ligand_smiles/--ligand_ccd/--ligand_chain flags.
@@ -568,26 +577,26 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         <input type="text" placeholder="Chain (optional)" value={ligandChainAffinity} onChange={e => setLigandChainAffinity(e.target.value)} />
       </div>
 
-      <h4 className={styles.sectionTitle}>Advanced</h4>
+      <h4 className={styles.sectionTitle}>Advanced <Help coreApi={coreApi} page="run" anchor="advanced" label="Advanced options" /></h4>
       <label className={styles.field}>
-        <span>Model params path (optional)</span>
+        <span><Tip coreApi={coreApi} tab="run" tipKey="model_params_path" anchor="advanced">Model params path (optional)</Tip></span>
         <input type="text" value={modelParamsPath} onChange={e => setModelParamsPath(e.target.value)} />
       </label>
       <div className={styles.checkboxRow}>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />
-          <span>Override existing output</span>
+          <span><Tip coreApi={coreApi} tab="run" tipKey="override" anchor="advanced">Override existing output</Tip></span>
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={noVisuals} onChange={e => setNoVisuals(e.target.checked)} />
-          <span>Skip visualizations (--no_visuals: no output page, so no Report tab)</span>
+          <span><Tip coreApi={coreApi} tab="run" tipKey="no_visuals" anchor="advanced">Skip visualizations (--no_visuals: no output page, so no Report tab)</Tip></span>
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={noServer} onChange={e => setNoServer(e.target.checked)} />
-          <span>Don&apos;t start a local server (--no_server: the output page is still written)</span>
+          <span><Tip coreApi={coreApi} tab="run" tipKey="no_server" anchor="advanced">Don&apos;t start a local server (--no_server: the output page is still written)</Tip></span>
         </label>
       </div>
-      <h4 className={styles.sectionTitle}>sbatch script</h4>
+      <h4 className={styles.sectionTitle}>sbatch script <Help coreApi={coreApi} page="run" anchor="advanced" label="The job script" /></h4>
       <p className={styles.hint}>
         Regenerated live as fields above change. Editable - whatever&apos;s in this box when you click
         Run job is exactly what gets submitted and saved into the job&apos;s own folder.

@@ -3,6 +3,7 @@
 // prop - see docs/MFF-Core_module-core-api.md for the contract.
 import React, { useEffect, useRef, useState } from 'react';
 import { usePageState } from '../usePageState';
+import { Help, Tip } from '../help';
 import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
@@ -185,6 +186,7 @@ function SetupTab({ coreApi }) {
       {form.slurmError && (
         <p className={styles.errorBanner}>
           {slurmMessage}
+          {' '}<Help coreApi={coreApi} page="faq" anchor="cannot-run" label="Why can't I run a job?" />
           {slurmDetail && <><br /><code>{slurmDetail}</code></>}
         </p>
       )}
@@ -193,13 +195,14 @@ function SetupTab({ coreApi }) {
         <p className={styles.errorBanner}>
           Your workspace storage isn&apos;t available ({workspace.reason || 'unknown reason'}) — you
           can&apos;t create or submit ABCFold jobs until this is resolved. Contact an administrator.
+          {' '}<Help coreApi={coreApi} page="faq" anchor="cannot-run" label="Why can't I run a job?" />
         </p>
       )}
 
-      <h4 className={styles.sectionTitle}>Environment</h4>
+      <h4 className={styles.sectionTitle}>Environment <Help coreApi={coreApi} page="setup" anchor="setup" label="Setup" /></h4>
       <div className={styles.grid}>
         <label className={styles.field}>
-          <span>Environment manager</span>
+          <span><Tip coreApi={coreApi} tab="setup" tipKey="env_manager" anchor="setup">Environment manager</Tip></span>
           <select value={form.env_manager} onChange={e => updateField('env_manager', e.target.value)}>
             <option value="micromamba">micromamba</option>
             <option value="conda">conda</option>
@@ -207,7 +210,7 @@ function SetupTab({ coreApi }) {
         </label>
         {FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
-            <span>{field.label}</span>
+            <span><Tip coreApi={coreApi} tab="setup" tipKey={field.key} anchor="setup">{field.label}</Tip></span>
             <input
               type={field.type}
               value={form[field.key] ?? ''}
@@ -220,7 +223,7 @@ function SetupTab({ coreApi }) {
       <h4 className={styles.sectionTitle}>Resource request</h4>
       <div className={styles.grid}>
         <label className={styles.field}>
-          <span>Partition</span>
+          <span><Tip coreApi={coreApi} tab="setup" tipKey="default_partition" anchor="setup">Partition</Tip></span>
           {form.partitions && form.partitions.length > 0 ? (
             <select value={form.default_partition ?? ''} onChange={e => updateField('default_partition', e.target.value)}>
               {form.partitions.map(p => (
@@ -240,7 +243,7 @@ function SetupTab({ coreApi }) {
         </label>
         {RESOURCE_FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
-            <span>{field.label}</span>
+            <span><Tip coreApi={coreApi} tab="setup" tipKey={field.key} anchor="setup">{field.label}</Tip></span>
             <input
               type={field.type}
               value={form[field.key] ?? ''}
@@ -258,7 +261,7 @@ function SetupTab({ coreApi }) {
               checked={!!form[cb.key]}
               onChange={e => updateField(cb.key, e.target.checked)}
             />
-            <span>{cb.label}</span>
+            <span><Tip coreApi={coreApi} tab="setup" tipKey={cb.key} anchor="setup">{cb.label}</Tip></span>
           </label>
         ))}
       </div>
@@ -266,15 +269,15 @@ function SetupTab({ coreApi }) {
       <h4 className={styles.sectionTitle}>From your core account</h4>
       <div className={styles.grid}>
         <label className={styles.field}>
-          <span>Account</span>
+          <span><Tip coreApi={coreApi} tab="setup" tipKey="account" anchor="setup">Account</Tip></span>
           <input type="text" value={form.account ?? ''} disabled />
         </label>
         <label className={styles.field}>
-          <span>Email</span>
+          <span><Tip coreApi={coreApi} tab="setup" tipKey="email" anchor="setup">Email</Tip></span>
           <input type="text" value={form.email ?? ''} disabled placeholder="Not available yet" />
         </label>
         <label className={styles.field}>
-          <span>Workspace directory</span>
+          <span><Tip coreApi={coreApi} tab="setup" tipKey="workspace_dir" anchor="setup">Workspace directory</Tip></span>
           <input
             type="text"
             value={workspace.active ? workspace.path : ''}
@@ -291,7 +294,7 @@ function SetupTab({ coreApi }) {
         {saving ? 'Saving...' : 'Save settings'}
       </button>
 
-      <h4 className={styles.sectionTitle}>sbatch script preview</h4>
+      <h4 className={styles.sectionTitle}>sbatch script preview <Help coreApi={coreApi} page="setup" anchor="setup" label="sbatch script preview" /></h4>
       <p className={styles.hint}>
         Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
         actual jobs created in the Run tab will differ based on what you enter there. Editable - edit
