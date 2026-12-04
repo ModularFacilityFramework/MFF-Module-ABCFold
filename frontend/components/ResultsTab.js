@@ -173,6 +173,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   const [files, setFiles] = useState([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
+  const [unreadable, setUnreadable] = useState(0);
   // "Download all" (one zip of the whole job folder) - see downloadAll().
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [downloadAllError, setDownloadAllError] = useState('');
@@ -242,8 +243,13 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   function refreshFiles(id) {
     setFilesLoading(true);
     setFilesError('');
+    setUnreadable(0);
     return api.get(`/abcfold/jobs/${id}/files`)
-      .then(res => { setFiles(res.data); return res.data; })
+      .then(res => {
+        setFiles(res.data);
+        setUnreadable(Number(res.headers?.['x-unreadable-items']) || 0);
+        return res.data;
+      })
       .catch(err => { setFilesError(err.response?.data?.message || err.message); return []; })
       .finally(() => setFilesLoading(false));
   }
@@ -985,6 +991,14 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               <h5>abcfold command</h5>
               <pre className={styles.pre}>{selectedJob.abcfold_command}</pre>
             </>
+          )}
+
+          {activeTab === 'files' && !filesError && !filesLoading && unreadable > 0 && (
+            <p className={styles.fieldError}>
+              {unreadable === 1 ? 'One file or folder' : `${unreadable} files or folders`} of this job cannot be read by the
+              server, so {unreadable === 1 ? 'it is' : 'they are'} not listed or included in Download all. You can still open{' '}
+              {unreadable === 1 ? 'it' : 'them'} in your workspace.
+            </p>
           )}
 
           {activeTab === 'files' && (

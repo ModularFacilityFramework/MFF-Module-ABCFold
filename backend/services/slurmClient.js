@@ -79,11 +79,24 @@ async function listGpuPartitions(call) {
 // is ever called. The Slurm module treats workDir as an opaque string,
 // passed straight to `sbatch --chdir` - it never creates, writes into, or
 // reads it itself (docs/MFF-Module-SLURM_slurm-config.md).
-async function submitJob(call, { workDir, jobName }) {
+//
+// `unknown` on a failure: no answer came back, so the job MAY be in the queue
+// and must not be sent again by itself. Either Slurm says so ('slurm_timeout')
+// or the call here ran out of time.
+const SUBMIT_TIMEOUT_MS = 90 * 1000;
+
+async function submitJob(call, { workDir, jobName }, { timeoutMs = SUBMIT_TIMEOUT_MS } = {}) {
+  const started = Date.now();
   const r = await call('POST', '/external/jobs', {
-    body: { workDir, jobName }
+    body: { workDir, jobName },
+    timeoutMs
   });
-  if (!r.ok) { const f = describeFailure(r); return { success: false, error: f.error, status: f.status }; }
+  if (!r.ok) {
+    const f = describeFailure(r);
+    const unknown = (r.data && r.data.reason === 'slurm_timeout')
+      || (r.status === 0 && Date.now() - started >= timeoutMs * 0.99);
+    return { success: false, error: f.error, status: f.status, ...(unknown ? { unknown: true } : {}) };
+  }
   return { success: true, jobId: r.data.jobId };
 }
 

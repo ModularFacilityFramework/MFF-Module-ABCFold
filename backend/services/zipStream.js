@@ -18,6 +18,7 @@
 //   when the archive passes the 32-bit/16-bit limits. `zip64Threshold` is a
 //   parameter only so tests can exercise that path with small files.
 const fsp = require('fs').promises;
+const { constants } = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { openUnder, openRealDir, inside, MAX_DEPTH, OUTSIDE } = require('./jobFiles');
@@ -63,12 +64,15 @@ function dosDateTime(mtime) {
 // ones to a file or a folder, and files with a second name elsewhere - so an
 // archive can never carry something from outside the folder it was asked for.
 // So are names that could mean a path to whatever unpacks the archive. Sorted,
-// so the archive order is stable.
+// so the archive order is stable. What the server is not allowed to read is
+// left out and counted in `entries.unreadable`.
 const UNSAFE_NAME = /[\\\x00-\x1f]/; // eslint-disable-line no-control-regex
 
 async function listZipEntries(rootDir, prefix, { maxFiles = 100000 } = {}) {
   const root = path.resolve(rootDir);
   const entries = [];
+  entries.unreadable = 0;
+  const notAllowed = err => err.code === 'EACCES' || err.code === 'EPERM';
   async function walk(handle, relative, depth) {
     const dirents = await fsp.readdir(inside(handle), { withFileTypes: true });
     dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -83,7 +87,9 @@ async function listZipEntries(rootDir, prefix, { maxFiles = 100000 } = {}) {
         } catch (err) {
           // gone or swapped for a link since the folder was read
           if (err.code === 'ENOENT' || err.code === OUTSIDE) continue;
-          throw err;
+          if (!notAllowed(err)) throw err;
+          entries.unreadable++;
+          continue;
         }
         try {
           await walk(child, rel, depth + 1);
@@ -94,11 +100,15 @@ async function listZipEntries(rootDir, prefix, { maxFiles = 100000 } = {}) {
         let stat;
         try {
           stat = await fsp.lstat(inside(handle, dirent.name));
+          if (!stat.isFile() || stat.nlink > 1) continue;
+          // found out now, not half-way through an archive
+          await fsp.access(inside(handle, dirent.name), constants.R_OK);
         } catch (err) {
           if (err.code === 'ENOENT') continue;
-          throw err;
+          if (!notAllowed(err)) throw err;
+          entries.unreadable++;
+          continue;
         }
-        if (!stat.isFile() || stat.nlink > 1) continue;
         if (entries.length >= maxFiles) throw new Error('This job folder holds too many files to list.');
         entries.push({ name: prefix ? `${prefix}/${rel}` : rel, filePath: path.join(root, rel), root, size: stat.size, mtime: stat.mtime });
       }

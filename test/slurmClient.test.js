@@ -60,3 +60,17 @@ test('asUser acts through callModuleAsUser for that person, and never throws on 
   const old = await slurmClient.getJobStatus(slurmClient.asUser({}, 42), 7);
   assert.deepStrictEqual([old.success, old.status], [false, 0]);
 });
+
+test('a submit that got no answer is marked as unknown, so it is not sent again by itself', async () => {
+  const said = fakeCoreApi({ ok: false, status: 409, data: { reason: 'slurm_timeout' }, error: 'sbatch did not answer' });
+  assert.strictEqual((await slurmClient.submitJob(said, { workDir: '/w' })).unknown, true);
+
+  const slow = slurmClient.asCaller({
+    callModule: () => new Promise(resolve => setTimeout(() => resolve({ ok: false, status: 0, data: null, error: 'timed out' }), 60))
+  }, 'Bearer x');
+  assert.strictEqual((await slurmClient.submitJob(slow, { workDir: '/w' }, { timeoutMs: 50 })).unknown, true);
+
+  // refused at once: nothing was sent, trying again later is safe
+  const down = fakeCoreApi({ ok: false, status: 0, data: null, error: 'not installed' });
+  assert.strictEqual((await slurmClient.submitJob(down, { workDir: '/w' })).unknown, undefined);
+});

@@ -866,6 +866,8 @@ module.exports = function buildRouter(coreApi) {
       try {
         // Real files only: links are not listed (the same as "Download all").
         const entries = await listZipEntries(await realJobDir(job.output_dir), '');
+        // how many things were left out because the server may not read them
+        if (entries.unreadable) res.setHeader('X-Unreadable-Items', entries.unreadable);
         res.json(entries.map(entry => entry.name));
       } catch (fsErr) {
         if (fsErr.code === 'ENOENT') return res.json([]);

@@ -318,3 +318,34 @@ test('a folder with more files than the limit is refused', async () => {
     await s.done();
   }
 });
+
+// Permissions are not enforced for root.
+const notRoot = { skip: process.getuid && process.getuid() === 0 };
+
+test('what the server may not read is left out of the list and counted', notRoot, async () => {
+  const s = await setup();
+  const closed = path.join(s.one, 'closed');
+  const sealed = path.join(s.one, 'sealed.cif');
+  try {
+    await fs.mkdir(closed);
+    await fs.writeFile(path.join(closed, 'x'), 'x');
+    await fs.writeFile(sealed, 'x');
+    await fs.chmod(closed, 0o000);
+    await fs.chmod(sealed, 0o000);
+    const res = await request('GET', `${s.base}/jobs/1/files`);
+    assert.strictEqual(res.status, 200, res.body);
+    assert.deepStrictEqual(JSON.parse(res.body), ['output/.plots/p.js', 'output/index.html', 'submit.sh']);
+    assert.strictEqual(res.headers['x-unreadable-items'], '2');
+    const zip = await request('GET', `${s.base}/jobs/1/download-all/${mintDownloadTicket(1)}`);
+    assert.strictEqual(zip.status, 200);
+    // a folder that cannot be emptied is reported in words, with no inside paths
+    await assert.rejects(removeJobFolder(s.one), err => {
+      assert.match(err.message, /module-ABCFold\/J1 in your workspace could not be removed completely/);
+      assert.ok(!err.message.includes('/proc/'), err.message);
+      return true;
+    });
+  } finally {
+    await fs.chmod(closed, 0o700).catch(() => {});
+    await s.done();
+  }
+});
