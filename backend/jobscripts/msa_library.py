@@ -16,12 +16,14 @@ Both keep msa_sources.json up to date: where each chain's MSA came from.
 
 Layout, shared with the AlphaPulldown module:
   <library>/features/<set>/set.json
+  <library>/features/<set>/environment.json           when set.json has none yet
   <library>/features/<set>/<name>_af3_input.json.xz   one protein each
   <library>/features/<set>/index/<sha256 of the sequence>.json
   <library>/features/<set>/.locks/<name>.lock
 
 Other users' jobs write into the library, so everything read from it is data
 of unknown quality: size limits, no links, parsed and checked, never run.
+A file is only ever added, complete, and never replaced.
 """
 import datetime
 import fcntl
@@ -273,7 +275,15 @@ class FeatureSet:
         self.key = os.path.basename(path)
         self.indexed = None
         config = info.get('config') if isinstance(info.get('config'), dict) else {}
-        environment = info.get('environment') if isinstance(info.get('environment'), dict) else {}
+        environment = info.get('environment')
+        if not isinstance(environment, dict):
+            # AlphaPulldown's first job writes it here; set.json gets it later
+            try:
+                environment = read_json(os.path.join(path, 'environment.json'), MAX_SET_JSON)
+            except (OSError, ValueError):
+                environment = None
+        if not isinstance(environment, dict):
+            environment = {}
         # AlphaPulldown's sets were searched in local databases
         self.search = 'mmseqs2' if config.get('search') == 'mmseqs2' else 'database'
         self.templates_searched = config.get('templates') is not False
@@ -357,7 +367,8 @@ class FeatureSet:
         except OSError:
             return
         for name in names:
-            if not name.endswith(SUFFIX) or name in known:
+            # hidden names are files still being written
+            if name.startswith('.') or not name.endswith(SUFFIX) or name in known:
                 continue
             if datetime.datetime.now().timestamp() > deadline:
                 return
@@ -433,7 +444,8 @@ def has_templates(found, entry):
 def make_dir(path):
     try:
         os.mkdir(path)
-        os.chmod(path, 0o2775)
+        # sticky: others add files here but cannot remove or rename them
+        os.chmod(path, 0o3775)
     except FileExistsError:
         pass
     if not is_real_dir(path):
@@ -441,30 +453,27 @@ def make_dir(path):
 
 
 def write_new(folder, name, data):
-    """A new group-readable file, in place only once it is complete. An
-    existing one is kept."""
+    """A new file, visible only once it is complete (a hidden file, then a
+    hard link). An existing one is never replaced."""
     fd_dir = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    temporary = '.%s.%s.tmp' % (name[:60], secrets.token_hex(8))
+    temporary = '.new.' + secrets.token_hex(12)
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o664, dir_fd=fd_dir)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=fd_dir)
         try:
-            os.fchmod(fd, 0o664)
+            os.fchmod(fd, 0o644)
             with os.fdopen(os.dup(fd), 'wb') as handle:
                 handle.write(data)
         finally:
             os.close(fd)
         try:
-            os.stat(name, dir_fd=fd_dir, follow_symlinks=False)
-            os.unlink(temporary, dir_fd=fd_dir)
-        except FileNotFoundError:
-            os.rename(temporary, name, src_dir_fd=fd_dir, dst_dir_fd=fd_dir)
-    except BaseException:
+            os.link(temporary, name, src_dir_fd=fd_dir, dst_dir_fd=fd_dir, follow_symlinks=False)
+        except FileExistsError:
+            pass
+    finally:
         try:
             os.unlink(temporary, dir_fd=fd_dir)
         except OSError:
             pass
-        raise
-    finally:
         os.close(fd_dir)
 
 
@@ -481,7 +490,9 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
     databases = ours if search == 'database' else []
     if search == 'database' and not databases:
         raise OSError('the database folder holds no recognised database files')
-    identity = json.dumps([search, [(d['name'], d['bytes']) for d in databases], versions.get('alphafold3')])
+    # with and without a template search apart: an entry is never replaced
+    identity = json.dumps([search, [(d['name'], d['bytes']) for d in databases], versions.get('alphafold3'),
+                           bool(templates_searched)])
     key = 'abcfold_%s_%s' % ('af3db' if search == 'database' else 'mmseqs2', sha256(identity)[:8])
     make_dir(os.path.join(library, 'features'))
     path = os.path.join(library, 'features', key)
