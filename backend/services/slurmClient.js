@@ -83,7 +83,9 @@ async function listGpuPartitions(call) {
 // `unknown` on a failure: no answer came back, so the job MAY be in the queue
 // and must not be sent again by itself. Either Slurm says so ('slurm_timeout')
 // or the call here ran out of time.
-const SUBMIT_TIMEOUT_MS = 90 * 1000;
+// Longer than Slurm can take to answer (an account check, then up to 75 s for
+// sbatch), so that its own answer is the one normally received.
+const SUBMIT_TIMEOUT_MS = 120 * 1000;
 
 async function submitJob(call, { workDir, jobName }, { timeoutMs = SUBMIT_TIMEOUT_MS } = {}) {
   const started = Date.now();
