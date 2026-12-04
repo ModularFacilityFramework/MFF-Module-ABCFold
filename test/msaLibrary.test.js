@@ -268,6 +268,37 @@ test('one store: what a job adds sits beside AlphaPulldown\'s sets, which are lo
   }
 });
 
+test('the database list and version fingerprint are the ones agreed with AlphaPulldown', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const seqres = path.join(world.databases, 'pdb_seqres');
+    await fs.mkdir(seqres);
+    await fs.writeFile(path.join(seqres, 'pdb_seqres.txt'), 'x'.repeat(7));
+    await fs.writeFile(path.join(world.databases, 'pdb_seqres.txt'), 'x'.repeat(9));
+    // only the template sequences are looked for in the sub-folder
+    await fs.writeFile(path.join(seqres, 'uniref90_other.fa'), 'x');
+    await fs.writeFile(path.join(world.databases, 'unrelated.fa'), 'x');
+    const script = `import json, sys; sys.path.insert(0, sys.argv[1])
+import msa_library as m
+files = m.database_files(sys.argv[2])
+print(json.dumps([m.msa_fingerprint('database', files, {'alphafold3': '3.0.1'}), m.msa_fingerprint('mmseqs2', files, {})]))`;
+    const [local, remote] = JSON.parse(execFileSync('python3', ['-c', script, path.dirname(HELPER), world.databases],
+      { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8' }));
+    const sha = value => require('crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    assert.strictEqual(local, sha({ search: 'database', alphafold3: '3.0.1',
+      databases: [['pdb_seqres.txt', 7], ['pdb_seqres.txt', 9], ['uniref90_2022_05.fa', 100]] }));
+    assert.strictEqual(remote, sha({ search: 'mmseqs2', alphafold3: null, databases: [] }));
+
+    const j = await job(world, 'stored', [OTHER]);
+    assert.strictEqual(j.run('prepare').status, 0);
+    const key = (await j.read('msa_sources.json')).chains[0].writtenTo;
+    const info = JSON.parse(await fs.readFile(path.join(world.library, 'features', key, 'set.json'), 'utf8'));
+    assert.match(info.environment.msaFingerprint, /^[0-9a-f]{64}$/);
+  } finally {
+    await world.done();
+  }
+});
+
 test('when the separate MMseqs2 step fails, the job searches as usual', noPython, async () => {
   const world = await makeWorld();
   try {

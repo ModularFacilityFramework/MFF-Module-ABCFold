@@ -49,8 +49,8 @@ MAX_TEXT = 600 << 20
 DATABASE_PATTERNS = (
     'uniref90_*.fa', 'mgy_clusters_*.fa', 'uniprot_all_*.fa',
     'bfd-first_non_consensus_sequences.fasta', 'pdb_*_mmcif_files.tar',
-    'pdb_seqres*.txt', 'pdb_seqres*.fasta',
 )
+SEQRES_PATTERNS = ('pdb_seqres*.txt', 'pdb_seqres*.fasta')  # also looked for in pdb_seqres/
 LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
 TOKEN = re.compile(r'[a-z]*[^a-z]')
 
@@ -219,17 +219,18 @@ def msas_of(protein, sequence):
 # ----------------------------------------------------- databases and versions
 
 def database_files(folder):
-    """Name, size and date of the database files the search reads."""
-    found = {}
+    """Name, size and date of the database files the search reads: the same
+    list as the AlphaPulldown module's."""
+    found = []
     if not folder:
-        return []
-    for sub in ('', 'pdb_seqres'):
+        return found
+    for sub, patterns in (('', DATABASE_PATTERNS + SEQRES_PATTERNS), ('pdb_seqres', SEQRES_PATTERNS)):
         try:
             names = os.listdir(os.path.join(folder, sub))
         except OSError:
             continue
         for name in names:
-            if not any(fnmatch.fnmatch(name, pattern) for pattern in DATABASE_PATTERNS):
+            if not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
                 continue
             try:
                 info = os.stat(os.path.join(folder, sub, name))
@@ -237,20 +238,27 @@ def database_files(folder):
                 continue
             if stat.S_ISREG(info.st_mode):
                 date = datetime.date.fromtimestamp(info.st_mtime).isoformat()
-                found.setdefault(name, {'name': name, 'bytes': info.st_size, 'modified': date})
-    return [found[name] for name in sorted(found)]
+                found.append({'name': name, 'bytes': info.st_size, 'modified': date})
+    return sorted(found, key=lambda d: (d['name'], d['bytes']))
 
 
-def database_size(folder, name):
-    """The size of a database file of this name here now, or None."""
+def has_database(folder, name, size):
+    """Is there a database file of this name and size here now?"""
     for sub in ('', 'pdb_seqres'):
         try:
             info = os.stat(os.path.join(folder, sub, os.path.basename(name)))
         except OSError:
             continue
-        if stat.S_ISREG(info.st_mode):
-            return info.st_size
-    return None
+        if stat.S_ISREG(info.st_mode) and info.st_size == size:
+            return True
+    return False
+
+
+def msa_fingerprint(search, databases, versions):
+    """The version fingerprint shared with the AlphaPulldown module."""
+    value = {'search': search, 'alphafold3': versions.get('alphafold3'),
+             'databases': [[d['name'], d['bytes']] for d in databases] if search == 'database' else []}
+    return sha256(json.dumps(value, separators=(',', ':'), ensure_ascii=False))
 
 
 def software_versions():
@@ -301,7 +309,7 @@ class FeatureSet:
             return search == 'mmseqs2'
         if not self.databases or not folder:
             return False
-        if any(database_size(folder, d['name']) != d['bytes'] for d in self.databases):
+        if not all(has_database(folder, d['name'], d['bytes']) for d in self.databases):
             return False
         theirs, mine = self.software.get('alphafold3'), versions.get('alphafold3')
         return not (theirs and mine and theirs != mine)
@@ -483,7 +491,7 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
         'config': {'tag': 'abcfold', 'format': 'af3_json', 'search': search, 'maxTemplateDate': None},
         'createdAt': now(),
         'environment': {'schema': 1, 'capturedAt': now(), 'software': versions, 'databases': databases,
-                        'fingerprint': sha256(identity)},
+                        'msaFingerprint': msa_fingerprint(search, databases, versions)},
     }, indent=2).encode('utf-8'))
     name = 'seq_' + sha256(sequence)[:16]
     protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': msas['unpairedMsa'],
