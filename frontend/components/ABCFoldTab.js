@@ -82,6 +82,10 @@ function ABCFoldTab({ coreApi }) {
   // Run tab state before switching there (Resubmit edits that same job in
   // place, Clone always starts a new one - see RunTab.js's own handling of
   // editingJobId).
+  // Results offers a way to another tab only to someone who has that tab:
+  // without it the button would do nothing, and the server refuses its routes
+  // (requirePage). Rerun and Cancel stay: their routes accept 'results'.
+  const has = key => visibleTabs.some(t => t.key === key);
   let extraProps = {};
   if (currentTab.key === 'run') {
     extraProps = {
@@ -106,24 +110,24 @@ function ABCFoldTab({ coreApi }) {
   }
   if (currentTab.key === 'results') {
     extraProps = {
-      onGoToSetup: () => setActiveTab('setup'),
+      onGoToSetup: has('setup') ? () => setActiveTab('setup') : undefined,
       submitted,
       onSubmittedShown: () => setSubmitted(null),
       // result is loadJobParams()'s own { status, params? } shape (see
       // ResultsTab.js) - passed straight through rather than unwrapped
       // here, so RunTab.js can tell "found" and "not_found" apart itself.
-      onEditJob: (result, jobId) => {
+      onEditJob: has('run') ? (result, jobId) => {
         setRunPrefill(result.status === 'found' ? result.params : null);
         setRunPrefillStatus(result.status);
         setEditingJobId(jobId);
         setActiveTab('run');
-      },
-      onCloneJob: result => {
+      } : undefined,
+      onCloneJob: has('run') ? result => {
         setRunPrefill(result.status === 'found' ? result.params : null);
         setRunPrefillStatus(result.status);
         setEditingJobId(null);
         setActiveTab('run');
-      }
+      } : undefined
     };
   }
 

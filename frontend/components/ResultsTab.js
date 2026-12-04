@@ -795,8 +795,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
             {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="One job at a time" />
             <p className={styles.hint}>
               Only one of your jobs is with Slurm at a time. This one is sent automatically, oldest first, once
-              the job before it has ended, even if you have closed ABCFold or your browser. You can edit
-              or cancel it until it is sent.
+              the job before it has ended, even if you have closed ABCFold or your browser. You can {onEditJob ? 'edit or cancel' : 'cancel'}{' '}
+              it until it is sent.
             </p>
             {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
           </div>
@@ -859,9 +859,9 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
         {(isDraft || isTerminal) && (
           <p className={styles.submissionNote}>
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
-            {' '}Resubmit and Clone both go to the Run tab to review or edit first; Rerun runs it again
+            {' '}{onEditJob && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
             immediately, unchanged.
-            {selection && !selection.canCreate && ` Rerun is off here${selection.reason ? ` (${selection.reason})` : ''}: use Resubmit or Clone, then choose a project tab you can write.`}
+            {selection && !selection.canCreate && ` Rerun is off here${selection.reason ? ` (${selection.reason})` : ''}: ${onEditJob ? 'use Resubmit or Clone, then choose' : 'choose'} a project you can write.`}
           </p>
         )}
 
@@ -869,9 +869,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
           <Help coreApi={coreApi} page="results" anchor="again" label="Running a job again" />
           {isQueued && (
             <>
-              <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
-                {paramsLoading ? 'Loading...' : 'Edit'}
-              </button>
+              {onEditJob && (
+                <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
+                  {paramsLoading ? 'Loading...' : 'Edit'}
+                </button>
+              )}
               <button type="button" className={styles.dangerButton} onClick={handleCancelQueued} disabled={cancelling}>
                 {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
               </button>
@@ -879,9 +881,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
           )}
           {(isDraft || isTerminal) && (
             <>
-              <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
-                {paramsLoading ? 'Loading...' : 'Resubmit'}
-              </button>
+              {onEditJob && (
+                <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
+                  {paramsLoading ? 'Loading...' : 'Resubmit'}
+                </button>
+              )}
               <button
                 type="button"
                 className={styles.refreshButton}
@@ -893,9 +897,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               </button>
             </>
           )}
-          <button type="button" className={styles.refreshButton} onClick={handleClone} disabled={paramsLoading}>
-            {paramsLoading ? 'Loading...' : 'Clone'}
-          </button>
+          {onCloneJob && (
+            <button type="button" className={styles.refreshButton} onClick={handleClone} disabled={paramsLoading}>
+              {paramsLoading ? 'Loading...' : 'Clone'}
+            </button>
+          )}
           {(isDraft || isTerminal) && onGoToSetup && (
             <button type="button" className={styles.refreshButton} onClick={onGoToSetup}>
               Go to Setup
