@@ -13,6 +13,7 @@ const CONFIG_FILE = 'msa_config.json';
 const REPORT_FILE = 'msa_sources.json';
 const HELPER_PATH = path.join(__dirname, '..', 'jobscripts', HELPER_FILE);
 const MAX_REPORT_BYTES = 2 * 1024 * 1024;
+const SHARED_FOLDER = 'abcfold-features'; // also named in jobscripts/msa_library.py
 
 // A caller may name a per-chain MSA: a feature file or a plain A3M.
 const GIVEN = [
@@ -82,9 +83,24 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates
   };
 }
 
+// Where jobs, running as their users, add their MSAs: made by the server,
+// group-writable and sticky. One that exists is left as it is.
+async function ensureSharedFolder(library) {
+  const folder = path.join(library, SHARED_FOLDER);
+  try {
+    await fs.mkdir(folder);
+    await fs.chmod(folder, 0o3775);
+  } catch (err) {
+    // the job still runs; it only cannot add to the library
+    if (err.code !== 'EEXIST') console.error(`[abcfold] ${SHARED_FOLDER} was not created in the MSA library: ${err.code}`);
+  }
+}
+
 // The files a job using the library gets besides its own.
 async function jobFilesFor(configText) {
   if (!configText) return [];
+  const library = absolute(JSON.parse(configText).library);
+  if (library) await ensureSharedFolder(library);
   return [[HELPER_FILE, await fs.readFile(HELPER_PATH, 'utf8')], [CONFIG_FILE, configText]];
 }
 
