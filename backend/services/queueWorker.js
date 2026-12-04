@@ -119,8 +119,8 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
     // Slurm not reachable / refusing this user for now (0, 403, 5xx): worth
     // trying again later, the job keeps its place in the queue. Anything
     // else (a 4xx about this job itself) will not get better by waiting.
-    const retryable = result.status === 0 || result.status === 403 || result.status >= 500;
-    return { success: false, status: result.status || 502, error: result.error, retryable };
+    const retryable = !result.unknown && (result.status === 0 || result.status === 403 || result.status >= 500);
+    return { success: false, status: result.status || 502, error: result.error, retryable, unknown: !!result.unknown };
   }
 
   await conn.query(
@@ -200,7 +200,11 @@ async function sendQueuedJob(actor, conn, job) {
     return { success: false, retryable: true, error: sent.error };
   }
   await conn.query("UPDATE abcfold_jobs SET status = 'draft', queued_at = NULL WHERE id = ?", [job.id]);
-  await recordFailure(conn, job.id, `Failed to submit to Slurm: ${sent.error}`, null);
+  const reason = sent.unknown
+    ? 'The job may or may not be in the Slurm queue: no answer came back. Check your queue in Slurm before using '
+      + `Resubmit or Delete.\n${sent.error}`
+    : `Failed to submit to Slurm: ${sent.error}`;
+  await recordFailure(conn, job.id, reason, null);
   return { success: false, retryable: false, error: sent.error, status: sent.status };
 }
 

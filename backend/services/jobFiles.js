@@ -105,7 +105,13 @@ async function removeEntry(parentHandle, name, depth) {
   try {
     handle = await fsp.open(target, DIR_FLAGS);
   } catch (err) {
-    throw err.code === 'ENOTDIR' ? refused : err;
+    if (err.code === 'ENOTDIR') throw refused;
+    // not ours to look into, but an empty one can still be removed
+    if (err.code === 'EACCES') {
+      await fsp.rmdir(target).catch(() => { throw err; });
+      return;
+    }
+    throw err;
   }
   try {
     for (const entry of await fsp.readdir(inside(handle))) await removeEntry(handle, entry, depth + 1);
@@ -127,6 +133,12 @@ async function removeJobFolder(jobDir) {
     }
   } catch (err) {
     if (err.code === 'ENOENT') return;
+    // A job can leave folders that only its owner may empty.
+    if (['EACCES', 'EPERM', 'ENOTEMPTY'].includes(err.code)) {
+      err.message = `The folder module-ABCFold/${path.basename(path.resolve(jobDir))} in your workspace could not be removed completely: `
+        + 'some of what the job wrote there can only be removed by you. Remove it, then try again.';
+      throw err;
+    }
     // the person is shown the message: no internal handle paths in it
     err.message = err.message.replace(/\/proc\/self\/fd\/\d+/g, '<job folder>');
     throw err;
