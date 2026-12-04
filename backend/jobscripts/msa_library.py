@@ -14,12 +14,15 @@ user:
 
 Both keep msa_sources.json up to date: where each chain's MSA came from.
 
-Layout, shared with the AlphaPulldown module:
-  <library>/features/<set>/set.json
-  <library>/features/<set>/environment.json           when set.json has none yet
-  <library>/features/<set>/<name>_af3_input.json.xz   one protein each
-  <library>/features/<set>/index/<sha256 of the sequence>.json
-  <library>/features/<set>/.locks/<name>.lock
+Layout, shared with the AlphaPulldown module. A set is a folder under
+<library>/features/ (AlphaPulldown's; only read here) or
+<library>/abcfold-features/ (ABCFold's own, where jobs write; the server
+creates that folder):
+  <set>/set.json
+  <set>/environment.json           when set.json has none yet
+  <set>/<name>_af3_input.json.xz   one protein each
+  <set>/index/<sha256 of the sequence>.json
+  <set>/.locks/<name>.lock
 
 Other users' jobs write into the library, so everything read from it is data
 of unknown quality: size limits, no links, parsed and checked, never run.
@@ -45,7 +48,8 @@ MAX_SET_JSON = 1 << 20
 MAX_INDEX_ENTRY = 4 << 20
 MAX_COMPRESSED = 200 << 20
 MAX_TEXT = 600 << 20
-LAZY_INDEX_SECONDS = 120               # per job; the rest is left for later jobs
+SHARED = 'abcfold-features'            # also named in services/msaLibrary.js
+ROOTS = ('features', SHARED)           # in the order they are searched
 DATABASE_PATTERNS = (
     'uniref90_*.fa', 'mgy_clusters_*.fa', 'uniprot_all_*.fa',
     'bfd-first_non_consensus_sequences.fasta', 'pdb_*_mmcif_files.tar',
@@ -326,7 +330,9 @@ class FeatureSet:
         try:
             entry = read_json(os.path.join(self.path, 'index', digest + '.json'), MAX_INDEX_ENTRY)
             sequence, name = entry['sequence'], entry['file']
-            if sha256(sequence) != digest or name != os.path.basename(name) or not name.endswith(SUFFIX):
+            # hidden names are files still being written
+            if sha256(sequence) != digest or name != os.path.basename(name) or name.startswith('.') \
+                    or not name.endswith(SUFFIX):
                 return None
             return entry
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -359,47 +365,27 @@ class FeatureSet:
             say('%s/%s is not used: %s' % (self.key, name, err))
             return None
 
-    def index_new_files(self, deadline):
-        """Files built without an index entry (AlphaPulldown's) get one here."""
-        known = {entry['file'] for entry in self.read_entries()}
+def feature_sets(library, search, databases, versions):
+    """The usable sets: AlphaPulldown's first, then ABCFold's own, and in
+    each the local-database results first."""
+    usable = []
+    for order, part in enumerate(ROOTS):
+        root = os.path.join(library, part)
         try:
-            names = sorted(os.listdir(self.path))
+            names = sorted(os.listdir(root))
         except OSError:
-            return
+            continue
         for name in names:
-            # hidden names are files still being written
-            if name.startswith('.') or not name.endswith(SUFFIX) or name in known:
-                continue
-            if datetime.datetime.now().timestamp() > deadline:
-                return
-            if self.locked(name[:-len(SUFFIX)]):
+            path = os.path.join(root, name)
+            if not is_real_dir(path):
                 continue
             try:
-                sequence = str(protein_of(read_xz_json(os.path.join(self.path, name)))['sequence']).upper()
-                write_index(self.path, sequence, {'file': name})
-            except (OSError, ValueError, KeyError, lzma.LZMAError, TypeError, AttributeError, EOFError):
+                found = FeatureSet(path, read_json(os.path.join(path, 'set.json'), MAX_SET_JSON))
+            except (OSError, ValueError, AttributeError):
                 continue
-
-
-def feature_sets(library, search, databases, versions):
-    root = os.path.join(library, 'features')
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return []
-    usable = []
-    for name in names:
-        path = os.path.join(root, name)
-        if not is_real_dir(path):
-            continue
-        try:
-            found = FeatureSet(path, read_json(os.path.join(path, 'set.json'), MAX_SET_JSON))
-        except (OSError, ValueError, AttributeError):
-            continue
-        if found.usable(search, databases, versions):
-            usable.append(found)
-    # local-database results first
-    return sorted(usable, key=lambda s: (s.search == 'mmseqs2', s.key))
+            if found.usable(search, databases, versions):
+                usable.append((order, found.search == 'mmseqs2', found.key, found))
+    return [item[3] for item in sorted(usable, key=lambda item: item[:3])]
 
 
 def look_up(sets, sequence, need_templates):
@@ -494,8 +480,7 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
     identity = json.dumps([search, [(d['name'], d['bytes']) for d in databases], versions.get('alphafold3'),
                            bool(templates_searched)])
     key = 'abcfold_%s_%s' % ('af3db' if search == 'database' else 'mmseqs2', sha256(identity)[:8])
-    make_dir(os.path.join(library, 'features'))
-    path = os.path.join(library, 'features', key)
+    path = os.path.join(library, SHARED, key)
     make_dir(path)
     write_new(path, 'set.json', json.dumps({
         'schema': 1, 'key': key, 'proteome': None,
@@ -618,10 +603,7 @@ def prepare(config_path):
     sets = []
     library = config.get('library')
     if library:
-        deadline = datetime.datetime.now().timestamp() + LAZY_INDEX_SECONDS
         sets = feature_sets(library, search, config.get('databases'), versions)
-        for found in sets:
-            found.index_new_files(deadline)
 
     results, missing = {}, []
     for position, chain in enumerate(chains):

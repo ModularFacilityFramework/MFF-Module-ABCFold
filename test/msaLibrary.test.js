@@ -39,12 +39,19 @@ async function makeWorld() {
   const library = path.join(dir, 'library');
   const databases = path.join(dir, 'databases');
   await fs.mkdir(path.join(library, 'features'), { recursive: true });
+  await fs.mkdir(path.join(library, 'abcfold-features')); // the server makes it
   await fs.mkdir(databases);
   await fs.writeFile(path.join(databases, 'uniref90_2022_05.fa'), 'x'.repeat(100));
   return { dir, library, databases, done: () => fs.rm(dir, { recursive: true, force: true }) };
 }
 
-// A set as the AlphaPulldown module makes one (no index files).
+// the index entry a build writes beside its feature file
+async function indexEntry(set, sequence, file) {
+  await fs.mkdir(path.join(set, 'index'), { recursive: true });
+  await fs.writeFile(path.join(set, 'index', `${sequenceKey(sequence)}.json`), JSON.stringify({ sequence, file }));
+}
+
+// A set as the AlphaPulldown module makes one.
 async function pulldownSet(world, { name = 'UP1_2026_04_all_v1_0123abcd', bytes = 100, files = { P1: featureFile(LONG) } } = {}) {
   const set = path.join(world.library, 'features', name);
   await fs.mkdir(path.join(set, '.locks'), { recursive: true });
@@ -52,7 +59,11 @@ async function pulldownSet(world, { name = 'UP1_2026_04_all_v1_0123abcd', bytes 
     schema: 1, key: name, config: { tag: 'v1', format: 'af3_json', maxTemplateDate: '2021-09-30' },
     environment: { software: { alphapulldown: '2.9' }, databases: [{ name: 'uniref90_2022_05.fa', bytes, modified: '2026-01-05' }] }
   }));
-  for (const [protein, content] of Object.entries(files)) await xz(path.join(set, `${protein}_af3_input.json.xz`), content);
+  for (const [protein, content] of Object.entries(files)) {
+    await xz(path.join(set, `${protein}_af3_input.json.xz`), content);
+    const sequence = content.sequences && content.sequences[0].protein.sequence;
+    if (sequence) await indexEntry(set, sequence, `${protein}_af3_input.json.xz`);
+  }
   return set;
 }
 
@@ -106,9 +117,8 @@ test('an exact chain is reused from an AlphaPulldown set whose databases match',
     assert.strictEqual(report.chains[0].set, path.basename(set));
     assert.strictEqual(report.chains[0].databases[0].name, 'uniref90_2022_05.fa');
     assert.strictEqual(report.chains[0].maxTemplateDate, '2021-09-30');
-    // indexed on the way, for next time
-    const index = JSON.parse(await fs.readFile(path.join(set, 'index', `${sequenceKey(LONG)}.json`), 'utf8'));
-    assert.deepStrictEqual([index.file, index.sequence], ['P1_af3_input.json.xz', LONG]);
+    // nothing is added to AlphaPulldown's sets
+    assert.deepStrictEqual(await fs.readdir(path.join(world.library, 'features')), [path.basename(set)]);
     // without templates on the job, none are handed on
     const bare = await job(world, 'bare', [LONG]);
     assert.strictEqual(bare.run('prepare').status, 0);
@@ -167,7 +177,7 @@ test('MMseqs2: only the missing chain is searched, and it is there for the next 
     assert.match(key, /^abcfold_mmseqs2_[0-9a-f]{8}$/);
 
     // the library's new files are readable, never rewritten, and carry no names
-    const set = path.join(world.library, 'features', key);
+    const set = path.join(world.library, 'abcfold-features', key);
     const names = (await fs.readdir(set)).sort();
     assert.deepStrictEqual(names, ['index', `seq_${sequenceKey(OTHER).slice(0, 16)}_af3_input.json.xz`, 'set.json']);
     for (const name of names.slice(1)) assert.strictEqual((await fs.stat(path.join(set, name))).mode & 0o777, 0o644, name);
@@ -224,11 +234,33 @@ test('environment.json stands in until set.json has it; hidden files are left al
     assert.strictEqual(before.run('prepare').status, 1);
     await fs.writeFile(path.join(set, 'environment.json'), JSON.stringify(info.environment));
     await xz(path.join(set, '.new.P2_af3_input.json.xz'), featureFile(OTHER));
+    await indexEntry(set, OTHER, '.new.P2_af3_input.json.xz');
     const after = await job(world, 'after', [LONG], { search: 'database' });
     assert.strictEqual(after.run('prepare').status, 0);
     assert.strictEqual((await after.read('msa_sources.json')).chains[0].databases[0].name, 'uniref90_2022_05.fa');
     const hidden = await job(world, 'hidden', [OTHER], { search: 'database' });
     assert.strictEqual(hidden.run('prepare').status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
+test('AlphaPulldown\'s sets are searched before ABCFold\'s own; without the shared folder nothing is added', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const shared = path.join(world.library, 'abcfold-features');
+    await fs.rmdir(shared);
+    const none = await job(world, 'none', [LONG]);
+    assert.strictEqual(none.run('prepare').status, 0);
+    assert.strictEqual((await none.read('msa_sources.json')).chains[0].writtenTo, undefined);
+    await assert.rejects(fs.stat(shared));
+    await fs.mkdir(shared);
+    const own = await job(world, 'own', [LONG]);
+    assert.strictEqual(own.run('prepare').status, 0);
+    const set = await pulldownSet(world, { name: 'zz_theirs' });
+    const next = await job(world, 'next', [LONG], { mmseqs: false });
+    assert.strictEqual(next.run('prepare').status, 0);
+    assert.strictEqual((await next.read('msa_sources.json')).chains[0].set, path.basename(set));
   } finally {
     await world.done();
   }
@@ -302,8 +334,8 @@ test('unsound library files are passed over', noPython, async () => {
     await fs.mkdir(secret);
     await xz(path.join(secret, 'x_af3_input.json.xz'), featureFile(OTHER));
     await fs.symlink(path.join(secret, 'x_af3_input.json.xz'), path.join(set, 'P3_af3_input.json.xz'));
+    await indexEntry(set, OTHER, 'P3_af3_input.json.xz');
     // an index entry that points outside the set
-    await fs.mkdir(path.join(set, 'index'));
     await fs.writeFile(path.join(set, 'index', `${sequenceKey(PIECE)}.json`),
       JSON.stringify({ sequence: PIECE, file: '../../../elsewhere/x_af3_input.json.xz' }));
     for (const [name, sequence] of [['a', LONG], ['b', OTHER], ['c', PIECE]]) {
@@ -386,6 +418,10 @@ test('the server: when a job uses the library, and which given files it accepts'
     const files = await jobFilesFor('{}');
     assert.deepStrictEqual(files.map(f => f[0]), ['msa_library.py', 'msa_config.json']);
     assert.strictEqual(files[0][1], await fs.readFile(HELPER, 'utf8'));
+    // the folder jobs add to is made on the way
+    await fs.rmdir(path.join(world.library, 'abcfold-features'));
+    await jobFilesFor(JSON.stringify(config));
+    assert.strictEqual((await fs.stat(path.join(world.library, 'abcfold-features'))).mode & 0o7777, 0o3775);
   } finally {
     await world.done();
   }
