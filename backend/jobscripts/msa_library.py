@@ -587,7 +587,12 @@ def prepare(config_path):
 
     def search_as_usual(note):
         report['note'] = note
-        report['chains'] = [chain_record(chain, 'computed', computedWith=search) for chain in chains]
+        # without AlphaFold 3 or MMseqs2, abcfold searches for nothing at all
+        searches = search == 'mmseqs2' or 'alphafold3' in (config.get('models') or [])
+        if searches:
+            report['chains'] = [chain_record(chain, 'computed', computedWith=search) for chain in chains]
+        else:
+            report['chains'] = [chain_record(chain, 'none') for chain in chains]
         save_report(config, report)
         say(note)
         return 1
@@ -646,6 +651,8 @@ def prepare(config_path):
     for position, chain in enumerate(chains):
         msas, record = results[position]
         chain['protein'].update({
+            # the MSA's first row has to be the sequence exactly
+            'sequence': chain['sequence'],
             'unpairedMsa': msas['unpairedMsa'],
             'pairedMsa': msas['pairedMsa'],
             'templates': msas['templates'] if templates else [],
