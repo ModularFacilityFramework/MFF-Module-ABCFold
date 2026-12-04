@@ -15,33 +15,28 @@
 // caller (backend/routes/abcfoldRoutes.js's resolveClusterResources())
 // before this function ever runs - this file just writes out whatever it's
 // handed.
+const fields = require('./jobFields');
+
 const NODES = 1;
 const NTASKS = 1;
 
 function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, resources }) {
+  // Checked here, so no caller can write a script with an unchecked value.
+  const envName = fields.envName(settings.env_name);
+  const mailType = fields.mailType(settings.slurm_mail_type);
+  const mailUser = fields.mailAddress(email);
   const lines = [
     // -i (interactive): needed for the micromamba/conda shell hook below to
-    // actually define the `micromamba`/`conda` shell function - non-interactive
-    // bash skips that setup, so a later `micromamba activate ...` would fail
-    // with "command not found" without this. a colleague's own known-working
-    // reference script (prot1_abcfold.slurm) instead does
-    // `source /path/to/setup-script` with a plain (non -i)
-    // shebang - -i covers the same need directly, so both together would be
-    // redundant; deliberately not adding the setup-script source line on top of
-    // this.
+    // define the `micromamba`/`conda` shell function - a non-interactive bash
+    // skips that setup, and `micromamba activate` then fails with "command not
+    // found".
     '#!/bin/bash -i',
     // sbatch splits #SBATCH directive values on whitespace, so the raw job
     // name (which may contain spaces) can't be used here - slug is already
     // sanitized to a single dash-separated token.
     `#SBATCH --job-name=${slug}`,
-    // No --account here - confirmed live via sacctmgr on this cluster that
-    // this module's own core login username is a Slurm USER, not a Slurm
-    // ACCOUNT (e.g. user "user1" belongs to account "groupname" - the two are
-    // different values in Slurm's own accounting model, see
-    // `sacctmgr show assoc`). Which real person a job is attributed to is
-    // however the Slurm module itself invokes `sbatch` on the calling
-    // user's behalf - not something this generated script can or should
-    // declare via a directive.
+    // No --account: a login is not an accounting account, and how the job is
+    // attributed is the Slurm module's own business.
     `#SBATCH --nodes=${NODES}`,
     `#SBATCH --ntasks=${NTASKS}`,
     // partition/gres: partition comes from live cluster detection
@@ -52,11 +47,11 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
     // module's own configured resource request (Setup tab), not looked
     // up from anywhere - see backend/routes/abcfoldRoutes.js's
     // resolveClusterResources().
-    `#SBATCH --partition=${resources.partition}`,
-    `#SBATCH --gres=${resources.gres}`,
-    `#SBATCH --cpus-per-task=${resources.cpusPerTask}`,
-    `#SBATCH --mem=${resources.mem}`,
-    `#SBATCH --time=${resources.time}`,
+    `#SBATCH --partition=${fields.partition(resources.partition)}`,
+    `#SBATCH --gres=gpu:${fields.gpus(String(resources.gres).replace(/^gpu:/, ''))}`,
+    `#SBATCH --cpus-per-task=${fields.cpus(resources.cpusPerTask)}`,
+    `#SBATCH --mem=${fields.memory(resources.mem)}`,
+    `#SBATCH --time=${fields.wallTime(resources.time)}`,
     // Relative paths - workDir is already this job's cwd (see file header
     // comment). The Slurm module's own submission always passes explicit
     // --output/--error to sbatch itself, which takes precedence over
@@ -68,9 +63,9 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
     '#SBATCH --error=slurm.err'
   ];
 
-  if (email) {
-    lines.push(`#SBATCH --mail-user=${email}`);
-    if (settings.slurm_mail_type) lines.push(`#SBATCH --mail-type=${settings.slurm_mail_type}`);
+  if (mailUser) {
+    lines.push(`#SBATCH --mail-user=${mailUser}`);
+    if (mailType) lines.push(`#SBATCH --mail-type=${mailType}`);
   } else {
     lines.push('# --mail-user omitted - no email on record for this core account');
     lines.push('# (coreApi.listUsers() has no email value for this user).');
@@ -80,8 +75,8 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
   // abcfoldRoutes.js's PUT /settings); the two have different shell-hook
   // activation syntax.
   const activationLines = settings.env_manager === 'conda'
-    ? ['eval "$(conda shell.bash hook)"', `conda activate ${settings.env_name}`]
-    : ['eval "$(micromamba shell hook --shell bash)"', `micromamba activate ${settings.env_name}`];
+    ? ['eval "$(conda shell.bash hook)"', `conda activate ${envName}`]
+    : ['eval "$(micromamba shell hook --shell bash)"', `micromamba activate ${envName}`];
 
   lines.push(
     '',
@@ -91,16 +86,12 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, outputDir, email, r
     '',
     ...activationLines,
     '',
-    // GPU/framework setup - matches a colleague's newest known-working script
-    // (reference_abcfold.slurm) in behaviour and order, not optional or
-    // configurable: MIG slices need CUDA_VISIBLE_DEVICES set to the MIG UUID
-    // (harmless on non-MIG nodes), Protenix needs LAYERNORM_TYPE=torch, and
-    // JAX/XLA needs the custom-kernel-fusion workaround on this cluster's
-    // GPUs. Adapted only for this script's `set -euo pipefail` (a colleague's has
-    // neither -u nor pipefail): ${CUDA_VISIBLE_DEVICES:-} because a bare
-    // reference aborts the job under -u when it's unset, and the nvidia-smi
-    // output is captured before grepping because `nvidia-smi -L | grep -q`
-    // can falsely fail under pipefail (grep -q exits early -> SIGPIPE).
+    // GPU/framework setup: MIG slices need CUDA_VISIBLE_DEVICES set to the MIG
+    // UUID (harmless on other nodes), Protenix needs LAYERNORM_TYPE=torch, and
+    // JAX/XLA needs the custom-kernel-fusion workaround. Written for
+    // `set -euo pipefail`: ${CUDA_VISIBLE_DEVICES:-} because a bare reference
+    // aborts under -u when unset, and the nvidia-smi output is captured before
+    // grepping because `nvidia-smi -L | grep -q` can fail under pipefail.
     'GPU_LIST=$(nvidia-smi -L || true)',
     'if grep -q "MIG-" <<< "$GPU_LIST"; then',
     '  export CUDA_VISIBLE_DEVICES=$(grep -o "MIG-[0-9a-f-]*" <<< "$GPU_LIST" | head -1)',

@@ -8,8 +8,7 @@
 // version one of 1-4) - abcfold passes top-level keys through untouched, so
 // without them every job died in AF3 with "AlphaFold 3 input JSON must
 // contain `dialect` and `version` fields" (a real failure, seen in a job's
-// slurm.out). version 2 is what a colleague's own known-working input
-// (prot1.json) uses on this cluster with this abcfold.
+// slurm.out). version 2 is known to work with this abcfold.
 
 const { firstProtein, copyIds } = require('./copies');
 

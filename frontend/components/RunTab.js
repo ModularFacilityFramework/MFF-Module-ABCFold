@@ -1,9 +1,8 @@
 // Run tab - collects one or more protein sequences and zero or more ligand
 // SMILES/CCD entries, plus model selection, and runs the job: POST /abcfold/jobs
 // creates AND submits to Slurm in one request, no separate draft/submit steps.
-// Whatever's in the sbatch script preview box below - regenerated live as
-// fields change, or hand-edited - is exactly what gets sent and run; there's
-// no "was it edited" distinction anywhere in this module.
+// The server builds the job script from these fields; the box below only shows
+// it.
 import React, { useEffect, useRef, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
 import { usePageState } from '../usePageState';
@@ -48,15 +47,13 @@ function freshDraft() {
     ligandSmilesAffinity: '',
     ligandCcdAffinity: '',
     ligandChainAffinity: '',
-    modelParamsPath: '',
     override: true,
     noVisuals: false,
     noServer: true,
     gpuCount: 1,
     // Homo-oligomer: copies of the first protein, kept as typed (text) so a
     // wrong value stays visible until it is corrected.
-    copies: '1',
-    previewEdited: false
+    copies: '1'
   };
 }
 
@@ -122,7 +119,6 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   const [ligandSmilesAffinity, setLigandSmilesAffinity] = field('ligandSmilesAffinity');
   const [ligandCcdAffinity, setLigandCcdAffinity] = field('ligandCcdAffinity');
   const [ligandChainAffinity, setLigandChainAffinity] = field('ligandChainAffinity');
-  const [modelParamsPath, setModelParamsPath] = field('modelParamsPath');
   const [override, setOverride] = field('override');
   const [noVisuals, setNoVisuals] = field('noVisuals');
   const [noServer, setNoServer] = field('noServer');
@@ -144,24 +140,14 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [scriptPreview, setScriptPreview] = field('scriptPreview');
-  // The exact input-JSON filename baked into scriptPreview's abcfoldCommand
-  // line by the preview call that generated it - must travel with
-  // scriptContent at submit time (POST /jobs), otherwise the backend would
-  // mint a fresh, different filename for the actual file it writes to disk
-  // while the (possibly several seconds older) script text still asks for
-  // the one from this preview, and the job fails on the cluster looking
-  // for a file that was never created under that name.
+  // The input file's name, as the previewed script refers to it ("Download
+  // files" saves both).
   const [inputJsonFilename, setInputJsonFilename] = field('inputJsonFilename');
   // The actual AF3 input JSON text (not just its filename) - only needed
   // for the "Download files" button below, so a user can take the exact
   // submit.sh + input JSON this tab would submit and run/debug it by hand
   // outside this module entirely.
   const [inputJsonPreview, setInputJsonPreview] = field('inputJsonPreview');
-  // Guards only the live-refresh below from overwriting a manual edit
-  // mid-typing - it has no bearing on what gets submitted. Whatever's in
-  // scriptPreview at "Run job" time is sent, full stop, regardless of
-  // this flag.
-  const [previewEdited, setPreviewEdited] = field('previewEdited');
   // Mirrors prefillStatus into local state so it can be dismissed (the
   // 'found' case) without the parent needing to track that too - null
   // means no restore was attempted (an ordinary fresh Run tab), 'found'
@@ -220,13 +206,11 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     setLigandSmilesAffinity(prefill.ligandSmiles || '');
     setLigandCcdAffinity(prefill.ligandCcd || '');
     setLigandChainAffinity(prefill.ligandChain || '');
-    setModelParamsPath(prefill.modelParamsPath || '');
     setOverride(prefill.override !== undefined ? !!prefill.override : true);
     setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : false);
     setNoServer(prefill.noServer !== undefined ? !!prefill.noServer : true);
     setGpuCount(prefill.gpuCount || 1);
     setCopies(String(copiesNumber(prefill.copies) || 1));
-    setPreviewEdited(false);
     setRestoreBanner('found');
     // Used once: the form is a saved draft from here on, so leaving the tab
     // and coming back must show what was typed since, not apply this again.
@@ -264,7 +248,6 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       ligandSmiles: ligandSmilesAffinity || undefined,
       ligandCcd: ligandCcdAffinity || undefined,
       ligandChain: ligandChainAffinity || undefined,
-      modelParamsPath: modelParamsPath || undefined,
       override,
       noVisuals,
       noServer,
@@ -297,15 +280,14 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   // refreshPreview()'s own .catch(() => {}) but still a real, pointless
   // failed request on every single Run tab visit.
   useEffect(() => {
-    if (previewEdited) return undefined;
     if (!jobName.trim() || entries.every(e => !e.id.trim())) return undefined;
     if (copiesValue === null) return undefined;
     const timer = setTimeout(refreshPreview, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    previewEdited, jobName, entries, modelSeeds, models, mmseqs2, templates, customTemplatePath,
-    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, modelParamsPath, override, noVisuals, noServer, gpuCount, copies
+    jobName, entries, modelSeeds, models, mmseqs2, templates, customTemplatePath,
+    ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, override, noVisuals, noServer, gpuCount, copies
   ]);
 
   function updateEntry(key, field, value) {
@@ -344,15 +326,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     setError('');
     setSubmitting(true);
 
-    // scriptPreview is sent unconditionally - whatever's in the box right
-    // now (live-generated, or hand-edited) is what runs. No "was it
-    // edited" check anywhere. inputJsonFilename must travel alongside it -
-    // see its own declaration above for why.
-    const payload = {
-      ...buildPayload(),
-      scriptContent: scriptPreview || undefined,
-      inputJsonFilename: scriptPreview ? inputJsonFilename : undefined
-    };
+    const payload = buildPayload();
 
     // editingJobId set (Resubmit, from ResultsTab.js) means this is the
     // same job running again in its own existing workDir - POST to it
@@ -375,11 +349,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       .finally(() => setSubmitting(false));
   }
 
-  // Lets someone take the exact submit.sh + input JSON this tab would
-  // submit and run/debug it by hand directly on the cluster, outside this
-  // module entirely - same content that would actually be submitted
-  // (scriptPreview, whether freshly generated or hand-edited), not a
-  // separate re-generation that could drift from it.
+  // The previewed submit.sh and its input JSON, to keep or to read elsewhere.
   function downloadTextFile(filename, content) {
     const blob = new Blob([content], { type: 'text/plain' });
     const url = window.URL.createObjectURL(blob);
@@ -562,7 +532,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         </label>
       </div>
       <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="run" tipKey="custom_template_path" anchor="run">Custom template path (optional)</Tip></span>
+        <span><Tip coreApi={coreApi} tab="run" tipKey="custom_template_path" anchor="run">Custom template: a file in your workspace (optional)</Tip></span>
         <input type="text" value={customTemplatePath} onChange={e => setCustomTemplatePath(e.target.value)} />
       </label>
 
@@ -578,10 +548,6 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       </div>
 
       <h4 className={styles.sectionTitle}>Advanced <Help coreApi={coreApi} page="run" anchor="advanced" label="Advanced options" /></h4>
-      <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="run" tipKey="model_params_path" anchor="advanced">Model params path (optional)</Tip></span>
-        <input type="text" value={modelParamsPath} onChange={e => setModelParamsPath(e.target.value)} />
-      </label>
       <div className={styles.checkboxRow}>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />
@@ -598,25 +564,12 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       </div>
       <h4 className={styles.sectionTitle}>sbatch script <Help coreApi={coreApi} page="run" anchor="advanced" label="The job script" /></h4>
       <p className={styles.hint}>
-        Regenerated live as fields above change. Editable - whatever&apos;s in this box when you click
-        Run job is exactly what gets submitted and saved into the job&apos;s own folder.
+        The script the server will run, regenerated as the fields above change. It cannot be edited.
       </p>
-      {previewEdited && (
-        <button
-          type="button"
-          className={styles.resetButton}
-          onClick={() => { setPreviewEdited(false); refreshPreview(); }}
-        >
-          Reset to generated script
-        </button>
-      )}
       <textarea
         className={styles.scriptEditor}
         value={scriptPreview}
-        onChange={e => {
-          setPreviewEdited(true);
-          setScriptPreview(e.target.value);
-        }}
+        readOnly
         spellCheck={false}
       />
 

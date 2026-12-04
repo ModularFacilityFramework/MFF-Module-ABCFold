@@ -192,6 +192,9 @@ async function sendQueuedJob(actor, conn, job) {
     const refusal = whyCannotRun(await actor.projectAccess(job.project_id));
     if (refusal) sent = { success: false, status: refusal.status, error: refusal.message, retryable: refusal.retryable };
   }
+  if (!sent && !job.script_built) {
+    sent = { success: false, status: 409, error: 'This job was queued before an update. Use Resubmit or Rerun.', retryable: false };
+  }
   if (!sent) sent = await submitJobToSlurm(actor, conn, job, params);
   if (sent.success) return { success: true };
   if (sent.retryable) {

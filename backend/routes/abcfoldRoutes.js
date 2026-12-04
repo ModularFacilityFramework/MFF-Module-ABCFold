@@ -13,7 +13,7 @@ const slurmClient = require('../services/slurmClient');
 const { resolveRunName, archiveBaseName } = require('../services/runName');
 const { zipStream, listZipEntries } = require('../services/zipStream');
 const { realJobDir, assertOwnJobParent, openJobFile, OUTSIDE } = require('../services/jobFiles');
-const { chooseInputJsonName, BAD_INPUT_NAME } = require('../services/inputName');
+const fields = require('../services/jobFields');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
@@ -30,13 +30,11 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 // The Run tab fields that fully describe a job, independent of any
 // generated artifact (AF3 input JSON, abcfold command, sbatch script) -
 // exactly what RunTab.js's own buildPayload() sends. Whitelisted (not
-// req.body verbatim) so scriptContent/inputJsonFilename overrides never
-// leak into the saved snapshot - job.json always reflects the job's real
-// parameters, never a hand-edited script's incidental content.
+// req.body verbatim): nothing else a caller sends is kept or used.
 const RUN_PARAM_FIELDS = [
   'name', 'sequences', 'modelSeeds', 'models', 'mmseqs2', 'templates',
   'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
-  'modelParamsPath', 'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId', 'copies'
+  'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId', 'copies'
 ];
 function extractRunParams(body) {
   const params = {};
@@ -69,8 +67,6 @@ function extractRunParams(body) {
 // there's nothing to store in a per-user settings row for them - see
 // getRequestContext() below.
 const DEFAULT_SETTINGS = {
-  // Matches a real, known-working reference script for this cluster
-  // (a colleague's prot1_abcfold.slurm).
   slurm_mail_type: 'BEGIN,END,FAIL',
   env_manager: 'micromamba',
   env_name: 'abcfold',
@@ -78,15 +74,6 @@ const DEFAULT_SETTINGS = {
   default_cpus_per_task: 8,
   default_mem: '64G',
   default_time: '24:00:00',
-  // Real local database on this cluster (uniref90/uniref30/bfd/mgnify/
-  // pdb70/pdb_seqres/pdb_mmcif/uniprot/params - a full AlphaFold3 bundle) -
-  // an available alternative to --mmseqs2 below, not the default: a colleague's
-  // own reference script proves --mmseqs2 genuinely works on this cluster
-  // (a real, completed job's full output directory), so defaulting away
-  // from it isn't warranted. See abcfoldCommandBuilder.js's own comment.
-  default_database_dir: '/path/to/genetic_db',
-  // Matches a colleague's reference script - real, proven working on this
-  // cluster.
   default_mmseqs2: 1,
   default_templates: 0
 };
@@ -97,17 +84,11 @@ function slugify(text) {
   return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'job';
 }
 
-// Headers of every report file.
-//  - CSP sandbox WITHOUT allow-same-origin: the page gets an origin of its
-//    own, so its scripts cannot read the application's storage (the login
-//    token) or call it as the person looking - in the Report tab, in a new
-//    tab, or when the link is passed to somebody else.
-//  - To such a page its own scripts, styles and structure files are
-//    "cross-origin", hence the two Cross-Origin / Allow-Origin headers. The
-//    ticket in the address is what protects the files.
-//  - no-referrer: the ticket must not travel to other sites the page loads from.
-// They replace what the application sets on its responses (a "self" policy
-// matches nothing in a sandboxed page and would block all of the report).
+// Headers of every report file. The report is a page written by the job, so it
+// is shown sandboxed, with an origin of its own; its own scripts, styles and
+// structure files then count as "cross-origin", hence the two Cross-Origin /
+// Allow-Origin headers. They replace what the application sets on its
+// responses.
 const REPORT_HEADERS = {
   'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-downloads',
   'X-Content-Type-Options': 'nosniff',
@@ -233,6 +214,21 @@ async function resolveClusterResources(coreApi, req, settings, gpuCount) {
   return { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage };
 }
 
+// This site's own values, from core's configuration (MODULE_ABCFOLD_*).
+function siteConfig(coreApi) {
+  return (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
+}
+
+// The saved values that go into a script, checked; throws JobFieldError.
+function checkSettings(values) {
+  fields.envName(values.env_name);
+  fields.mailType(values.slurm_mail_type);
+  fields.partition(values.default_partition);
+  fields.cpus(values.default_cpus_per_task);
+  fields.memory(values.default_mem);
+  fields.wallTime(values.default_time);
+}
+
 // Shared by GET, PUT, and POST /settings/preview - normalizes an arbitrary
 // request body into a full settings object (every field either the caller's
 // own value or DEFAULT_SETTINGS' fallback), the same way PUT's own upsert
@@ -256,24 +252,33 @@ async function buildSettingsResponse(coreApi, req, settings) {
   const { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage } =
     await resolveClusterResources(coreApi, req, settings, 1);
 
-  const previewSlug = 'preview';
-  const previewCommand = buildAbcfoldCommand({
-    inputJsonFilename: `${previewSlug}.input.json`,
-    outputDir: ABCFOLD_OUTPUT_SUBDIR,
-    models: ['alphafold3'],
-    mmseqs2: !!settings.default_mmseqs2,
-    databaseDir: settings.default_database_dir,
-    templates: !!settings.default_templates,
-    noServer: true
-  });
-  const sbatchPreview = buildSbatchScript({
-    slug: previewSlug,
-    settings,
-    abcfoldCommand: previewCommand,
-    outputDir: ABCFOLD_OUTPUT_SUBDIR,
-    email,
-    resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
-  });
+  // A saved value the script cannot take must not stop the page loading: the
+  // person has to be able to correct it, so the preview says what is wrong.
+  let sbatchPreview;
+  try {
+    const previewSlug = 'preview';
+    const previewCommand = buildAbcfoldCommand({
+      inputJsonFilename: `${previewSlug}.input.json`,
+      outputDir: ABCFOLD_OUTPUT_SUBDIR,
+      models: ['alphafold3'],
+      mmseqs2: !!settings.default_mmseqs2,
+      databaseDir: siteConfig(coreApi).DATABASE_DIR,
+      templates: !!settings.default_templates,
+      modelParamsPath: siteConfig(coreApi).MODEL_PARAMS,
+      noServer: true
+    });
+    sbatchPreview = buildSbatchScript({
+      slug: previewSlug,
+      settings,
+      abcfoldCommand: previewCommand,
+      outputDir: ABCFOLD_OUTPUT_SUBDIR,
+      email,
+      resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
+    });
+  } catch (err) {
+    if (!(err instanceof fields.JobFieldError)) throw err;
+    sbatchPreview = `# No preview: ${err.message}`;
+  }
 
   return {
     ...settings, account, email,
@@ -302,7 +307,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
     name, sequences, modelSeeds, models,
     mmseqs2, templates, customTemplatePath,
     ligandSmiles, ligandCcd, ligandChain,
-    modelParamsPath, override, noVisuals, noServer,
+    override, noVisuals, noServer,
     gpuCount, copies: sentCopies
   } = body || {};
 
@@ -343,30 +348,36 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
     return { error: { status: 400, body: { error: 'Invalid job input', details: inputErrors } } };
   }
 
-  const slug = `${slugify(name)}-${Date.now()}`;
+  const slug = `${slugify(name).slice(0, 80)}-${Date.now()}`;
   const inputJsonFilename = `${slug}.input.json`;
 
-  const abcfoldCommand = buildAbcfoldCommand({
-    inputJsonFilename,
-    outputDir: ABCFOLD_OUTPUT_SUBDIR,
-    models,
-    mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
-    databaseDir: settings.default_database_dir,
-    templates: templates !== undefined ? !!templates : !!settings.default_templates,
-    customTemplatePath,
-    ligandSmiles,
-    ligandCcd,
-    ligandChain,
-    modelParamsPath,
-    override: !!override,
-    noVisuals: !!noVisuals,
-    noServer: noServer !== undefined ? !!noServer : true
-  });
-
-  const sbatchScript = buildSbatchScript({
-    slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email,
-    resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
-  });
+  let abcfoldCommand;
+  let sbatchScript;
+  try {
+    abcfoldCommand = buildAbcfoldCommand({
+      inputJsonFilename,
+      outputDir: ABCFOLD_OUTPUT_SUBDIR,
+      models,
+      mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
+      databaseDir: siteConfig(coreApi).DATABASE_DIR,
+      templates: templates !== undefined ? !!templates : !!settings.default_templates,
+      customTemplatePath: customTemplatePath ? await fields.workspaceFile(workspace.path, customTemplatePath) : undefined,
+      ligandSmiles,
+      ligandCcd,
+      ligandChain,
+      modelParamsPath: siteConfig(coreApi).MODEL_PARAMS,
+      override: !!override,
+      noVisuals: !!noVisuals,
+      noServer: noServer !== undefined ? !!noServer : true
+    });
+    sbatchScript = buildSbatchScript({
+      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email,
+      resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
+    });
+  } catch (err) {
+    if (!(err instanceof fields.JobFieldError)) throw err;
+    return { error: { status: 400, body: { error: err.message } } };
+  }
 
   return { error: null, name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
 }
@@ -478,7 +489,12 @@ module.exports = function buildRouter(coreApi) {
 
   // PUT /api/abcfold/settings - upsert on owner_id
   router.put('/settings', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
-    const values = normalizeSettings(req.body);
+    const values = normalizeSettings(req.body || {});
+    try {
+      checkSettings(values);
+    } catch (err) {
+      return res.status(400).json({ error: err.message, message: err.message });
+    }
 
     const conn = await coreApi.pool.getConnection();
     try {
@@ -580,12 +596,6 @@ module.exports = function buildRouter(coreApi) {
         inputJson: JSON.stringify(artifacts.af3Input, null, 2),
         abcfoldCommand: artifacts.abcfoldCommand,
         sbatchScript: artifacts.sbatchScript,
-        // The Run tab must send this back unchanged alongside scriptContent
-        // at create time - see POST /jobs's own comment for why (the
-        // filename baked into this preview's sbatchScript/abcfoldCommand
-        // text has to match the filename the input JSON actually gets
-        // written under, and a second, independent buildJobArtifacts() call
-        // at create time would otherwise mint a different one).
         inputJsonFilename: artifacts.inputJsonFilename
       });
     } catch (err) {
@@ -597,15 +607,12 @@ module.exports = function buildRouter(coreApi) {
 
   // POST /api/abcfold/jobs - generates the AF3 input JSON, abcfold command,
   // and sbatch script, persists them, and immediately submits to Slurm in
-  // the same request - no separate draft-review step. req.body.scriptContent,
-  // if present, is stored and used exactly as given (the Run tab's preview
-  // box, edited or not - there is no "was it edited" distinction anywhere
-  // in this module, whatever's in that box is what runs); otherwise the
-  // freshly generated script is used. If the submit step fails (workspace
-  // gone, fs error, Slurm unreachable), the job row still exists with
-  // status='draft' - that status now only ever means "created but failed
-  // to submit", never an intentional pause - and the response includes it
-  // so the caller can route straight to it. POST /jobs/:id/submit is the
+  // the same request - no separate draft-review step. The script and the input
+  // file name are always the server's own; nothing the caller sends for either
+  // is read. If the submit step fails (workspace gone, fs error, Slurm
+  // unreachable), the job row still exists with status='draft' - that status
+  // only ever means "created but failed to submit" - and the response includes
+  // it so the caller can route straight to it. POST /jobs/:id/submit is the
   // resubmit path for exactly that case.
   router.post('/jobs', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
@@ -629,29 +636,7 @@ module.exports = function buildRouter(coreApi) {
 
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, jobNumber);
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, runName, models, copies, workspace, af3Input, abcfoldCommand, sbatchScript } = artifacts;
-
-      const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
-        ? req.body.scriptContent
-        : sbatchScript;
-      // buildJobArtifacts() above mints its own fresh inputJsonFilename
-      // (name-Date.now()-based) on every call, independent of any earlier
-      // call the Run tab already made via POST /jobs/preview. When the
-      // client sends back scriptContent from that earlier preview, the
-      // filename actually referenced inside its abcfoldCommand line is
-      // whatever preview call minted - NOT artifacts.inputJsonFilename from
-      // this request's own, separate call. Using the fresh one here while
-      // storing the stale scriptContent verbatim silently writes the input
-      // JSON under a name the stored script never asks for, so the job
-      // fails on the cluster with "Input file does not exist". The Run tab
-      // threads its preview's inputJsonFilename back through alongside
-      // scriptContent for exactly this reason - honor it whenever both are
-      // present and they travel together; only fall back to this request's
-      // own freshly generated name when no scriptContent override is in
-      // play (or a non-UI caller sent scriptContent with no filename to
-      // match it, which is no worse than before this fix).
-      const inputJsonFilename = chooseInputJsonName(req.body.inputJsonFilename, artifacts.inputJsonFilename, scriptContent !== sbatchScript);
-      if (!inputJsonFilename) return res.status(400).json({ error: BAD_INPUT_NAME });
+      const { name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
       // workDir: the real, absolute directory this job's submit.sh + input
       // JSON get written into (see submitJobToSlurm()), and what gets
@@ -662,9 +647,9 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, homo_copies, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script)
-         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent]
+          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, homo_copies, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built)
+         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
       );
 
       // The job is in the user's queue now. If none of their other jobs is
@@ -728,18 +713,7 @@ module.exports = function buildRouter(coreApi) {
 
         const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
         if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
-        const { name, runName, models, copies, af3Input, abcfoldCommand, sbatchScript } = artifacts;
-
-        const scriptContent = (typeof req.body.scriptContent === 'string' && req.body.scriptContent.trim())
-          ? req.body.scriptContent
-          : sbatchScript;
-        // Same reasoning as POST /jobs: when scriptContent is a preview the
-        // Run tab generated earlier, the input filename actually referenced
-        // inside it is whatever that earlier preview minted, not this
-        // request's own fresh one - honor the filename the Run tab threads
-        // back through req.body.inputJsonFilename so the two never disagree.
-        const inputJsonFilename = chooseInputJsonName(req.body.inputJsonFilename, artifacts.inputJsonFilename, scriptContent !== sbatchScript);
-        if (!inputJsonFilename) return { status: 400, body: { error: BAD_INPUT_NAME } };
+        const { name, runName, models, copies, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript } = artifacts;
 
         // A queued job being edited keeps its place; anything else joins the
         // back of the line now.
@@ -749,10 +723,10 @@ module.exports = function buildRouter(coreApi) {
           `UPDATE abcfold_jobs
             SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
                 models_selected = ?, homo_copies = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
-                input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?
+                input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?, script_built = 1
            WHERE id = ?`,
           [target.projectId, name, runName, keepPlace, models.join(','), copies, JSON.stringify(extractRunParams(req.body)),
-            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, scriptContent, existingJob.id]
+            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, existingJob.id]
         );
         return { id: existingJob.id };
       });

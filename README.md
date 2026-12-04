@@ -40,4 +40,11 @@ Skipping this leaves the module unable to reach its own database after the next 
 
 ## Known limitations
 
-This module (ABCFold) can generate job drafts (sbatch script + input JSON) but cannot submit them yet — coreApi has no job-submission hand-off to a Slurm module yet (no `coreApi.slurm.*`, no shared job-queue table). (Its dependency on the Slurm module being installed is itself already enforced via `module.manifest.json`'s `requires` field — see `docs/MFF-Core_module-manifest.md`.)
+Jobs are submitted through the Slurm module. The job script is always built by the server from the checked form fields; it is shown to the user but cannot be edited.
+
+## Site settings
+
+Optional values in core's `.env` (restart the backend after changing them):
+
+- `MODULE_ABCFOLD_DATABASE_DIR`: absolute path of the local sequence database. Needed only for jobs run without MMseqs2.
+- `MODULE_ABCFOLD_MODEL_PARAMS`: absolute path of the model parameters folder, if `abcfold` needs to be told.
