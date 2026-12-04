@@ -20,6 +20,7 @@ const moduleCall = require('./moduleCall');
 const { projectAccess, whyCannotRun } = require('./projects');
 const { describeFailure } = require('./failureReason');
 const { createJobFolder, removeJobFolder } = require('./jobFiles');
+const { jobFilesFor, recordReport } = require('./msaLibrary');
 const { isInputJsonName, BAD_INPUT_NAME } = require('./inputName');
 const { resolveRunName } = require('./runName');
 const { TERMINAL_STATES } = require('./jobStates');
@@ -105,7 +106,9 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
     await createJobFolder(job.output_dir, [
       [SUBMIT_SCRIPT_FILENAME, job.sbatch_script],
       [job.input_json_filename, job.input_json],
-      [JOB_PARAMS_FILENAME, JSON.stringify(runParams, null, 2)]
+      [JOB_PARAMS_FILENAME, JSON.stringify(runParams, null, 2)],
+      // the shared MSA library's helper and its settings, for a job using it
+      ...await jobFilesFor(job.msa_config)
     ]);
   } catch (fsErr) {
     return { success: false, status: 502, error: fsErr.message, retryable: false };
@@ -149,6 +152,8 @@ async function refreshJobStatus(actor, conn, job) {
   if (!result.success) return { success: false, status: result.status, error: result.error };
 
   await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
+  // where each chain's MSA came from, as soon as the job has said
+  await recordReport(conn, job);
 
   // A job that ended badly (anything terminal except COMPLETED) gets its
   // reason stored: the last lines of its slurm.err plus Slurm's exit

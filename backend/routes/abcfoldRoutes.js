@@ -13,6 +13,7 @@ const { resolveRunName, archiveBaseName } = require('../services/runName');
 const { zipStream, listZipEntries } = require('../services/zipStream');
 const { realJobDir, removeJobFolder, openJobFile, OUTSIDE } = require('../services/jobFiles');
 const fields = require('../services/jobFields');
+const { jobMsaConfig, readReport, cleanReport } = require('../services/msaLibrary');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
@@ -352,14 +353,17 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
 
   let abcfoldCommand;
   let sbatchScript;
+  let msaConfig;
   try {
-    abcfoldCommand = buildAbcfoldCommand({
+    const useMmseqs2 = mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2;
+    const useTemplates = templates !== undefined ? !!templates : !!settings.default_templates;
+    const commandOptions = {
       inputJsonFilename,
       outputDir: ABCFOLD_OUTPUT_SUBDIR,
       models,
-      mmseqs2: mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2,
+      mmseqs2: useMmseqs2,
       databaseDir: siteConfig(coreApi).DATABASE_DIR,
-      templates: templates !== undefined ? !!templates : !!settings.default_templates,
+      templates: useTemplates,
       customTemplatePath: customTemplatePath ? await fields.workspaceFile(workspace.path, customTemplatePath) : undefined,
       ligandSmiles,
       ligandCcd,
@@ -368,9 +372,19 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
       override: !!override,
       noVisuals: !!noVisuals,
       noServer: noServer !== undefined ? !!noServer : true
+    };
+    abcfoldCommand = buildAbcfoldCommand(commandOptions);
+    const preparedFilename = `${slug}.msa.json`;
+    msaConfig = await jobMsaConfig({
+      site: siteConfig(coreApi), workspacePath: workspace.path, sequences, mmseqs2: useMmseqs2,
+      templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
+      preparedFilename, outputDir: ABCFOLD_OUTPUT_SUBDIR
     });
     sbatchScript = buildSbatchScript({
       slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email,
+      preparedCommand: msaConfig
+        ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
+        : undefined,
       resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
     });
   } catch (err) {
@@ -378,7 +392,10 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
     return { error: { status: 400, body: { error: err.message } } };
   }
 
-  return { error: null, name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript };
+  return {
+    error: null, name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript,
+    msaConfig: msaConfig ? JSON.stringify(msaConfig, null, 2) : null
+  };
 }
 
 // Sending jobs to Slurm, refreshing their state and advancing the per-user
@@ -635,7 +652,7 @@ module.exports = function buildRouter(coreApi) {
 
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, jobNumber);
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+      const { name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
 
       // workDir: the real, absolute directory this job's submit.sh + input
       // JSON get written into (see submitJobToSlurm()), and what gets
@@ -646,9 +663,9 @@ module.exports = function buildRouter(coreApi) {
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
-          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, homo_copies, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built)
-         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1)`,
-        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript]
+          (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, homo_copies, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built, msa_config)
+         VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig]
       );
 
       // The job is in the user's queue now. If none of their other jobs is
@@ -712,7 +729,7 @@ module.exports = function buildRouter(coreApi) {
 
         const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
         if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
-        const { name, runName, models, copies, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript } = artifacts;
+        const { name, runName, models, copies, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
 
         // A queued job being edited keeps its place; anything else joins the
         // back of the line now.
@@ -722,10 +739,11 @@ module.exports = function buildRouter(coreApi) {
           `UPDATE abcfold_jobs
             SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
                 models_selected = ?, homo_copies = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
-                input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?, script_built = 1
+                input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?, script_built = 1,
+                msa_config = ?, msa_sources = NULL
            WHERE id = ?`,
           [target.projectId, name, runName, keepPlace, models.join(','), copies, JSON.stringify(extractRunParams(req.body)),
-            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, existingJob.id]
+            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig, existingJob.id]
         );
         return { id: existingJob.id };
       });
@@ -837,6 +855,31 @@ module.exports = function buildRouter(coreApi) {
       if (TERMINAL_STATES.includes(refreshed.state)) advanceUserQueueInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch job status', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/msa - where each chain's MSA came from, for a
+  // job that used the shared MSA library: the job's own report while its
+  // folder has one, else the copy kept on the job. { usesLibrary, report }.
+  router.get('/jobs/:id/msa', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
+      if (!job.msa_config) return res.json({ usesLibrary: false, report: null });
+      let report = job.status === QUEUED || job.status === 'draft' ? null : await readReport(job.output_dir);
+      if (!report && job.msa_sources) {
+        try {
+          report = cleanReport(JSON.parse(job.msa_sources));
+        } catch (parseErr) {
+          report = null;
+        }
+      }
+      res.json({ usesLibrary: true, report });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to read where the MSAs came from', message: err.message });
     } finally {
       conn.release();
     }

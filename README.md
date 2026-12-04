@@ -48,3 +48,14 @@ Optional values in core's `.env` (restart the backend after changing them):
 
 - `MODULE_ABCFOLD_DATABASE_DIR`: absolute path of the local sequence database. Needed only for jobs run without MMseqs2.
 - `MODULE_ABCFOLD_MODEL_PARAMS`: absolute path of the model parameters folder, if `abcfold` needs to be told.
+- `MODULE_ABCFOLD_LIBRARY_DIR`: the shared MSA library, the same folder as AlphaPulldown's. Unset: not used.
+  Users' accounts need read and write access to it. Sets made with local databases are only used when
+  `MODULE_ABCFOLD_DATABASE_DIR` holds database files of the same names and sizes.
+
+## Shared MSA library
+
+With the library set up, a job looks up each protein chain by its exact sequence (or as a piece, at least 30
+residues, of a longer library protein) before anything is searched. This is done inside the job by
+`backend/jobscripts/msa_library.py`; newly computed MSAs are added to sets named `abcfold_*`. It is not used
+for jobs with a custom template, or with templates and an engine other than AlphaFold 3. In a job searching
+local databases, library MSAs are used only when every chain has one. The layout is described in that file.

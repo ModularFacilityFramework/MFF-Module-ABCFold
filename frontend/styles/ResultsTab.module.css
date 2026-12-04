@@ -170,7 +170,7 @@
 .fieldError {
   color: var(--danger);
   font-size: 13px;
-  /* Slurm's refusals can hold a command on its own line */
+  /* Slurm's messages can run over several lines */
   white-space: pre-wrap;
   word-break: break-word;
 }

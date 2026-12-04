@@ -34,6 +34,9 @@ function buildAbcfoldCommand({
   outputDir,
   models,
   mmseqs2,
+  // The input already holds every chain's MSAs and templates (shared MSA
+  // library): no search of any kind.
+  prepared,
   databaseDir,
   templates,
   customTemplatePath,
@@ -54,12 +57,14 @@ function buildAbcfoldCommand({
     if (!Object.prototype.hasOwnProperty.call(MODEL_FLAGS, model)) throw new fields.JobFieldError('Unknown model.');
     parts.push(MODEL_FLAGS[model]);
   });
-  if (mmseqs2) {
-    parts.push('--mmseqs2');
-  } else {
-    parts.push('--database', fields.sitePath(databaseDir, 'The local sequence database'));
+  if (!prepared) {
+    if (mmseqs2) {
+      parts.push('--mmseqs2');
+    } else {
+      parts.push('--database', fields.sitePath(databaseDir, 'The local sequence database'));
+    }
+    if (templates) parts.push('--templates');
   }
-  if (templates) parts.push('--templates');
   if (customTemplatePath) parts.push('--custom_template', fields.shellQuote(customTemplatePath));
   if (ligandSmiles) parts.push('--ligand_smiles', fields.smiles(ligandSmiles));
   if (ligandCcd) parts.push('--ligand_ccd', fields.ccdCode(ligandCcd));

@@ -1,0 +1,394 @@
+// The shared MSA library: the job's helper (run here with python3 on a made-up
+// library) and the server's side of it.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
+const { execFileSync, spawnSync } = require('child_process');
+const { buildAbcfoldCommand } = require('../backend/services/abcfoldCommandBuilder');
+const { buildSbatchScript } = require('../backend/services/sbatchTemplateBuilder');
+const { jobMsaConfig, jobFilesFor, cleanReport, readReport, sequenceKey } = require('../backend/services/msaLibrary');
+
+const HELPER = path.join(__dirname, '..', 'backend', 'jobscripts', 'msa_library.py');
+const noPython = { skip: spawnSync('python3', ['-c', 'import lzma, fcntl']).status !== 0 && 'python3 is not available' };
+
+// 60 residues, and a 40-residue piece of it
+const LONG = 'MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVK';
+const PIECE = LONG.slice(10, 50);
+const OTHER = 'GSHMSLFDFFKNKGSAATATDRLKLILAKERTLNLPYMEEMRKEIIAVIQKYTKSSD';
+
+// query, a row with an insertion after residue 15, and a row of gaps over PIECE
+const a3m = sequence => `>query\n${sequence}\n>ins\n${sequence.slice(0, 15)}gg${sequence.slice(15)}\n>outside\n${sequence.slice(0, 10)}${'-'.repeat(sequence.length - 10)}\n`;
+const mmcif = 'data_1abc\n#\n';
+
+const xz = async (file, value) => {
+  await fs.writeFile(file.replace(/\.xz$/, ''), typeof value === 'string' ? value : JSON.stringify(value));
+  execFileSync('xz', ['-f', file.replace(/\.xz$/, '')]);
+};
+
+const featureFile = (sequence, extra = {}) => ({
+  dialect: 'alphafold3', version: 4, name: 'P1', modelSeeds: [42],
+  sequences: [{ protein: {
+    id: 'A', sequence, modifications: [], unpairedMsa: a3m(sequence), pairedMsa: `>query\n${sequence}\n`,
+    templates: [{ mmcif, queryIndices: [0, 12, 13, 55], templateIndices: [5, 6, 7, 8] }], ...extra } }]
+});
+
+async function makeWorld() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'abcfold-msa-'));
+  const library = path.join(dir, 'library');
+  const databases = path.join(dir, 'databases');
+  await fs.mkdir(path.join(library, 'features'), { recursive: true });
+  await fs.mkdir(databases);
+  await fs.writeFile(path.join(databases, 'uniref90_2022_05.fa'), 'x'.repeat(100));
+  return { dir, library, databases, done: () => fs.rm(dir, { recursive: true, force: true }) };
+}
+
+// A set as the AlphaPulldown module makes one (no index files).
+async function pulldownSet(world, { name = 'UP1_2026_04_all_v1_0123abcd', bytes = 100, files = { P1: featureFile(LONG) } } = {}) {
+  const set = path.join(world.library, 'features', name);
+  await fs.mkdir(path.join(set, '.locks'), { recursive: true });
+  await fs.writeFile(path.join(set, 'set.json'), JSON.stringify({
+    schema: 1, key: name, config: { tag: 'v1', format: 'af3_json', maxTemplateDate: '2021-09-30' },
+    environment: { software: { alphapulldown: '2.9' }, databases: [{ name: 'uniref90_2022_05.fa', bytes, modified: '2026-01-05' }] }
+  }));
+  for (const [protein, content] of Object.entries(files)) await xz(path.join(set, `${protein}_af3_input.json.xz`), content);
+  return set;
+}
+
+// A job folder as ABCFold writes it, and the helper run in it.
+async function job(world, name, sequences, { search = 'mmseqs2', templates = false, models = ['alphafold3'], provided = {}, mmseqs } = {}) {
+  const folder = path.join(world.dir, name);
+  await fs.mkdir(folder);
+  await fs.writeFile(path.join(folder, 'in.json'), JSON.stringify({
+    dialect: 'alphafold3', version: 2, name,
+    sequences: sequences.map((sequence, i) => ({ protein: { id: String.fromCharCode(65 + i), sequence } })), modelSeeds: [1]
+  }));
+  await fs.writeFile(path.join(folder, 'msa_config.json'), JSON.stringify({
+    schema: 1, input: 'in.json', prepared: 'in.msa.json', report: 'msa_sources.json', outputDir: 'output',
+    library: world.library, databases: world.databases, search, templates, models, provided
+  }));
+  // a stand-in for abcfold's mmseqs2msa; none = the tool fails
+  const tool = path.join(folder, 'mmseqs2msa');
+  await fs.writeFile(tool, mmseqs === false ? '#!/bin/sh\nexit 3\n' : `#!/usr/bin/env python3
+import json, sys
+args = sys.argv
+data = json.load(open(args[args.index('--input_json') + 1]))
+for entry in data['sequences']:
+    protein = entry['protein']
+    protein.update(unpairedMsa='>query\\n' + protein['sequence'] + '\\n', pairedMsa='', templates=[])
+json.dump(data, open(args[args.index('--output_json') + 1], 'w'))
+open('mmseqs_args', 'w').write(' '.join(args[1:]) + ' ' + ','.join(e['protein']['sequence'] for e in data['sequences']))
+`, { mode: 0o755 });
+  const run = step => spawnSync('python3', [HELPER, step, 'msa_config.json'], {
+    cwd: folder, env: { ...process.env, ABCFOLD_MMSEQS2MSA: tool, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8'
+  });
+  const read = async file => JSON.parse(await fs.readFile(path.join(folder, file), 'utf8'));
+  return { folder, run, read };
+}
+
+const sources = report => report.chains.map(c => c.source);
+
+test('an exact chain is reused from an AlphaPulldown set whose databases match', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const set = await pulldownSet(world);
+    const j = await job(world, 'one', [LONG], { search: 'database', templates: true });
+    const result = j.run('prepare');
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const protein = (await j.read('in.msa.json')).sequences[0].protein;
+    assert.strictEqual(protein.unpairedMsa, a3m(LONG));
+    assert.strictEqual(protein.pairedMsa, `>query\n${LONG}\n`);
+    assert.deepStrictEqual(protein.templates[0].queryIndices, [0, 12, 13, 55]);
+    const report = await j.read('msa_sources.json');
+    assert.strictEqual(report.used, true);
+    assert.deepStrictEqual(sources(report), ['library']);
+    assert.strictEqual(report.chains[0].set, path.basename(set));
+    assert.strictEqual(report.chains[0].databases[0].name, 'uniref90_2022_05.fa');
+    assert.strictEqual(report.chains[0].maxTemplateDate, '2021-09-30');
+    // indexed on the way, for next time
+    const index = JSON.parse(await fs.readFile(path.join(set, 'index', `${sequenceKey(LONG)}.json`), 'utf8'));
+    assert.deepStrictEqual([index.file, index.sequence], ['P1_af3_input.json.xz', LONG]);
+    // without templates on the job, none are handed on
+    const bare = await job(world, 'bare', [LONG]);
+    assert.strictEqual(bare.run('prepare').status, 0);
+    assert.deepStrictEqual((await bare.read('in.msa.json')).sequences[0].protein.templates, []);
+  } finally {
+    await world.done();
+  }
+});
+
+test('a piece of a library protein gets the MSA and templates cut to its range', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    await pulldownSet(world);
+    const j = await job(world, 'piece', [PIECE], { templates: true });
+    assert.strictEqual(j.run('prepare').status, 0);
+    const protein = (await j.read('in.msa.json')).sequences[0].protein;
+    // the insertion keeps its place; the row with only gaps there is dropped
+    assert.strictEqual(protein.unpairedMsa, `>query\n${PIECE}\n>ins\n${PIECE.slice(0, 5)}gg${PIECE.slice(5)}\n`);
+    assert.deepStrictEqual(protein.templates, [{ mmcif, queryIndices: [2, 3], templateIndices: [6, 7] }]);
+    const report = await j.read('msa_sources.json');
+    assert.deepStrictEqual([report.chains[0].source, report.chains[0].range], ['library-fragment', [11, 50]]);
+    // too short to be trusted as a piece
+    const short = await job(world, 'short', [LONG.slice(0, 20)], { search: 'database' });
+    assert.strictEqual(short.run('prepare').status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
+test('other database versions are not used', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    await pulldownSet(world, { bytes: 99 });
+    const j = await job(world, 'old', [LONG], { search: 'database' });
+    assert.strictEqual(j.run('prepare').status, 1);
+    const report = await j.read('msa_sources.json');
+    assert.deepStrictEqual([report.used, sources(report)], [false, ['computed']]);
+    await assert.rejects(fs.stat(path.join(j.folder, 'in.msa.json')));
+  } finally {
+    await world.done();
+  }
+});
+
+test('MMseqs2: only the missing chain is searched, and it is there for the next job', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    await pulldownSet(world);
+    const first = await job(world, 'first', [LONG, OTHER]);
+    const result = first.run('prepare');
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const args = await fs.readFile(path.join(first.folder, 'mmseqs_args'), 'utf8');
+    assert.ok(args.endsWith(` ${OTHER}`) && !args.includes('--templates'), args);
+    const report = await first.read('msa_sources.json');
+    assert.deepStrictEqual(sources(report), ['library', 'computed']);
+    const key = report.chains[1].writtenTo;
+    assert.match(key, /^abcfold_mmseqs2_[0-9a-f]{8}$/);
+
+    // the library's new files are group-writable and carry no names
+    const set = path.join(world.library, 'features', key);
+    const names = (await fs.readdir(set)).sort();
+    assert.deepStrictEqual(names, ['index', `seq_${sequenceKey(OTHER).slice(0, 16)}_af3_input.json.xz`, 'set.json']);
+    for (const name of names.slice(1)) assert.strictEqual((await fs.stat(path.join(set, name))).mode & 0o777, 0o664, name);
+    assert.strictEqual((await fs.stat(set)).mode & 0o7777, 0o2775);
+    const stored = execFileSync('xz', ['-dc', path.join(set, names[1])], { encoding: 'utf8' });
+    assert.ok(!stored.includes('first'), 'the job name is not stored');
+
+    const second = await job(world, 'second', [OTHER], { mmseqs: false });
+    assert.strictEqual(second.run('prepare').status, 0);
+    assert.deepStrictEqual(sources(await second.read('msa_sources.json')), ['library']);
+    // a job that asked for the local databases does not take MMseqs2 results
+    const local = await job(world, 'local', [OTHER], { search: 'database' });
+    assert.strictEqual(local.run('prepare').status, 1);
+    // nor does one that wants templates, which were never looked for
+    const wants = await job(world, 'wants', [OTHER], { templates: true, mmseqs: false });
+    assert.strictEqual(wants.run('prepare').status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
+test('when the separate MMseqs2 step fails, the job searches as usual', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const j = await job(world, 'fails', [OTHER], { mmseqs: false });
+    assert.strictEqual(j.run('prepare').status, 1);
+    assert.match((await j.read('msa_sources.json')).note, /searching as usual/);
+    assert.strictEqual(j.run('harvest').status, 0);
+  } finally {
+    await world.done();
+  }
+});
+
+test('what a local database search computed is harvested from AlphaFold 3 and reused', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const first = await job(world, 'first', [OTHER], { search: 'database' });
+    assert.strictEqual(first.run('prepare').status, 1);
+    const out = path.join(first.folder, 'output', 'alphafold3_first');
+    await fs.mkdir(out, { recursive: true });
+    await fs.writeFile(path.join(out, 'first_data.json'), JSON.stringify(featureFile(OTHER, { templates: [] })));
+    const result = first.run('harvest');
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const key = (await first.read('msa_sources.json')).chains[0].writtenTo;
+    assert.match(key, /^abcfold_af3db_[0-9a-f]{8}$/);
+    const second = await job(world, 'second', [OTHER], { search: 'database' });
+    assert.strictEqual(second.run('prepare').status, 0);
+    // the databases change: no longer used
+    await fs.writeFile(path.join(world.databases, 'uniref90_2022_05.fa'), 'x'.repeat(101));
+    const third = await job(world, 'third', [OTHER], { search: 'database' });
+    assert.strictEqual(third.run('prepare').status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
+test('templates asked for with another engine: the library stays out of it', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    await pulldownSet(world);
+    const j = await job(world, 'boltz', [LONG], { templates: true, models: ['alphafold3', 'boltz'] });
+    assert.strictEqual(j.run('prepare').status, 1);
+    assert.match((await j.read('msa_sources.json')).note, /AlphaFold 3 alone/);
+  } finally {
+    await world.done();
+  }
+});
+
+test('unsound library files are passed over', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const wrongMsa = featureFile(LONG, { unpairedMsa: `>query\n${OTHER}\n` });
+    const set = await pulldownSet(world, { files: { P1: wrongMsa } });
+    await xz(path.join(set, 'P2_af3_input.json.xz'), 'not json');
+    const secret = path.join(world.dir, 'elsewhere');
+    await fs.mkdir(secret);
+    await xz(path.join(secret, 'x_af3_input.json.xz'), featureFile(OTHER));
+    await fs.symlink(path.join(secret, 'x_af3_input.json.xz'), path.join(set, 'P3_af3_input.json.xz'));
+    // an index entry that points outside the set
+    await fs.mkdir(path.join(set, 'index'));
+    await fs.writeFile(path.join(set, 'index', `${sequenceKey(PIECE)}.json`),
+      JSON.stringify({ sequence: PIECE, file: '../../../elsewhere/x_af3_input.json.xz' }));
+    for (const [name, sequence] of [['a', LONG], ['b', OTHER], ['c', PIECE]]) {
+      const j = await job(world, name, [sequence], { search: 'database' });
+      assert.strictEqual(j.run('prepare').status, 1, name);
+    }
+  } finally {
+    await world.done();
+  }
+});
+
+test('a file being written by a build is left alone', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const set = await pulldownSet(world);
+    const lock = path.join(set, '.locks', 'P1.lock');
+    await fs.writeFile(lock, '');
+    const j = await job(world, 'locked', [LONG], { search: 'database' });
+    const holder = `import fcntl, subprocess, sys
+handle = open(sys.argv[1], 'w'); fcntl.flock(handle, fcntl.LOCK_EX)
+sys.exit(subprocess.run(sys.argv[2:]).returncode)`;
+    const held = spawnSync('python3', ['-c', holder, lock, 'python3', HELPER, 'prepare', 'msa_config.json'],
+      { cwd: j.folder, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+    assert.strictEqual(held.status, 1);
+    assert.strictEqual(j.run('prepare').status, 0);
+  } finally {
+    await world.done();
+  }
+});
+
+test('an MSA file given with the job is used for its chain', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const file = path.join(world.dir, 'given.a3m');
+    await fs.writeFile(file, a3m(OTHER));
+    const features = path.join(world.dir, 'given_af3_input.json.xz');
+    await xz(features, featureFile(LONG));
+    const j = await job(world, 'given', [OTHER, LONG], {
+      search: 'database',
+      provided: { [sequenceKey(OTHER)]: { unpairedMsaPath: file }, [sequenceKey(LONG)]: { featuresPath: features } }
+    });
+    const result = j.run('prepare');
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const [one, two] = (await j.read('in.msa.json')).sequences.map(s => s.protein);
+    assert.strictEqual(one.unpairedMsa, a3m(OTHER));
+    assert.strictEqual(two.pairedMsa, `>query\n${LONG}\n`);
+    assert.deepStrictEqual(sources(await j.read('msa_sources.json')), ['provided', 'provided']);
+  } finally {
+    await world.done();
+  }
+});
+
+test('the server: when a job uses the library, and which given files it accepts', async () => {
+  const world = await makeWorld();
+  try {
+    const workspace = path.join(world.dir, 'ws');
+    await fs.mkdir(workspace);
+    await fs.writeFile(path.join(workspace, 'm.a3m'), '>q\nAA\n');
+    await fs.writeFile(path.join(world.dir, 'outside.a3m'), '>q\nAA\n');
+    const base = {
+      site: {}, workspacePath: workspace, sequences: [{ type: 'protein', id: 'A', sequence: 'mkt' }], mmseqs2: true,
+      templates: false, models: ['boltz'], customTemplate: false, inputJsonFilename: 'a.json',
+      preparedFilename: 'a.msa.json', outputDir: 'output'
+    };
+    assert.strictEqual(await jobMsaConfig(base), null, 'no library set up, nothing given');
+    const site = { LIBRARY_DIR: world.library, DATABASE_DIR: world.databases };
+    const config = await jobMsaConfig({ ...base, site });
+    assert.deepStrictEqual([config.library, config.databases, config.search], [world.library, world.databases, 'mmseqs2']);
+    assert.strictEqual(await jobMsaConfig({ ...base, site, customTemplate: true }), null);
+
+    const given = path => ({ ...base, sequences: [{ type: 'protein', id: 'A', sequence: 'mkt', unpairedMsaPath: path }] });
+    const own = await jobMsaConfig(given(path.join(workspace, 'm.a3m')));
+    assert.deepStrictEqual(Object.keys(own.provided), [sequenceKey('MKT')]);
+    await assert.rejects(jobMsaConfig(given(path.join(world.dir, 'outside.a3m'))), /inside your own workspace/);
+    await assert.rejects(jobMsaConfig(given(`${workspace}/../outside.a3m`)), /inside your own workspace/);
+    await assert.rejects(jobMsaConfig(given('/etc/passwd')), /inside your own workspace/);
+    assert.strictEqual(await jobMsaConfig(given(path.join(workspace, 'not-there.a3m'))), null);
+
+    assert.deepStrictEqual(await jobFilesFor(null), []);
+    const files = await jobFilesFor('{}');
+    assert.deepStrictEqual(files.map(f => f[0]), ['msa_library.py', 'msa_config.json']);
+    assert.strictEqual(files[0][1], await fs.readFile(HELPER, 'utf8'));
+  } finally {
+    await world.done();
+  }
+});
+
+test('the job script asks the library first and searches only without it', () => {
+  const options = { inputJsonFilename: 'a.json', outputDir: 'output', models: ['alphafold3'], mmseqs2: true, templates: true };
+  const searching = buildAbcfoldCommand(options);
+  const prepared = buildAbcfoldCommand({ ...options, inputJsonFilename: 'a.msa.json', prepared: true });
+  assert.strictEqual(prepared, 'abcfold a.msa.json output -a');
+  const build = preparedCommand => buildSbatchScript({
+    slug: 'a', settings: { env_name: 'abcfold', env_manager: 'conda' }, abcfoldCommand: searching, preparedCommand,
+    outputDir: 'output', resources: { partition: 'gpu', gres: 'gpu:1', cpusPerTask: 8, mem: '64G', time: '1:00:00' }
+  });
+  assert.ok(!build(undefined).includes('msa_library'));
+  const script = build(prepared);
+  assert.ok(script.includes(`if python3 msa_library.py prepare msa_config.json; then\n  ${prepared} || status=$?\nelse\n  ${searching} || status=$?\nfi\n`), script);
+  assert.match(script, /msa_library\.py harvest msa_config\.json \|\| echo/);
+  assert.match(script, /exit \$status\n$/);
+});
+
+test('only known fields of a job\'s report are kept', async () => {
+  assert.strictEqual(cleanReport({}), null);
+  const report = cleanReport({
+    used: 'yes', search: 'other', evil: 1, note: 'n'.repeat(900),
+    chains: [{ ids: ['A'], source: 'invented', length: -1, set: 5, extra: '<b>', databases: [{ name: 'd', bytes: 3 }] }, null]
+  });
+  assert.deepStrictEqual([report.used, report.search, report.evil, report.note.length], [false, null, undefined, 500]);
+  assert.strictEqual(report.chains.length, 1);
+  assert.deepStrictEqual([report.chains[0].source, report.chains[0].length, report.chains[0].set, report.chains[0].extra],
+    [null, null, null, undefined]);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'abcfold-report-'));
+  try {
+    const folder = path.join(dir, 'module-ABCFold', 'J1');
+    await fs.mkdir(folder, { recursive: true });
+    assert.strictEqual(await readReport(folder), null);
+    await fs.writeFile(path.join(dir, 'secret.json'), JSON.stringify({ chains: [] }));
+    await fs.symlink(path.join(dir, 'secret.json'), path.join(folder, 'msa_sources.json'));
+    assert.strictEqual(await readReport(folder), null, 'a linked report is not read');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the methods text says what was reused and computed, with day month year dates', () => {
+  const source = require('fs').readFileSync(path.join(__dirname, '..', 'frontend', 'msaText.js'), 'utf8').replace(/^export /gm, '');
+  const sandbox = { module: { exports: {} } };
+  require('vm').runInNewContext(`${source}\nmodule.exports = { methodsText };`, sandbox);
+  const text = sandbox.module.exports.methodsText({
+    software: { abcfold: '1.1.2' }, databases: [],
+    chains: [
+      { ids: ['A'], length: 40, source: 'library-fragment', range: [11, 50], set: 'UP1_x', computedWith: 'database', software: {},
+        databases: [{ name: 'uniref90.fa', bytes: 1, modified: '2026-01-05' }], maxTemplateDate: '2021-09-30', computedAt: null },
+      { ids: ['B', 'C'], source: 'computed', computedWith: 'mmseqs2', computedAt: '2026-12-04T10:00:00Z', writtenTo: 'abcfold_mmseqs2_1', databases: [] }
+    ]
+  }, () => '04/12/2026 10:00');
+  assert.match(text, /Chain A \(40 residues\): reused from the shared MSA library: residues 11–50 of a longer protein; set UP1_x/);
+  assert.match(text, /uniref90\.fa \(05\/01\/2026\)/);
+  assert.match(text, /templates up to 30\/09\/2021/);
+  assert.match(text, /Chain B, C: computed by this job with MMseqs2 \(ColabFold server\) on 04\/12\/2026 10:00; added to the shared MSA library/);
+  assert.ok(!/\d{4}-\d{2}-\d{2}/.test(text), text);
+});

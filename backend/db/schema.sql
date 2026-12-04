@@ -143,6 +143,11 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- differs from the job, registering is pending. retry_at spaces out retries.
   project_item_state VARCHAR(80) NULL,
   project_item_retry_at DATETIME NULL,
+  -- Shared MSA library (backend/services/msaLibrary.js): the msa_config.json
+  -- of a job that uses it (NULL for a job that does not), and the job's own
+  -- report of where each chain's MSA came from (JSON, NULL until it said).
+  msa_config TEXT NULL,
+  msa_sources LONGTEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_owner_id (owner_id),
   UNIQUE KEY uniq_owner_job_number (owner_id, job_number)
