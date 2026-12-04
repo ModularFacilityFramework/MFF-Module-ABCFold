@@ -15,6 +15,7 @@
 // module.manifest.json. Admins set it in core's Access screen.
 import React, { useState } from 'react';
 import { usePageState } from '../usePageState';
+import { Help } from '../help';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
 import ResultsTab from './ResultsTab';
@@ -140,6 +141,7 @@ function ABCFoldTab({ coreApi }) {
             {tab.label}
           </button>
         ))}
+        <Help coreApi={coreApi} page="abcfold" anchor="project" label="ABCFold and projects" />
       </div>
 
       <div className={styles.content}>

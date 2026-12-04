@@ -24,6 +24,7 @@ import { usePageState } from '../usePageState';
 import { jobBelongsToTab, viewAfterSubmit } from '../projectView';
 import { formatDateTime } from '../dates';
 import LogViewer from './LogViewer';
+import { Help, Tip } from '../help';
 import styles from '../styles/ResultsTab.module.css';
 
 // Chip color by status intent, per core's Module UI Guide (green/red/info/
@@ -770,9 +771,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
-        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`}</h4>
+        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></h4>
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
-        <p className={styles.hint}>Project: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}</p>
+        <Tip coreApi={coreApi} tab="results" tipKey="status" anchor="results" />
+        <p className={styles.hint}>
+          <Tip coreApi={coreApi} tab="results" tipKey="project">Project</Tip>: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}
+        </p>
         {copiesLabel(selectedJob.homo_copies) && <p className={styles.hint}>{copiesLabel(selectedJob.homo_copies)}</p>}
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
           // The name typed above is what this app shows; AlphaFold 3 names
@@ -783,7 +787,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
 
         {isQueued && (
           <div className={styles.queueBox}>
-            <strong>Queued{selectedJob.queue_position ? ` — place ${selectedJob.queue_position} in your queue` : ''}</strong>
+            <strong>
+              <Tip coreApi={coreApi} tab="results" tipKey="queue_position" anchor="queue">
+                Queued{selectedJob.queue_position ? ` — place ${selectedJob.queue_position} in your queue` : ''}
+              </Tip>
+            </strong>
+            {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="One job at a time" />
             <p className={styles.hint}>
               Only one of your jobs is with Slurm at a time. This one is sent automatically, oldest first, once
               the job before it has ended, even if you have closed ABCFold or your browser. You can edit
@@ -823,6 +832,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
             {failureText && (
               <div className={styles.failureBox}>
                 <strong>{!sent && selectedJob.status === 'CANCELLED' ? 'Cancelled' : 'Why it failed'}</strong>
+                {' '}<Help coreApi={coreApi} page="faq" anchor="failed" label="My job failed" />
                 {failureExitCode !== null && failureExitCode !== undefined && failureExitCode !== '' && (
                   <span> — Slurm exit code {String(failureExitCode)}</span>
                 )}
@@ -856,6 +866,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
         )}
 
         <div className={styles.actionRow}>
+          <Help coreApi={coreApi} page="results" anchor="again" label="Running a job again" />
           {isQueued && (
             <>
               <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
@@ -924,6 +935,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               {tab.label}
             </button>
           ))}
+          <Help coreApi={coreApi} page="results" anchor="job-tabs" label="Looking inside a job" />
         </div>
 
         <div className={styles.tabPanel}>
@@ -1006,7 +1018,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   return (
     <div className={styles.list}>
       {shownJobs.length === 0 ? (
-        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs of yours in this project.'}</p>
+        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs of yours in this project.'}
+          {' '}<Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></p>
       ) : (
         <div className={styles.cardGrid}>
           {shownJobs.map(job => (
