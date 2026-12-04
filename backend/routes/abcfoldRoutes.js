@@ -3,7 +3,6 @@
 // into an mff-core checkout. See docs/MFF-Core_module-core-api.md for the full contract.
 const express = require('express');
 const crypto = require('crypto');
-const fs = require('fs').promises;
 const path = require('path');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
 const { parseCopies, firstProtein } = require('../services/copies');
@@ -12,7 +11,7 @@ const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
 const { resolveRunName, archiveBaseName } = require('../services/runName');
 const { zipStream, listZipEntries } = require('../services/zipStream');
-const { realJobDir, assertOwnJobParent, openJobFile, OUTSIDE } = require('../services/jobFiles');
+const { realJobDir, removeJobFolder, openJobFile, OUTSIDE } = require('../services/jobFiles');
 const fields = require('../services/jobFields');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
@@ -785,7 +784,7 @@ module.exports = function buildRouter(coreApi) {
   // can't delete something still running on the cluster (409), but a
   // 'draft' job (never reached Slurm, or failed to submit) is freely
   // deletable, same as it's freely resubmittable. Filesystem before database,
-  // deliberately: if fs.rm throws, the row is left intact so Delete can be
+  // deliberately: if removing throws, the row is left intact so Delete can be
   // retried - the alternative (DB row gone, folder still on disk) would be
   // an orphaned folder nothing in this module can ever list or reach again.
   router.delete('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
@@ -799,8 +798,7 @@ module.exports = function buildRouter(coreApi) {
       }
 
       try {
-        await assertOwnJobParent(job.output_dir);
-        await fs.rm(job.output_dir, { recursive: true, force: true });
+        await removeJobFolder(job.output_dir);
       } catch (fsErr) {
         return res.status(502).json({ error: 'Failed to delete job folder', message: fsErr.message });
       }
@@ -898,30 +896,57 @@ module.exports = function buildRouter(coreApi) {
       return res.status(400).json({ error: 'Invalid filename' });
     }
 
-    const conn = await coreApi.pool.getConnection();
+    let job;
+    let conn;
     try {
-      const job = await findVisibleJob(coreApi, req, res, conn);
-      if (!job) return;
+      conn = await coreApi.pool.getConnection();
+      job = await findVisibleJob(coreApi, req, res, conn);
+    } catch (err) {
+      return res.status(500).json({ error: 'Failed to download job file', message: err.message });
+    } finally {
+      // Not held while the file is sent.
+      if (conn) conn.release();
+    }
+    if (!job) return;
 
-      let content;
+    try {
+      const sendHeaders = size => {
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Length', size);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file)}"`);
+      };
+
+      // job.json is what Resubmit and Clone read back. The saved run
+      // parameters are used, not the copy in the folder a job can rewrite
+      // (older jobs have no saved ones).
+      if (file === 'job.json' && job.run_params) {
+        const saved = Buffer.from(job.run_params, 'utf8');
+        sendHeaders(saved.length);
+        return res.end(saved);
+      }
+
+      let opened;
       try {
-        const { handle } = await openJobFile(job.output_dir, file);
-        try {
-          content = await handle.readFile();
-        } finally {
-          await handle.close();
-        }
+        opened = await openJobFile(job.output_dir, file);
       } catch (fsErr) {
         return res.status(404).json({ error: 'File not found' });
       }
-
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file)}"`);
-      res.send(content);
+      // Streamed, never held in memory: a job decides how big its files are.
+      const { handle, stat } = opened;
+      sendHeaders(stat.size);
+      if (req.method === 'HEAD' || stat.size === 0) {
+        await handle.close();
+        return res.end();
+      }
+      try {
+        // closes the handle when it ends or fails
+        await pipeline(handle.createReadStream({ start: 0, end: stat.size - 1 }), res);
+      } catch (streamErr) {
+        res.destroy();
+      }
     } catch (err) {
       res.status(500).json({ error: 'Failed to download job file', message: err.message });
-    } finally {
-      conn.release();
     }
   });
 

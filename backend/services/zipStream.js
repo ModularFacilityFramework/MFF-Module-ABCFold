@@ -20,7 +20,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const zlib = require('zlib');
-const { openUnder } = require('./jobFiles');
+const { openUnder, openRealDir, inside, MAX_DEPTH, OUTSIDE } = require('./jobFiles');
 
 const SIG_LOCAL = 0x04034b50;
 const SIG_DESCRIPTOR = 0x08074b50;
@@ -58,29 +58,58 @@ function dosDateTime(mtime) {
   };
 }
 
-// Every regular file under rootDir, as zip entries named
-// `<prefix>/<relative/posix/path>`. Symbolic links are skipped - whether to
-// a file or a folder - so an archive can never carry something from outside
-// the folder it was asked for. Sorted, so the archive order is stable.
-async function listZipEntries(rootDir, prefix) {
-  const root = await fsp.realpath(rootDir);
+// Every regular file under rootDir (a real path, see realJobDir), as zip
+// entries named `<prefix>/<relative/posix/path>`. Links are skipped - symbolic
+// ones to a file or a folder, and files with a second name elsewhere - so an
+// archive can never carry something from outside the folder it was asked for.
+// So are names that could mean a path to whatever unpacks the archive. Sorted,
+// so the archive order is stable.
+const UNSAFE_NAME = /[\\\x00-\x1f]/; // eslint-disable-line no-control-regex
+
+async function listZipEntries(rootDir, prefix, { maxFiles = 100000 } = {}) {
+  const root = path.resolve(rootDir);
   const entries = [];
-  async function walk(dir, relative) {
-    const dirents = await fsp.readdir(dir, { withFileTypes: true });
+  async function walk(handle, relative, depth) {
+    const dirents = await fsp.readdir(inside(handle), { withFileTypes: true });
     dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const dirent of dirents) {
+      if (dirent.isSymbolicLink() || UNSAFE_NAME.test(dirent.name)) continue;
       const rel = relative ? `${relative}/${dirent.name}` : dirent.name;
-      const full = path.join(dir, dirent.name);
-      if (dirent.isSymbolicLink()) continue;
       if (dirent.isDirectory()) {
-        await walk(full, rel);
+        if (depth >= MAX_DEPTH) continue;
+        let child;
+        try {
+          child = await openRealDir(inside(handle, dirent.name), path.join(root, rel));
+        } catch (err) {
+          // gone or swapped for a link since the folder was read
+          if (err.code === 'ENOENT' || err.code === OUTSIDE) continue;
+          throw err;
+        }
+        try {
+          await walk(child, rel, depth + 1);
+        } finally {
+          await child.close();
+        }
       } else if (dirent.isFile()) {
-        const stat = await fsp.stat(full);
-        entries.push({ name: prefix ? `${prefix}/${rel}` : rel, filePath: full, root, size: stat.size, mtime: stat.mtime });
+        let stat;
+        try {
+          stat = await fsp.lstat(inside(handle, dirent.name));
+        } catch (err) {
+          if (err.code === 'ENOENT') continue;
+          throw err;
+        }
+        if (!stat.isFile() || stat.nlink > 1) continue;
+        if (entries.length >= maxFiles) throw new Error('This job folder holds too many files to list.');
+        entries.push({ name: prefix ? `${prefix}/${rel}` : rel, filePath: path.join(root, rel), root, size: stat.size, mtime: stat.mtime });
       }
     }
   }
-  await walk(root, '');
+  const top = await openRealDir(root);
+  try {
+    await walk(top, '', 0);
+  } finally {
+    await top.close();
+  }
   return entries;
 }
 

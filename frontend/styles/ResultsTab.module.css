@@ -170,6 +170,9 @@
 .fieldError {
   color: var(--danger);
   font-size: 13px;
+  /* Slurm's refusals can hold a command on its own line */
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .submitButton {

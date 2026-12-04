@@ -15,13 +15,11 @@
 //   science       the same, towards Science (project items)
 //   getWorkspace  () -> { active, path, reason }  that person's workspace
 //   projectAccess (projectId) -> that person's access, see projects.js
-const fs = require('fs/promises');
-const path = require('path');
 const slurmClient = require('./slurmClient');
 const moduleCall = require('./moduleCall');
 const { projectAccess, whyCannotRun } = require('./projects');
 const { describeFailure } = require('./failureReason');
-const { realJobDir, assertOwnJobParent } = require('./jobFiles');
+const { createJobFolder, removeJobFolder } = require('./jobFiles');
 const { isInputJsonName, BAD_INPUT_NAME } = require('./inputName');
 const { resolveRunName } = require('./runName');
 const { TERMINAL_STATES } = require('./jobStates');
@@ -98,20 +96,17 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
   }
 
   try {
-    await assertOwnJobParent(job.output_dir);
     // A resubmit reuses this same job's workDir - wipe it clean first, so
     // nothing an earlier attempt left behind (old slurm.out/err, the
     // abcfold CLI's own output/ subfolder, an old job.json) survives into
-    // this attempt. Safe on a brand-new job too: removing a path that
-    // doesn't exist yet is a no-op with force:true.
-    await fs.rm(job.output_dir, { recursive: true, force: true });
-    await fs.mkdir(job.output_dir, { recursive: true });
-    await realJobDir(job.output_dir);
-    // 'wx': only ever new files, so a link put there meanwhile is not followed
-    const created = { encoding: 'utf8', flag: 'wx' };
-    await fs.writeFile(path.join(job.output_dir, SUBMIT_SCRIPT_FILENAME), job.sbatch_script, created);
-    await fs.writeFile(path.join(job.output_dir, job.input_json_filename), job.input_json, created);
-    await fs.writeFile(path.join(job.output_dir, JOB_PARAMS_FILENAME), JSON.stringify(runParams, null, 2), created);
+    // this attempt. Safe on a brand-new job too: removing a folder that
+    // doesn't exist yet is a no-op.
+    await removeJobFolder(job.output_dir);
+    await createJobFolder(job.output_dir, [
+      [SUBMIT_SCRIPT_FILENAME, job.sbatch_script],
+      [job.input_json_filename, job.input_json],
+      [JOB_PARAMS_FILENAME, JSON.stringify(runParams, null, 2)]
+    ]);
   } catch (fsErr) {
     return { success: false, status: 502, error: fsErr.message, retryable: false };
   }
