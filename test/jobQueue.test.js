@@ -1178,3 +1178,62 @@ test('homo-oligomer: the copies are in the input, the job record, job.json and t
     await backend.stop();
   }
 });
+
+test('shared MSA library: only a site that sets it up gets it, and the job\'s report is kept on the job', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm, { background: false });
+  try {
+    const plain = (await backend.call(1, 'POST', '/jobs', { ...jobBody('plain'), mmseqs2: true })).body;
+    const without = (await backend.call(1, 'GET', `/jobs/${plain.id}`)).body;
+    assert.strictEqual(without.msa_config, null);
+    assert.ok(!without.sbatch_script.includes('msa_library'));
+    assert.deepStrictEqual((await backend.call(1, 'GET', `/jobs/${plain.id}/msa`)).body, { usesLibrary: false, report: null });
+    slurm.finish(plain.slurm_job_id);
+    await backend.call(1, 'GET', `/jobs/${plain.id}/status`);
+
+    const library = path.join(tmp, 'library');
+    await fs.mkdir(library, { recursive: true });
+    backend.coreApi.getModuleConfig = () => ({ LIBRARY_DIR: library });
+    const made = await backend.call(1, 'POST', '/jobs', { ...jobBody('shared'), mmseqs2: true });
+    assert.strictEqual(made.status, 201, JSON.stringify(made.body));
+    const job = (await backend.call(1, 'GET', `/jobs/${made.body.id}`)).body;
+    const stem = job.input_json_filename.replace(/\.input\.json$/, '');
+    assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.msa.json output -a`), job.sbatch_script);
+    assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
+    const config = JSON.parse(await fs.readFile(path.join(job.output_dir, 'msa_config.json'), 'utf8'));
+    assert.deepStrictEqual([config.library, config.search, config.prepared], [library, 'mmseqs2', `${stem}.msa.json`]);
+    assert.match(await fs.readFile(path.join(job.output_dir, 'msa_library.py'), 'utf8'), /def prepare/);
+
+    // the job says what it reused; the app keeps it
+    await fs.writeFile(path.join(job.output_dir, 'msa_sources.json'),
+      JSON.stringify({ used: true, search: 'mmseqs2', chains: [{ ids: ['A'], length: 10, source: 'library', set: 'UP1', extra: 1 }] }));
+    slurm.finish(job.slurm_job_id);
+    await backend.call(1, 'GET', `/jobs/${job.id}/status`);
+    const seen = (await backend.call(1, 'GET', `/jobs/${job.id}/msa`)).body;
+    assert.deepStrictEqual([seen.usesLibrary, seen.report.chains[0].source, seen.report.chains[0].extra], [true, 'library', undefined]);
+    await fs.rm(path.join(job.output_dir, 'msa_sources.json'));
+    assert.strictEqual((await backend.call(1, 'GET', `/jobs/${job.id}/msa`)).body.report.chains[0].set, 'UP1', 'the stored copy');
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/msa`)).status, 404, 'another user\'s job');
+
+    // running it again starts a fresh record
+    const again = await backend.call(1, 'POST', `/jobs/${job.id}/submit`, { ...jobBody('shared'), mmseqs2: true });
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.strictEqual(again.body.msa_sources, null);
+
+    // a file outside the user's folders is refused
+    const outside = path.join(tmp, 'outside.a3m');
+    await fs.writeFile(outside, '>q\nMKTAYIAKQR\n');
+    const withMsa = file => ({ ...jobBody('given'), sequences: [{ id: 'A', type: 'protein', sequence: 'MKTAYIAKQR', unpairedMsaPath: file }] });
+    const refused = await backend.call(1, 'POST', '/jobs', withMsa(outside));
+    assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(refused.body.error, /inside your own workspace/);
+    const own = path.join(tmp, 'ws', '1', 'features.a3m');
+    await fs.writeFile(own, '>q\nMKTAYIAKQR\n');
+    const taken = await backend.call(1, 'POST', '/jobs', withMsa(own));
+    assert.ok(taken.status === 201, JSON.stringify(taken.body));
+    assert.match(taken.body.msa_config, /unpairedMsaPath/);
+  } finally {
+    await backend.stop();
+  }
+});

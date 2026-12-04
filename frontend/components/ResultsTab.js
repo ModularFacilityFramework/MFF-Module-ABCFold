@@ -24,6 +24,7 @@ import { usePageState } from '../usePageState';
 import { jobBelongsToTab, viewAfterSubmit } from '../projectView';
 import { formatDateTime } from '../dates';
 import LogViewer from './LogViewer';
+import MsaSources from './MsaSources';
 import { Help, Tip } from '../help';
 import styles from '../styles/ResultsTab.module.css';
 
@@ -62,6 +63,7 @@ const TABS = [
   { key: 'stderr', label: 'stderr' },
   { key: 'report', label: 'Report' },
   { key: 'definition', label: 'Job definition' },
+  { key: 'msa', label: 'MSAs & methods' },
   { key: 'files', label: 'Files' }
 ];
 
@@ -178,6 +180,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [downloadAllError, setDownloadAllError] = useState('');
 
+  // "MSAs & methods": where each chain's MSA came from, read when the tab is
+  // open and again when the job's status changes.
+  const [msaInfo, setMsaInfo] = useState(null);
+  const [msaError, setMsaError] = useState('');
+
   // reportUrl: where the Report iframe points (a ticketed URL into this
   // job's own output folder - see the report routes in abcfoldRoutes.js), or
   // null if not loaded/no report exists. reportError 'none' is a sentinel for
@@ -189,6 +196,17 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
   // one case where a finished job has no report by the user's own choice.
   const [reportSkipped, setReportSkipped] = useState(false);
   const [reportError, setReportError] = useState('');
+
+  const selectedStatus = selectedJob ? selectedJob.status : null;
+  useEffect(() => {
+    if (activeTab !== 'msa' || !selectedJobId) return undefined;
+    let current = true;
+    setMsaError('');
+    api.get(`/abcfold/jobs/${selectedJobId}/msa`)
+      .then(res => { if (current) setMsaInfo(res.data); })
+      .catch(err => { if (current) setMsaError(err.response?.data?.message || err.message); });
+    return () => { current = false; };
+  }, [activeTab, selectedJobId, selectedStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cards only ever show whatever status was last fetched - a job that
   // finishes (or fails) between one load and the next otherwise just sits
@@ -513,6 +531,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
     setStderrText(null);
     setStderrError('');
     setFiles([]);
+    setMsaInfo(null);
+    setMsaError('');
     setReportUrl(null);
     setReportError('');
     api.get(`/abcfold/jobs/${id}`)
@@ -992,6 +1012,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               <pre className={styles.pre}>{selectedJob.abcfold_command}</pre>
             </>
           )}
+
+          {activeTab === 'msa' && <MsaSources coreApi={coreApi} info={msaInfo} error={msaError} />}
 
           {activeTab === 'files' && !filesError && !filesLoading && unreadable > 0 && (
             <p className={styles.fieldError}>

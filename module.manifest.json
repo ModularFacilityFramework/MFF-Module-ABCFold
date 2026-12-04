@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.113",
+  "version": "0.1.114",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -28,6 +28,20 @@
     "science"
   ],
   "actsAsUsers": true,
+  "config": [
+    {
+      "key": "DATABASE_DIR",
+      "description": "Local sequence database folder; needed for jobs without MMseqs2 and to check MSA library versions."
+    },
+    {
+      "key": "MODEL_PARAMS",
+      "description": "AlphaFold 3 model parameters folder, readable by every user."
+    },
+    {
+      "key": "LIBRARY_DIR",
+      "description": "Shared MSA library folder, the same one AlphaPulldown uses."
+    }
+  ],
   "publicRoutes": [
     {
       "method": "GET",

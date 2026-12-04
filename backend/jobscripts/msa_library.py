@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""The shared MSA library, as used by one ABCFold job. Standard library only.
+
+ABCFold copies this file into the job folder, where the job runs it as the
+user:
+
+  msa_library.py prepare msa_config.json
+      Looks every protein chain up in the library before anything is searched.
+      Exit 0: a prepared input JSON holds the MSA of every chain, so abcfold
+      is run on it without a search. Any other exit: abcfold searches as
+      usual.
+  msa_library.py harvest msa_config.json
+      After the run: puts newly computed MSAs into the library.
+
+Both keep msa_sources.json up to date: where each chain's MSA came from.
+
+Layout, shared with the AlphaPulldown module:
+  <library>/features/<set>/set.json
+  <library>/features/<set>/<name>_af3_input.json.xz   one protein each
+  <library>/features/<set>/index/<sha256 of the sequence>.json
+  <library>/features/<set>/.locks/<name>.lock
+
+Other users' jobs write into the library, so everything read from it is data
+of unknown quality: size limits, no links, parsed and checked, never run.
+"""
+import datetime
+import fcntl
+import fnmatch
+import glob
+import hashlib
+import json
+import lzma
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+
+SUFFIX = '_af3_input.json.xz'
+MIN_FRAGMENT = 30                      # shorter pieces match by chance
+MAX_SET_JSON = 1 << 20
+MAX_INDEX_ENTRY = 4 << 20
+MAX_COMPRESSED = 200 << 20
+MAX_TEXT = 600 << 20
+LAZY_INDEX_SECONDS = 120               # per job; the rest is left for later jobs
+DATABASE_PATTERNS = (
+    'uniref90_*.fa', 'mgy_clusters_*.fa', 'uniprot_all_*.fa',
+    'bfd-first_non_consensus_sequences.fasta', 'pdb_*_mmcif_files.tar',
+    'pdb_seqres*.txt', 'pdb_seqres*.fasta',
+)
+LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
+TOKEN = re.compile(r'[a-z]*[^a-z]')
+
+
+def say(text):
+    print('MSA library: ' + text, flush=True)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def sha256(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+# ---------------------------------------------------------------- safe reading
+
+def read_bytes(path, limit):
+    """An ordinary file of at most `limit` bytes; never through a link."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError('not an ordinary file of a sensible size')
+        with os.fdopen(os.dup(fd), 'rb') as handle:
+            data = handle.read(limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise ValueError('too large')
+    return data
+
+
+def read_json(path, limit):
+    return json.loads(read_bytes(path, limit).decode('utf-8'))
+
+
+def read_xz_json(path):
+    unpacker = lzma.LZMADecompressor()
+    text = unpacker.decompress(read_bytes(path, MAX_COMPRESSED), max_length=MAX_TEXT)
+    if not unpacker.eof:
+        raise ValueError('compressed file is incomplete or too large')
+    return json.loads(text.decode('utf-8'))
+
+
+def is_real_dir(path):
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+# ------------------------------------------------------------------ MSA checks
+
+def a3m_records(text):
+    records = []
+    header, parts = None, []
+    for line in text.split('\n'):
+        line = line.strip()
+        if line.startswith('>'):
+            if header is not None:
+                records.append((header, ''.join(parts)))
+            header, parts = line, []
+        elif line and not line.startswith('#'):
+            if header is None:
+                raise ValueError('A3M text does not start with a header')
+            parts.append(line)
+    if header is not None:
+        records.append((header, ''.join(parts)))
+    return records
+
+
+def a3m_text(records):
+    return ''.join('%s\n%s\n' % record for record in records)
+
+
+def check_a3m(text, sequence):
+    """'' means no MSA. Otherwise the first row is the query and every row has
+    the query's length once insertions (lower case) are taken out."""
+    if not isinstance(text, str):
+        raise ValueError('MSA is not text')
+    if not text.strip():
+        return ''
+    records = a3m_records(text)
+    if not records or records[0][1].translate(LOWERCASE).upper() != sequence:
+        raise ValueError('the MSA is not for this sequence')
+    for _, row in records:
+        if len(row.translate(LOWERCASE)) != len(sequence):
+            raise ValueError('MSA rows of different lengths')
+    return text
+
+
+def check_templates(templates, length):
+    """Only inline structures with whole-number indices; never a file path."""
+    if templates is None:
+        return []
+    if not isinstance(templates, list) or len(templates) > 100:
+        raise ValueError('templates are not a list')
+    good = []
+    for template in templates:
+        if not isinstance(template, dict) or not isinstance(template.get('mmcif'), str):
+            continue
+        query, subject = template.get('queryIndices'), template.get('templateIndices')
+        if not isinstance(query, list) or not isinstance(subject, list) or len(query) != len(subject):
+            continue
+        if not all(type(i) is int and 0 <= i < length for i in query):
+            continue
+        if not all(type(i) is int and i >= 0 for i in subject):
+            continue
+        good.append({'mmcif': template['mmcif'], 'queryIndices': query, 'templateIndices': subject})
+    return good
+
+
+def slice_a3m(text, start, end):
+    """The part of an MSA that covers query columns start..end-1. Insertions
+    between two kept columns stay; rows that are only gaps are dropped."""
+    if not text:
+        return ''
+    kept = []
+    for number, (header, row) in enumerate(a3m_records(text)):
+        columns = TOKEN.findall(row)[start:end]
+        if not columns:
+            continue
+        columns[0] = columns[0][-1]
+        piece = ''.join(columns)
+        if number and not piece.translate(LOWERCASE).strip('-'):
+            continue
+        kept.append((header, piece))
+    return a3m_text(kept)
+
+
+def slice_templates(templates, start, end):
+    kept = []
+    for template in templates:
+        pairs = [(q - start, t) for q, t in zip(template['queryIndices'], template['templateIndices']) if start <= q < end]
+        if pairs:
+            kept.append({'mmcif': template['mmcif'], 'queryIndices': [q for q, _ in pairs],
+                         'templateIndices': [t for _, t in pairs]})
+    return kept
+
+
+def protein_of(data):
+    for entry in data.get('sequences', []):
+        if isinstance(entry, dict) and isinstance(entry.get('protein'), dict):
+            return entry['protein']
+    raise ValueError('no protein in the file')
+
+
+def msas_of(protein, sequence):
+    """The checked MSAs and templates of a protein entry made for `sequence`."""
+    if str(protein.get('sequence', '')).upper() != sequence:
+        raise ValueError('made for another sequence')
+    if protein.get('modifications'):
+        raise ValueError('made for a modified protein')
+    unpaired, paired = protein.get('unpairedMsa'), protein.get('pairedMsa')
+    if unpaired is None and paired is None:
+        raise ValueError('no MSA in the file')
+    return {
+        'unpairedMsa': check_a3m(unpaired or '', sequence),
+        'pairedMsa': check_a3m(paired or '', sequence),
+        'templates': check_templates(protein.get('templates'), len(sequence)),
+    }
+
+
+# ----------------------------------------------------- databases and versions
+
+def database_files(folder):
+    """Name, size and date of the database files the search reads."""
+    found = {}
+    if not folder:
+        return []
+    for sub in ('', 'pdb_seqres'):
+        try:
+            names = os.listdir(os.path.join(folder, sub))
+        except OSError:
+            continue
+        for name in names:
+            if not any(fnmatch.fnmatch(name, pattern) for pattern in DATABASE_PATTERNS):
+                continue
+            try:
+                info = os.stat(os.path.join(folder, sub, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                date = datetime.date.fromtimestamp(info.st_mtime).isoformat()
+                found.setdefault(name, {'name': name, 'bytes': info.st_size, 'modified': date})
+    return [found[name] for name in sorted(found)]
+
+
+def database_size(folder, name):
+    """The size of a database file of this name here now, or None."""
+    for sub in ('', 'pdb_seqres'):
+        try:
+            info = os.stat(os.path.join(folder, sub, os.path.basename(name)))
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            return info.st_size
+    return None
+
+
+def software_versions():
+    versions = {'python': '%d.%d.%d' % sys.version_info[:3]}
+    try:
+        from importlib import metadata
+    except ImportError:
+        return versions
+    for package in ('abcfold', 'alphafold3'):
+        try:
+            versions[package] = metadata.version(package)
+        except Exception:
+            pass
+    return versions
+
+
+# ---------------------------------------------------------------- the library
+
+class FeatureSet:
+    def __init__(self, path, info):
+        self.path = path
+        self.key = os.path.basename(path)
+        self.indexed = None
+        config = info.get('config') if isinstance(info.get('config'), dict) else {}
+        environment = info.get('environment') if isinstance(info.get('environment'), dict) else {}
+        # AlphaPulldown's sets were searched in local databases
+        self.search = 'mmseqs2' if config.get('search') == 'mmseqs2' else 'database'
+        self.templates_searched = config.get('templates') is not False
+        self.max_template_date = config.get('maxTemplateDate')
+        self.software = environment.get('software') if isinstance(environment.get('software'), dict) else {}
+        databases = environment.get('databases') if isinstance(environment.get('databases'), list) else []
+        self.databases = [d for d in databases
+                          if isinstance(d, dict) and isinstance(d.get('name'), str) and type(d.get('bytes')) is int]
+
+    def usable(self, search, folder, versions):
+        """Same databases (name and size) as this site's now, and the same
+        AlphaFold 3 where both say which. MMseqs2 results only for a job that
+        asked for MMseqs2."""
+        if self.search == 'mmseqs2':
+            return search == 'mmseqs2'
+        if not self.databases or not folder:
+            return False
+        if any(database_size(folder, d['name']) != d['bytes'] for d in self.databases):
+            return False
+        theirs, mine = self.software.get('alphafold3'), versions.get('alphafold3')
+        return not (theirs and mine and theirs != mine)
+
+    def locked(self, name):
+        """True while a build is writing this protein."""
+        try:
+            fd = os.open(os.path.join(self.path, '.locks', name + '.lock'), os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+
+    def entry(self, digest):
+        """The index entry for a sequence, if it is sound."""
+        try:
+            entry = read_json(os.path.join(self.path, 'index', digest + '.json'), MAX_INDEX_ENTRY)
+            sequence, name = entry['sequence'], entry['file']
+            if sha256(sequence) != digest or name != os.path.basename(name) or not name.endswith(SUFFIX):
+                return None
+            return entry
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def entries(self):
+        if self.indexed is None:
+            self.indexed = list(self.read_entries())
+        return self.indexed
+
+    def read_entries(self):
+        try:
+            names = os.listdir(os.path.join(self.path, 'index'))
+        except OSError:
+            return
+        for name in sorted(names):
+            if re.fullmatch(r'[0-9a-f]{64}\.json', name):
+                entry = self.entry(name[:-5])
+                if entry:
+                    yield entry
+
+    def load(self, entry):
+        """The MSAs of an indexed file, or None (missing, busy or unsound)."""
+        name = entry['file']
+        if self.locked(name[:-len(SUFFIX)]):
+            return None
+        try:
+            return msas_of(protein_of(read_xz_json(os.path.join(self.path, name))), entry['sequence'])
+        except (OSError, ValueError, lzma.LZMAError, TypeError, AttributeError, EOFError) as err:
+            say('%s/%s is not used: %s' % (self.key, name, err))
+            return None
+
+    def index_new_files(self, deadline):
+        """Files built without an index entry (AlphaPulldown's) get one here."""
+        known = {entry['file'] for entry in self.read_entries()}
+        try:
+            names = sorted(os.listdir(self.path))
+        except OSError:
+            return
+        for name in names:
+            if not name.endswith(SUFFIX) or name in known:
+                continue
+            if datetime.datetime.now().timestamp() > deadline:
+                return
+            if self.locked(name[:-len(SUFFIX)]):
+                continue
+            try:
+                sequence = str(protein_of(read_xz_json(os.path.join(self.path, name)))['sequence']).upper()
+                write_index(self.path, sequence, {'file': name})
+            except (OSError, ValueError, KeyError, lzma.LZMAError, TypeError, AttributeError, EOFError):
+                continue
+
+
+def feature_sets(library, search, databases, versions):
+    root = os.path.join(library, 'features')
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    usable = []
+    for name in names:
+        path = os.path.join(root, name)
+        if not is_real_dir(path):
+            continue
+        try:
+            found = FeatureSet(path, read_json(os.path.join(path, 'set.json'), MAX_SET_JSON))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if found.usable(search, databases, versions):
+            usable.append(found)
+    # local-database results first
+    return sorted(usable, key=lambda s: (s.search == 'mmseqs2', s.key))
+
+
+def look_up(sets, sequence, need_templates):
+    """An exact hit, else a longer library protein that holds the sequence."""
+    digest = sha256(sequence)
+    for found in sets:
+        entry = found.entry(digest)
+        if not entry or (need_templates and not has_templates(found, entry)):
+            continue
+        msas = found.load(entry)
+        if msas:
+            return {'source': 'library', 'set': found, 'entry': entry, 'msas': msas}
+    if len(sequence) < MIN_FRAGMENT:
+        return None
+    longer = []
+    for order, found in enumerate(sets):
+        for entry in found.entries():
+            if len(entry['sequence']) > len(sequence) and sequence in entry['sequence']:
+                if not need_templates or has_templates(found, entry):
+                    longer.append((order, len(entry['sequence']), entry['file'], found, entry))
+    for _, _, _, found, entry in sorted(longer, key=lambda item: item[:3]):
+        msas = found.load(entry)
+        if not msas:
+            continue
+        start = entry['sequence'].find(sequence)
+        end = start + len(sequence)
+        return {'source': 'library-fragment', 'set': found, 'entry': entry, 'range': [start + 1, end], 'msas': {
+            'unpairedMsa': slice_a3m(msas['unpairedMsa'], start, end),
+            'pairedMsa': slice_a3m(msas['pairedMsa'], start, end),
+            'templates': slice_templates(msas['templates'], start, end),
+        }}
+    return None
+
+
+def has_templates(found, entry):
+    """Were templates looked for when this entry was made?"""
+    return entry.get('templates', found.templates_searched) is not False
+
+
+# --------------------------------------------------------------- writing back
+
+def make_dir(path):
+    try:
+        os.mkdir(path)
+        os.chmod(path, 0o2775)
+    except FileExistsError:
+        pass
+    if not is_real_dir(path):
+        raise OSError('%s is not a folder' % path)
+
+
+def write_new(folder, name, data):
+    """A new group-readable file, in place only once it is complete. An
+    existing one is kept."""
+    fd_dir = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    temporary = '.%s.%s.tmp' % (name[:60], secrets.token_hex(8))
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o664, dir_fd=fd_dir)
+        try:
+            os.fchmod(fd, 0o664)
+            with os.fdopen(os.dup(fd), 'wb') as handle:
+                handle.write(data)
+        finally:
+            os.close(fd)
+        try:
+            os.stat(name, dir_fd=fd_dir, follow_symlinks=False)
+            os.unlink(temporary, dir_fd=fd_dir)
+        except FileNotFoundError:
+            os.rename(temporary, name, src_dir_fd=fd_dir, dst_dir_fd=fd_dir)
+    except BaseException:
+        try:
+            os.unlink(temporary, dir_fd=fd_dir)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(fd_dir)
+
+
+def write_index(set_path, sequence, extra):
+    folder = os.path.join(set_path, 'index')
+    make_dir(folder)
+    entry = dict({'sha256': sha256(sequence), 'length': len(sequence), 'sequence': sequence}, **extra)
+    write_new(folder, entry['sha256'] + '.json', json.dumps(entry).encode('utf-8'))
+
+
+def write_back(library, search, sequence, msas, templates_searched, ours, versions):
+    """Adds one protein to ABCFold's own set for this kind of search and these
+    databases. Nothing about the user or the job is stored. Returns the key."""
+    databases = ours if search == 'database' else []
+    if search == 'database' and not databases:
+        raise OSError('the database folder holds no recognised database files')
+    identity = json.dumps([search, [(d['name'], d['bytes']) for d in databases], versions.get('alphafold3')])
+    key = 'abcfold_%s_%s' % ('af3db' if search == 'database' else 'mmseqs2', sha256(identity)[:8])
+    make_dir(os.path.join(library, 'features'))
+    path = os.path.join(library, 'features', key)
+    make_dir(path)
+    write_new(path, 'set.json', json.dumps({
+        'schema': 1, 'key': key, 'proteome': None,
+        'config': {'tag': 'abcfold', 'format': 'af3_json', 'search': search, 'maxTemplateDate': None},
+        'createdAt': now(),
+        'environment': {'schema': 1, 'capturedAt': now(), 'software': versions, 'databases': databases,
+                        'fingerprint': sha256(identity)},
+    }, indent=2).encode('utf-8'))
+    name = 'seq_' + sha256(sequence)[:16]
+    protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': msas['unpairedMsa'],
+               'pairedMsa': msas['pairedMsa'], 'templates': msas['templates']}
+    content = {'dialect': 'alphafold3', 'version': 2, 'name': name, 'sequences': [{'protein': protein}],
+               'modelSeeds': [42]}
+    write_new(path, name + SUFFIX, lzma.compress(json.dumps(content).encode('utf-8'), preset=3))
+    write_index(path, sequence, {'file': name + SUFFIX, 'search': search, 'computedAt': now(),
+                                 'templates': bool(templates_searched)})
+    return key
+
+
+# -------------------------------------------------------------------- the job
+
+def load_job(config_path):
+    with open(config_path, encoding='utf-8') as handle:
+        config = json.load(handle)
+    with open(config['input'], encoding='utf-8') as handle:
+        data = json.load(handle)
+    chains = []
+    for entry in data['sequences']:
+        protein = entry.get('protein')
+        if protein:
+            ids = protein['id'] if isinstance(protein['id'], list) else [protein['id']]
+            chains.append({'protein': protein, 'sequence': protein['sequence'].strip().upper(), 'ids': ids})
+    return config, data, chains
+
+
+def save_report(config, report):
+    temporary = config['report'] + '.tmp'
+    with open(temporary, 'w', encoding='utf-8') as handle:
+        json.dump(report, handle, indent=1)
+    os.replace(temporary, config['report'])
+
+
+def chain_record(chain, source, **extra):
+    return dict({'ids': chain['ids'], 'length': len(chain['sequence']), 'sha256': sha256(chain['sequence']),
+                 'source': source}, **extra)
+
+
+def hit_record(chain, hit):
+    found = hit['set']
+    extra = {'set': found.key, 'file': hit['entry']['file'], 'computedWith': found.search,
+             'databases': found.databases, 'software': found.software,
+             'computedAt': hit['entry'].get('computedAt'), 'maxTemplateDate': found.max_template_date}
+    if 'range' in hit:
+        extra['range'] = hit['range']
+    return chain_record(chain, hit['source'], **extra)
+
+
+def provided_msas(given, sequence):
+    """An MSA named by the caller (checked by ABCFold to be the user's own or
+    in the library): a feature file, or a plain A3M."""
+    if given.get('featuresPath'):
+        return msas_of(protein_of(read_xz_json(os.path.realpath(given['featuresPath']))), sequence)
+    text = read_bytes(os.path.realpath(given['unpairedMsaPath']), MAX_TEXT).decode('utf-8')
+    unpaired = check_a3m(text, sequence)
+    if not unpaired:
+        raise ValueError('the file holds no MSA')
+    return {'unpairedMsa': unpaired, 'pairedMsa': '', 'templates': []}
+
+
+def mmseqs_search(config, chains):
+    """MMseqs2 MSAs for the chains the library did not have, with ABCFold's
+    own tool, without predicting anything."""
+    wanted = {'dialect': 'alphafold3', 'version': 2, 'name': 'msa_search', 'modelSeeds': [1],
+              'sequences': [{'protein': {'id': 'Q%d' % number, 'sequence': chain['sequence']}}
+                            for number, chain in enumerate(chains)]}
+    with open('msa_missing.json', 'w', encoding='utf-8') as handle:
+        json.dump(wanted, handle)
+    command = [os.environ.get('ABCFOLD_MMSEQS2MSA', 'mmseqs2msa'),
+               '--input_json', 'msa_missing.json', '--output_json', 'msa_searched.json']
+    if config.get('templates'):
+        command.append('--templates')
+    subprocess.run(command, check=True)
+    with open('msa_searched.json', encoding='utf-8') as handle:
+        searched = json.load(handle)
+    by_sequence = {}
+    for entry in searched['sequences']:
+        protein = entry['protein']
+        sequence = protein['sequence'].upper()
+        by_sequence[sequence] = msas_of(protein, sequence)
+    return [by_sequence[chain['sequence']] for chain in chains]
+
+
+def prepare(config_path):
+    config, data, chains = load_job(config_path)
+    search, templates = config['search'], bool(config.get('templates'))
+    versions = software_versions()
+    ours = database_files(config.get('databases'))
+    report = {'schema': 1, 'search': search, 'templates': templates, 'used': False, 'note': None,
+              'checkedAt': now(), 'software': versions, 'databases': ours, 'chains': []}
+
+    def search_as_usual(note):
+        report['note'] = note
+        report['chains'] = [chain_record(chain, 'computed', computedWith=search) for chain in chains]
+        save_report(config, report)
+        say(note)
+        return 1
+
+    if not chains:
+        return search_as_usual('No protein chain to look up.')
+    provided = config.get('provided') or {}
+    # Only AlphaFold 3 takes templates from the input file.
+    if templates and set(config.get('models') or []) != {'alphafold3'}:
+        return search_as_usual('With templates, the library is only used for AlphaFold 3 alone.')
+
+    sets = []
+    library = config.get('library')
+    if library:
+        deadline = datetime.datetime.now().timestamp() + LAZY_INDEX_SECONDS
+        sets = feature_sets(library, search, config.get('databases'), versions)
+        for found in sets:
+            found.index_new_files(deadline)
+
+    results, missing = {}, []
+    for position, chain in enumerate(chains):
+        given = provided.get(sha256(chain['sequence']))
+        if given:
+            try:
+                msas = provided_msas(given, chain['sequence'])
+                results[position] = (msas, chain_record(
+                    chain, 'provided', file=os.path.basename(given.get('featuresPath') or given['unpairedMsaPath'])))
+                continue
+            except (OSError, ValueError, KeyError, lzma.LZMAError, TypeError, AttributeError, EOFError) as err:
+                say('the MSA given for chain %s is not used: %s' % (chain['ids'][0], err))
+        hit = look_up(sets, chain['sequence'], templates) if sets else None
+        if hit:
+            results[position] = (hit['msas'], hit_record(chain, hit))
+        else:
+            missing.append(position)
+
+    if missing and search != 'mmseqs2':
+        found_some = ' MSAs the library did have for some chains cannot be combined with a local database search.' \
+            if results else ''
+        return search_as_usual('Searching the local databases.' + found_some)
+    if missing:
+        try:
+            searched = mmseqs_search(config, [chains[p] for p in missing])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as err:
+            return search_as_usual('The separate MMseqs2 step failed (%s); searching as usual.' % err)
+        for position, msas in zip(missing, searched):
+            chain = chains[position]
+            record = chain_record(chain, 'computed', computedWith='mmseqs2', computedAt=now())
+            if library:
+                try:
+                    record['writtenTo'] = write_back(library, 'mmseqs2', chain['sequence'], msas, templates, ours, versions)
+                except OSError as err:
+                    say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
+            results[position] = (msas, record)
+
+    for position, chain in enumerate(chains):
+        msas, record = results[position]
+        chain['protein'].update({
+            'unpairedMsa': msas['unpairedMsa'],
+            'pairedMsa': msas['pairedMsa'],
+            'templates': msas['templates'] if templates else [],
+        })
+        report['chains'].append(record)
+        say('chain %s: %s' % (chain['ids'][0], record['source']))
+    with open(config['prepared'], 'w', encoding='utf-8') as handle:
+        json.dump(data, handle)
+    report['used'] = True
+    save_report(config, report)
+    return 0
+
+
+def harvest(config_path):
+    """After a run that searched by itself: AlphaFold 3's data file holds the
+    MSAs it computed."""
+    config, _, chains = load_job(config_path)
+    library = config.get('library')
+    try:
+        with open(config['report'], encoding='utf-8') as handle:
+            report = json.load(handle)
+    except (OSError, ValueError):
+        return 0
+    if not library or report.get('used'):
+        return 0
+    wanted = {}
+    for record, chain in zip(report['chains'], chains):
+        if record['source'] == 'computed' and not record.get('writtenTo'):
+            wanted[chain['sequence']] = record
+    versions = software_versions()
+    ours = database_files(config.get('databases'))
+    pattern = os.path.join(glob.escape(config['outputDir']), 'alphafold3_*', '*_data.json')
+    for path in sorted(glob.glob(pattern)):
+        try:
+            produced = read_json(path, MAX_TEXT)['sequences']
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        for entry in produced:
+            protein = entry.get('protein') if isinstance(entry, dict) else None
+            if not protein:
+                continue
+            sequence = str(protein.get('sequence', '')).upper()
+            record = wanted.get(sequence)
+            if not record:
+                continue
+            try:
+                msas = msas_of(protein, sequence)
+                if not msas['unpairedMsa']:
+                    continue
+                searched_templates = report.get('templates') or bool(msas['templates'])
+                record['writtenTo'] = write_back(library, config['search'], sequence, msas, searched_templates, ours,
+                                                 versions)
+                record['computedAt'] = now()
+                del wanted[sequence]
+            except (OSError, ValueError, TypeError) as err:
+                say('a computed MSA was not written to the library: %s' % err)
+    save_report(config, report)
+    return 0
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] not in ('prepare', 'harvest'):
+        print('usage: msa_library.py prepare|harvest msa_config.json', file=sys.stderr)
+        return 2
+    os.umask(0o002)
+    return prepare(argv[2]) if argv[1] == 'prepare' else harvest(argv[2])
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
