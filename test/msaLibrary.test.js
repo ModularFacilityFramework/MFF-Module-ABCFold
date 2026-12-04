@@ -166,12 +166,12 @@ test('MMseqs2: only the missing chain is searched, and it is there for the next 
     const key = report.chains[1].writtenTo;
     assert.match(key, /^abcfold_mmseqs2_[0-9a-f]{8}$/);
 
-    // the library's new files are group-writable and carry no names
+    // the library's new files are readable, never rewritten, and carry no names
     const set = path.join(world.library, 'features', key);
     const names = (await fs.readdir(set)).sort();
     assert.deepStrictEqual(names, ['index', `seq_${sequenceKey(OTHER).slice(0, 16)}_af3_input.json.xz`, 'set.json']);
-    for (const name of names.slice(1)) assert.strictEqual((await fs.stat(path.join(set, name))).mode & 0o777, 0o664, name);
-    assert.strictEqual((await fs.stat(set)).mode & 0o7777, 0o2775);
+    for (const name of names.slice(1)) assert.strictEqual((await fs.stat(path.join(set, name))).mode & 0o777, 0o644, name);
+    for (const folder of [set, path.join(set, 'index')]) assert.strictEqual((await fs.stat(folder)).mode & 0o7777, 0o3775, folder);
     const stored = execFileSync('xz', ['-dc', path.join(set, names[1])], { encoding: 'utf8' });
     assert.ok(!stored.includes('first'), 'the job name is not stored');
 
@@ -184,6 +184,51 @@ test('MMseqs2: only the missing chain is searched, and it is there for the next 
     // nor does one that wants templates, which were never looked for
     const wants = await job(world, 'wants', [OTHER], { templates: true, mmseqs: false });
     assert.strictEqual(wants.run('prepare').status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
+test('library files are only added: an existing one stays, and templates get their own set', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const script = `import sys; sys.path.insert(0, sys.argv[1])
+import msa_library as m
+m.write_new(sys.argv[2], 'a', b'first'); m.write_new(sys.argv[2], 'a', b'second')`;
+    execFileSync('python3', ['-c', script, path.dirname(HELPER), world.dir], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+    assert.strictEqual(await fs.readFile(path.join(world.dir, 'a'), 'utf8'), 'first');
+    assert.strictEqual((await fs.stat(path.join(world.dir, 'a'))).nlink, 1);
+    assert.ok(!(await fs.readdir(world.dir)).some(name => name.startsWith('.new.')));
+
+    const without = await job(world, 'without', [OTHER]);
+    assert.strictEqual(without.run('prepare').status, 0);
+    const wanting = await job(world, 'wanting', [OTHER], { templates: true });
+    assert.strictEqual(wanting.run('prepare').status, 0);
+    const keys = [];
+    for (const j of [without, wanting]) keys.push((await j.read('msa_sources.json')).chains[0].writtenTo);
+    assert.notStrictEqual(keys[0], keys[1]);
+    const next = await job(world, 'next', [OTHER], { templates: true, mmseqs: false });
+    assert.strictEqual(next.run('prepare').status, 0);
+  } finally {
+    await world.done();
+  }
+});
+
+test('environment.json stands in until set.json has it; hidden files are left alone', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const set = await pulldownSet(world);
+    const info = JSON.parse(await fs.readFile(path.join(set, 'set.json'), 'utf8'));
+    await fs.writeFile(path.join(set, 'set.json'), JSON.stringify({ ...info, environment: null }));
+    const before = await job(world, 'before', [LONG], { search: 'database' });
+    assert.strictEqual(before.run('prepare').status, 1);
+    await fs.writeFile(path.join(set, 'environment.json'), JSON.stringify(info.environment));
+    await xz(path.join(set, '.new.P2_af3_input.json.xz'), featureFile(OTHER));
+    const after = await job(world, 'after', [LONG], { search: 'database' });
+    assert.strictEqual(after.run('prepare').status, 0);
+    assert.strictEqual((await after.read('msa_sources.json')).chains[0].databases[0].name, 'uniref90_2022_05.fa');
+    const hidden = await job(world, 'hidden', [OTHER], { search: 'database' });
+    assert.strictEqual(hidden.run('prepare').status, 1);
   } finally {
     await world.done();
   }
