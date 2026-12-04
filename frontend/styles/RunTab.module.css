@@ -172,6 +172,8 @@
 }
 
 .fieldError {
+  white-space: pre-wrap;
+  word-break: break-word;
   color: var(--danger);
   font-size: 13px;
   margin-top: 8px;

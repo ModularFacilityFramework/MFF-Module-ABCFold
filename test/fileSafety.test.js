@@ -10,6 +10,8 @@ const express = require('express');
 const buildRouter = require('../backend/routes/abcfoldRoutes');
 const { describeFailure } = require('../backend/services/failureReason');
 const { mintDownloadTicket } = require('../backend/services/downloadTickets');
+const { createJobFolder, removeJobFolder, OUTSIDE } = require('../backend/services/jobFiles');
+const { listZipEntries } = require('../backend/services/zipStream');
 
 const SECRET = 'TOP-SECRET-VALUE';
 
@@ -73,7 +75,7 @@ async function setup() {
   const server = await new Promise(resolve => { const s = app.listen(0, () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}/api/abcfold`;
   const done = async () => { server.close(); await fs.rm(dir, { recursive: true, force: true }); };
-  return { dir, secret, root, base, done, one, two };
+  return { dir, secret, root, otherRoot, jobs, base, done, one, two };
 }
 
 function request(method, url) {
@@ -204,6 +206,114 @@ test('a named pipe in a job folder is refused, not waited on', { skip: spawnSync
     execFileSync('mkfifo', [path.join(s.one, 'slurm.err')]);
     assert.match((await describeFailure(s.one, { state: 'FAILED' })).reason, /empty or missing/);
     assert.strictEqual((await download(s.base, 1, 'slurm.err')).status, 404);
+  } finally {
+    await s.done();
+  }
+});
+
+test('a second name for an outside file is not served either', async () => {
+  const s = await setup();
+  try {
+    // what a hard link looks like: an ordinary file with two names
+    await fs.link(path.join(s.secret, '.env'), path.join(s.one, 'output', 'hard'));
+    await refused(download(s.base, 1, 'output/hard'), 'a hard link');
+    const list = JSON.parse((await request('GET', `${s.base}/jobs/1/files`)).body);
+    assert.ok(!list.includes('output/hard'), list.join(', '));
+    const report = await reportTicket(s.base, 1);
+    await refused(request('GET', `${s.base}/jobs/1/report/${report}/hard`), 'a hard link in the report');
+    await fs.link(path.join(s.secret, '.env'), path.join(s.one, 'slurm.err'));
+    const failure = await describeFailure(s.one, { state: 'FAILED' });
+    assert.ok(!failure.reason.includes(SECRET), failure.reason);
+  } finally {
+    await s.done();
+  }
+});
+
+test('names that could be read as a path are left out of the list', async () => {
+  const s = await setup();
+  try {
+    await fs.writeFile(path.join(s.one, '..\\..\\evil'), 'x');
+    await fs.writeFile(path.join(s.one, 'two\nlines'), 'x');
+    const list = JSON.parse((await request('GET', `${s.base}/jobs/1/files`)).body);
+    assert.deepStrictEqual(list, ['output/.plots/p.js', 'output/index.html', 'submit.sh']);
+  } finally {
+    await s.done();
+  }
+});
+
+test('downloads are streamed with their size, large or empty', async () => {
+  const s = await setup();
+  try {
+    const big = 'abcdefgh'.repeat(512 * 1024);
+    await fs.writeFile(path.join(s.one, 'big.cif'), big);
+    await fs.writeFile(path.join(s.one, 'empty'), '');
+    const res = await download(s.base, 1, 'big.cif');
+    assert.strictEqual(res.headers['content-length'], String(big.length));
+    assert.strictEqual(res.headers['content-type'], 'application/octet-stream');
+    assert.strictEqual(res.body, big);
+    const empty = await download(s.base, 1, 'empty');
+    assert.strictEqual(empty.status, 200);
+    assert.strictEqual(empty.body, '');
+  } finally {
+    await s.done();
+  }
+});
+
+test('job.json comes from the saved run parameters, not from the folder', async () => {
+  const s = await setup();
+  try {
+    await fs.writeFile(path.join(s.one, 'job.json'), '{"name":"rewritten by the job"}');
+    // an older job has no saved parameters: its own file is all there is
+    assert.match((await download(s.base, 1, 'job.json')).body, /rewritten/);
+    s.jobs[0].run_params = '{"name":"as submitted"}';
+    assert.strictEqual((await download(s.base, 1, 'job.json')).body, '{"name":"as submitted"}');
+  } finally {
+    await s.done();
+  }
+});
+
+test('removing a job folder never follows a link', async () => {
+  const s = await setup();
+  try {
+    await removeJobFolder(s.one);
+    await assert.rejects(fs.lstat(s.one), { code: 'ENOENT' });
+    // everything its links pointed at is still there
+    assert.strictEqual(await fs.readFile(path.join(s.secret, '.env'), 'utf8'), `${SECRET}\n`);
+    assert.ok((await fs.stat(path.join(s.secret, 'J4', 'output', '.env'))).isFile());
+    // a job folder that is a link: the link goes, not what is behind it
+    await removeJobFolder(path.join(s.root, 'J4'));
+    assert.ok((await fs.stat(path.join(s.secret, 'J4', '.env'))).isFile());
+    await removeJobFolder(path.join(s.root, 'J99'));
+    await removeJobFolder(path.join(s.root, '..', '..', 'nowhere', 'module-ABCFold', 'J1'));
+    // the folder holding the jobs is a link: refused
+    await assert.rejects(removeJobFolder(path.join(s.otherRoot, 'J4')), { code: OUTSIDE });
+    assert.ok((await fs.stat(path.join(s.secret, 'J4', '.env'))).isFile());
+  } finally {
+    await s.done();
+  }
+});
+
+test('a job folder is only ever made as a new, real folder', async () => {
+  const s = await setup();
+  try {
+    const fresh = path.join(s.root, 'J7');
+    await createJobFolder(fresh, [['submit.sh', 'go']]);
+    assert.strictEqual(await fs.readFile(path.join(fresh, 'submit.sh'), 'utf8'), 'go');
+    await assert.rejects(createJobFolder(fresh, [['submit.sh', 'again']]), { code: 'EEXIST' });
+    await assert.rejects(createJobFolder(path.join(s.root, 'J4'), [['submit.sh', 'x']]), { code: 'EEXIST' });
+    await assert.rejects(createJobFolder(path.join(s.otherRoot, 'J8'), [['submit.sh', 'x']]), { code: OUTSIDE });
+    await assert.rejects(createJobFolder(path.join(s.root, 'J9'), [['../escape', 'x']]), { code: OUTSIDE });
+    await assert.rejects(fs.lstat(path.join(s.secret, 'J8')), { code: 'ENOENT' });
+    await assert.rejects(fs.lstat(path.join(s.root, 'escape')), { code: 'ENOENT' });
+  } finally {
+    await s.done();
+  }
+});
+
+test('a folder with more files than the limit is refused', async () => {
+  const s = await setup();
+  try {
+    await assert.rejects(listZipEntries(s.one, '', { maxFiles: 2 }), /too many files/);
   } finally {
     await s.done();
   }
