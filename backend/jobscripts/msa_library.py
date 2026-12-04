@@ -14,15 +14,13 @@ user:
 
 Both keep msa_sources.json up to date: where each chain's MSA came from.
 
-Layout, shared with the AlphaPulldown module. A set is a folder under
-<library>/features/ (AlphaPulldown's; only read here) or
-<library>/abcfold-features/ (ABCFold's own, where jobs write; the server
-creates that folder):
-  <set>/set.json
-  <set>/environment.json           when set.json has none yet
-  <set>/<name>_af3_input.json.xz   one protein each
-  <set>/index/<sha256 of the sequence>.json
-  <set>/.locks/<name>.lock
+One store, shared with the AlphaPulldown module: both read and write it.
+  <library>/features/<set>/set.json
+  <library>/features/<set>/environment.json           when set.json has none yet
+  <library>/features/<set>/<name>_af3_input.json.xz   one protein each
+  <library>/features/<set>/index/<sha256 of the sequence>.json
+  <library>/features/<set>/.locks/<name>.lock
+ABCFold's computed proteins go in sets named abcfold_*.
 
 Other users' jobs write into the library, so everything read from it is data
 of unknown quality: size limits, no links, parsed and checked, never run.
@@ -48,8 +46,6 @@ MAX_SET_JSON = 1 << 20
 MAX_INDEX_ENTRY = 4 << 20
 MAX_COMPRESSED = 200 << 20
 MAX_TEXT = 600 << 20
-SHARED = 'abcfold-features'            # also named in services/msaLibrary.js
-ROOTS = ('features', SHARED)           # in the order they are searched
 DATABASE_PATTERNS = (
     'uniref90_*.fa', 'mgy_clusters_*.fa', 'uniprot_all_*.fa',
     'bfd-first_non_consensus_sequences.fasta', 'pdb_*_mmcif_files.tar',
@@ -366,26 +362,25 @@ class FeatureSet:
             return None
 
 def feature_sets(library, search, databases, versions):
-    """The usable sets: AlphaPulldown's first, then ABCFold's own, and in
-    each the local-database results first."""
+    """The usable sets: local-database results first, and among those
+    AlphaPulldown's before ABCFold's own."""
+    root = os.path.join(library, 'features')
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
     usable = []
-    for order, part in enumerate(ROOTS):
-        root = os.path.join(library, part)
-        try:
-            names = sorted(os.listdir(root))
-        except OSError:
+    for name in names:
+        path = os.path.join(root, name)
+        if not is_real_dir(path):
             continue
-        for name in names:
-            path = os.path.join(root, name)
-            if not is_real_dir(path):
-                continue
-            try:
-                found = FeatureSet(path, read_json(os.path.join(path, 'set.json'), MAX_SET_JSON))
-            except (OSError, ValueError, AttributeError):
-                continue
-            if found.usable(search, databases, versions):
-                usable.append((order, found.search == 'mmseqs2', found.key, found))
-    return [item[3] for item in sorted(usable, key=lambda item: item[:3])]
+        try:
+            found = FeatureSet(path, read_json(os.path.join(path, 'set.json'), MAX_SET_JSON))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if found.usable(search, databases, versions):
+            usable.append(found)
+    return sorted(usable, key=lambda s: (s.search == 'mmseqs2', s.key.startswith('abcfold_'), s.key))
 
 
 def look_up(sets, sequence, need_templates):
@@ -480,7 +475,8 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
     identity = json.dumps([search, [(d['name'], d['bytes']) for d in databases], versions.get('alphafold3'),
                            bool(templates_searched)])
     key = 'abcfold_%s_%s' % ('af3db' if search == 'database' else 'mmseqs2', sha256(identity)[:8])
-    path = os.path.join(library, SHARED, key)
+    make_dir(os.path.join(library, 'features'))
+    path = os.path.join(library, 'features', key)
     make_dir(path)
     write_new(path, 'set.json', json.dumps({
         'schema': 1, 'key': key, 'proteome': None,

@@ -56,8 +56,8 @@ Optional values in core's `.env` (restart the backend after changing them):
 
 With the library set up, a job looks up each protein chain by its exact sequence (or as a piece, at least 30
 residues, of a longer library protein) before anything is searched. This is done inside the job by
-`backend/jobscripts/msa_library.py`. AlphaPulldown's sets under `features/` are only read, and searched first;
-newly computed MSAs are added to sets named `abcfold_*` under `abcfold-features/` in the library (the backend
-creates that folder). It is not used for jobs with a custom template, or with templates and an engine other than
+`backend/jobscripts/msa_library.py`. The store is `features/` in the library, which AlphaPulldown reads and
+writes too; newly computed MSAs are added there in sets named `abcfold_*`, and a finished file is never replaced
+or removed. It is not used for jobs with a custom template, or with templates and an engine other than
 AlphaFold 3. In a job searching local databases, library MSAs are used only when every chain has one. The layout
 is described in that file.
