@@ -1,8 +1,5 @@
-// Every read of a job folder goes through here. The folder is in its owner's
-// workspace and the owner chooses what the job script does, so nothing in it
-// can be trusted: it may hold links to any file the backend can read, and the
-// folder itself may have been swapped for a link. The backend reads with its
-// own rights, so it must never follow one out of the folder.
+// Every read of a job folder goes through here: only ordinary files that really
+// lie inside the folder ABCFold made for the job are used.
 //
 // ABCFold makes <workspace>/module-ABCFold/J<n>. The workspace is core's; the
 // two folders below it must be real folders, not links.

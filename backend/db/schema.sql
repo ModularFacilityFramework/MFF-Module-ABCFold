@@ -13,8 +13,7 @@
 -- One row per user, upserted from the Setup tab. Holds ABCFold's OWN
 -- resource request outright: default_partition/default_cpus_per_task/
 -- default_mem/default_time are this module's own settings for what an
--- ABCFold job actually needs to run (matching a real, known-working
--- reference script for this cluster - a colleague's prot1_abcfold.slurm), not
+-- ABCFold job actually needs to run, not
 -- something dependent on an admin having configured anything on the
 -- Slurm module's side. The GRES request is computed at job-creation time
 -- from the requested GPU count (gpu:<count>), and the partition actually
@@ -37,19 +36,10 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
   -- migrations, ever, and a free-form default is easier to extend later.
   env_manager VARCHAR(20) NOT NULL DEFAULT 'micromamba',
   env_name VARCHAR(255) NOT NULL DEFAULT 'abcfold',
-  -- Matches a real, known-working reference script for this cluster
-  -- (a colleague's prot1_abcfold.slurm).
   default_partition VARCHAR(100) NOT NULL DEFAULT 'gpu',
   default_cpus_per_task INT NOT NULL DEFAULT 8,
   default_mem VARCHAR(20) NOT NULL DEFAULT '64G',
   default_time VARCHAR(20) NOT NULL DEFAULT '24:00:00',
-  -- Real local database on this cluster (full AlphaFold3 bundle:
-  -- uniref90/uniref30/bfd/mgnify/pdb70/pdb_seqres/pdb_mmcif/uniprot/
-  -- params) - an available alternative to --mmseqs2 below, not the
-  -- default; see abcfoldRoutes.js's DEFAULT_SETTINGS for why.
-  default_database_dir VARCHAR(500) NOT NULL DEFAULT '/path/to/genetic_db',
-  -- Matches a colleague's own known-working reference script - real, proven
-  -- working on this cluster.
   default_mmseqs2 TINYINT(1) NOT NULL DEFAULT 1,
   default_templates TINYINT(1) NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -119,6 +109,9 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   input_json LONGTEXT NOT NULL,
   abcfold_command TEXT NOT NULL,
   sbatch_script LONGTEXT NOT NULL,
+  -- 1 when the server built sbatch_script from checked fields. A job queued
+  -- before that was so is not sent: it has to be resubmitted.
+  script_built TINYINT(1) NOT NULL DEFAULT 0,
   -- Why the job failed: the last lines of its slurm.err (or Slurm's own
   -- reason / the submit error when there is none) and Slurm's exit code
   -- (e.g. '1:0', as reported). NULL while nothing has failed.

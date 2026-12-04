@@ -943,12 +943,12 @@ test('projects: write access is checked again when a queued job is sent', opts, 
   } finally { await backend.stop(); }
 });
 
-test('projects: old jobs move into the Project template under a neutral title; old queued ones still run', opts, async () => {
+test('projects: old jobs move into the Project template under a neutral title; queued ones without a project still run', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
   try {
-    const old = "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold', '#!/bin/bash')";
+    const old = "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold', '#!/bin/bash', 1)";
     const dir = n => path.join(tmp, 'ws', 'old', String(n));
     await sql(old, [1, 1, 'secret protein name', 'COMPLETED', null, dir(1)]);
     await sql(old, [1, 2, 'waiting', 'queued', new Date(), dir(2)]);
@@ -958,7 +958,7 @@ test('projects: old jobs move into the Project template under a neutral title; o
     slurm.science.templateMissing = true;
     await backend.ticker.tick();
     assert.deepStrictEqual((await sql('SELECT project_id FROM abcfold_jobs')).map(r => r.project_id), [null, null, null]);
-    assert.strictEqual(byName(await backend.rows(), 'waiting').status, 'SUBMITTED', 'an old queued job still runs');
+    assert.strictEqual(byName(await backend.rows(), 'waiting').status, 'SUBMITTED', 'a queued job without a project still runs');
 
     slurm.science.templateMissing = false;
     await dueNow();
@@ -1030,27 +1030,66 @@ test('projects: a job in a project the user can no longer read is not shown; "ca
   } finally { await backend.stop(); }
 });
 
-test('a file name sent by the browser cannot make a job write outside its folder', opts, async () => {
+test('the script and the input file name are the server\'s own: what a caller sends for them is ignored', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
-  const target = path.join(tmp, 'escaped.json');
+  const sent = { scriptContent: '#!/bin/bash\necho from-the-caller', inputJsonFilename: '../../../../escaped.json' };
+  const scriptOf = async id => (await backend.call(1, 'GET', `/jobs/${id}`)).body;
   try {
-    // from tmp/ws/1/module-ABCFold/J1 up to tmp
-    for (const name of ['../../../../escaped.json', target, 'sub/in.json', '..', 'slurm.err']) {
-      const res = await backend.call(1, 'POST', '/jobs', { ...jobBody('escape'), scriptContent: '#!/bin/bash\necho', inputJsonFilename: name });
-      assert.strictEqual(res.status, 400, `${name}: ${JSON.stringify(res.body)}`);
-    }
-    assert.strictEqual(fsSync.existsSync(target), false);
-    assert.deepStrictEqual(await backend.rows(), []);
-
-    // the same on a resubmit; the preview's own name is still accepted
-    const fine = await backend.call(1, 'POST', '/jobs', { ...jobBody('fine'), scriptContent: '#!/bin/bash\necho', inputJsonFilename: 'fine-1793129625000.input.json' });
-    assert.strictEqual(fine.status, 201, JSON.stringify(fine.body));
+    const made = await backend.call(1, 'POST', '/jobs', { ...jobBody('own'), ...sent });
+    assert.strictEqual(made.status, 201, JSON.stringify(made.body));
     const queued = await backend.call(1, 'POST', '/jobs', jobBody('waits'));
-    const again = await backend.call(1, 'POST', `/jobs/${queued.body.id}/submit`, { ...jobBody('waits'), scriptContent: '#!/bin/bash\necho', inputJsonFilename: '../../../../escaped.json' });
-    assert.strictEqual(again.status, 400);
-    assert.strictEqual(fsSync.existsSync(target), false);
+    const again = await backend.call(1, 'POST', `/jobs/${queued.body.id}/submit`, { ...jobBody('waits'), ...sent });
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    for (const id of [made.body.id, queued.body.id]) {
+      const job = await scriptOf(id);
+      assert.ok(!job.sbatch_script.includes('from-the-caller'), job.sbatch_script);
+      assert.match(job.input_json_filename, /^(own|waits)-\d+\.input\.json$/);
+      assert.ok(job.sbatch_script.includes(job.input_json_filename));
+    }
+    assert.strictEqual(fsSync.existsSync(path.join(tmp, 'escaped.json')), false);
+  } finally {
+    await backend.stop();
+  }
+});
+
+test('a field that is not what a script can take is refused, and nothing is created', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    for (const extra of [{ ligandCcd: 'ATP; id' }, { ligandSmiles: '$(id)\n' }, { ligandChain: 'A B' }, { customTemplatePath: '/etc/hostname' }, { models: ['toString'] }]) {
+      const res = await backend.call(1, 'POST', '/jobs', { ...jobBody('bad'), ...extra });
+      assert.strictEqual(res.status, 400, `${JSON.stringify(extra)}: ${JSON.stringify(res.body)}`);
+    }
+    // no local database set up on this server
+    assert.strictEqual((await backend.call(1, 'POST', '/jobs', { ...jobBody('bad'), mmseqs2: false })).status, 400);
+    for (const bad of [{ env_name: 'x; id' }, { default_partition: 'gpu\n#SBATCH --uid=0' }, { default_mem: '$(id)' }, { default_time: '1 2' }, { slurm_mail_type: 'END\nid' }]) {
+      const res = await backend.call(1, 'PUT', '/settings', bad);
+      assert.strictEqual(res.status, 400, `${JSON.stringify(bad)}: ${JSON.stringify(res.body)}`);
+    }
+    assert.deepStrictEqual(await backend.rows(), []);
+    assert.strictEqual(slurm.submissions.length, 0);
+  } finally {
+    await backend.stop();
+  }
+});
+
+test('a job queued before the server built the scripts is not sent', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = await backend.call(1, 'POST', '/jobs', jobBody('first'));
+    const old = await backend.call(1, 'POST', '/jobs', jobBody('old'));
+    const pool = newPool();
+    await pool.query('UPDATE abcfold_jobs SET script_built = 0 WHERE id = ?', [old.body.id]);
+    await pool.end();
+    slurm.finish(first.body.slurm_job_id, 'COMPLETED');
+    await backend.call(1, 'GET', `/jobs/${first.body.id}/status`);
+    await eventually(async () => statusOf(await listOf(backend, 1), 'old') === 'draft', 'old job refused');
+    assert.strictEqual(slurm.submissions.length, 1);
   } finally {
     await backend.stop();
   }

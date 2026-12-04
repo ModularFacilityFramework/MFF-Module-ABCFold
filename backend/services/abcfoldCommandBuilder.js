@@ -13,19 +13,13 @@
 // flags - a separate concern from the structure-prediction ligands that
 // belong in the input JSON's own `sequences` array (see af3InputBuilder.js).
 //
-// --database vs --mmseqs2: two different, mutually-exclusive MSA methods
-// (confirmed against the real `abcfold --help`) - --mmseqs2 submits
-// sequences to the public ColabFold API (api.colabfold.com) for remote
-// MSA generation; --database points at a local genetic-sequence database
-// for AlphaFold3's own built-in, fully offline MSA generation. This
-// cluster already has a full local database (confirmed present at
-// /path/to/genetic_db - uniref90/uniref30/bfd/mgnify/
-// pdb70/pdb_seqres/pdb_mmcif/uniprot/params) - defaulting to --mmseqs2
-// meant every job depended on reaching a public, third-party API from a
-// compute node for no real reason, and a real job failed exactly this way
-// (DNS resolution to api.colabfold.com failed mid-run). --database only
-// gets pushed when mmseqs2 is off - an explicit mmseqs2 choice always
-// wins, matching abcfold's own mutually-exclusive flag semantics.
+// --database vs --mmseqs2: two mutually exclusive ways to build the alignment.
+// --mmseqs2 sends the sequences to the public ColabFold service; --database
+// points at a local sequence database for AlphaFold 3's own offline search.
+// An explicit mmseqs2 choice wins. The database and the model parameters are
+// site settings (core's configuration), never a user's.
+
+const fields = require('./jobFields');
 
 const MODEL_FLAGS = {
   alphafold3: '-a',
@@ -57,21 +51,20 @@ function buildAbcfoldCommand({
 
   const parts = ['abcfold', inputJsonFilename, outputDir];
   models.forEach(model => {
-    const flag = MODEL_FLAGS[model];
-    if (!flag) throw new Error(`Unknown model: ${model}`);
-    parts.push(flag);
+    if (!Object.prototype.hasOwnProperty.call(MODEL_FLAGS, model)) throw new fields.JobFieldError('Unknown model.');
+    parts.push(MODEL_FLAGS[model]);
   });
   if (mmseqs2) {
     parts.push('--mmseqs2');
-  } else if (databaseDir) {
-    parts.push('--database', databaseDir);
+  } else {
+    parts.push('--database', fields.sitePath(databaseDir, 'The local sequence database'));
   }
   if (templates) parts.push('--templates');
-  if (customTemplatePath) parts.push('--custom_template', customTemplatePath);
-  if (ligandSmiles) parts.push('--ligand_smiles', `"${ligandSmiles}"`);
-  if (ligandCcd) parts.push('--ligand_ccd', ligandCcd);
-  if (ligandChain) parts.push('--ligand_chain', ligandChain);
-  if (modelParamsPath) parts.push('--model_params', modelParamsPath);
+  if (customTemplatePath) parts.push('--custom_template', fields.shellQuote(customTemplatePath));
+  if (ligandSmiles) parts.push('--ligand_smiles', fields.smiles(ligandSmiles));
+  if (ligandCcd) parts.push('--ligand_ccd', fields.ccdCode(ligandCcd));
+  if (ligandChain) parts.push('--ligand_chain', fields.chainId(ligandChain));
+  if (modelParamsPath) parts.push('--model_params', fields.sitePath(modelParamsPath, 'The model parameters folder'));
   if (override) parts.push('--override');
   if (noVisuals) parts.push('--no_visuals');
   // --no_server only skips starting the local web server; the output page

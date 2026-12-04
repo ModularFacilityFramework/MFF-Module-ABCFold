@@ -8,12 +8,7 @@ import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
   { key: 'env_name', label: 'Environment name', type: 'text' },
-  { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' },
-  {
-    key: 'default_database_dir',
-    label: 'Local genetic database directory (for offline MSA generation, no internet needed)',
-    type: 'text'
-  }
+  { key: 'slurm_mail_type', label: 'Mail type (optional, e.g. END,FAIL)', type: 'text' }
 ];
 
 // This module's own resource request - not looked up from anywhere, just
@@ -30,7 +25,7 @@ const RESOURCE_FIELDS = [
 const CHECKBOXES = [
   {
     key: 'default_mmseqs2',
-    label: 'Use MMseqs2 (public ColabFold API - needs internet) instead of the local database above, by default'
+    label: 'Use MMseqs2 (public ColabFold API - needs internet) instead of the local database, by default'
   },
   { key: 'default_templates', label: 'Use templates by default' }
 ];
@@ -40,7 +35,7 @@ const CHECKBOXES = [
 // not throw them away; Save clears it.
 const EDITABLE_FIELDS = [
   'env_manager', 'env_name', 'slurm_mail_type', 'default_partition', 'default_cpus_per_task',
-  'default_mem', 'default_time', 'default_mmseqs2', 'default_database_dir', 'default_templates'
+  'default_mem', 'default_time', 'default_mmseqs2', 'default_templates'
 ];
 
 function SetupTab({ coreApi }) {
@@ -50,11 +45,6 @@ function SetupTab({ coreApi }) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  // Once the user directly edits the preview textarea, the live-refresh
-  // effect below stops overwriting it - otherwise every keystroke in an
-  // unrelated field 400ms later would silently clobber a manual edit.
-  // "Reset to generated preview" is the explicit way back to live-synced.
-  const [previewEdited, setPreviewEdited] = useState(false);
   const [savedDraft, setSavedDraft] = usePageState(
     coreApi, 'setup.draft', null,
     v => v === null || (typeof v === 'object' && v !== null && typeof v.fields === 'object' && v.fields !== null)
@@ -84,10 +74,6 @@ function SetupTab({ coreApi }) {
             delete fields.default_partition;
           }
           loaded = { ...loaded, ...fields };
-          if (savedDraft.previewEdited && typeof savedDraft.sbatchPreview === 'string') {
-            loaded.sbatchPreview = savedDraft.sbatchPreview;
-            setPreviewEdited(true);
-          }
           dirtyRef.current = true;
         }
         setForm(loaded);
@@ -105,18 +91,16 @@ function SetupTab({ coreApi }) {
 
   // Live preview: regenerate the sbatch preview shortly after any editable
   // field changes, without waiting for Save - POST /settings/preview builds
-  // the same response GET/PUT do, but never touches the database. Skipped
-  // entirely once the user has directly edited the preview textarea
-  // (previewEdited) - see its declaration above.
+  // the same response GET/PUT do, but never touches the database.
   useEffect(() => {
-    if (!form || previewEdited) return undefined;
+    if (!form) return undefined;
     const timer = setTimeout(refreshPreview, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    api, previewEdited, form?.env_manager, form?.env_name, form?.slurm_mail_type,
+    api, form?.env_manager, form?.env_name, form?.slurm_mail_type,
     form?.default_partition, form?.default_cpus_per_task, form?.default_mem, form?.default_time,
-    form?.default_mmseqs2, form?.default_database_dir, form?.default_templates
+    form?.default_mmseqs2, form?.default_templates
   ]);
 
   function updateField(key, value) {
@@ -130,9 +114,9 @@ function SetupTab({ coreApi }) {
     if (!form || !dirtyRef.current) return;
     const fields = {};
     for (const key of EDITABLE_FIELDS) fields[key] = form[key];
-    setSavedDraft({ fields, previewEdited, sbatchPreview: previewEdited ? form.sbatchPreview : undefined });
+    setSavedDraft({ fields });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, previewEdited]);
+  }, [form]);
 
   function handleSubmit(e) {
     e.preventDefault();
@@ -297,26 +281,12 @@ function SetupTab({ coreApi }) {
       <h4 className={styles.sectionTitle}>sbatch script preview <Help coreApi={coreApi} page="setup" anchor="setup" label="sbatch script preview" /></h4>
       <p className={styles.hint}>
         Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
-        actual jobs created in the Run tab will differ based on what you enter there. Editable - edit
-        it directly to try out changes; use Reset to go back to what these settings actually generate.
+        actual jobs created in the Run tab will differ based on what you enter there. It cannot be edited.
       </p>
-      {previewEdited && (
-        <button
-          type="button"
-          className={styles.resetButton}
-          onClick={() => { setPreviewEdited(false); refreshPreview(); }}
-        >
-          Reset to generated preview
-        </button>
-      )}
       <textarea
         className={styles.scriptEditor}
         value={form.sbatchPreview ?? ''}
-        onChange={e => {
-          dirtyRef.current = true;
-          setPreviewEdited(true);
-          setForm(f => ({ ...f, sbatchPreview: e.target.value }));
-        }}
+        readOnly
         spellCheck={false}
       />
     </form>

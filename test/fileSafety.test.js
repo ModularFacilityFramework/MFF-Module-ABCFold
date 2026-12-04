@@ -1,8 +1,4 @@
-// Nothing outside a job's own folder may be served through ABCFold. A job's
-// owner chooses what their job script does, so the folder can hold links to
-// any file the backend can read - and the folder itself, or output/, can be
-// swapped for such a link. Also: the report is the job's own HTML, so it must
-// never run with the application's origin.
+// Only a job's own files are served, and its report is sandboxed.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs/promises');
