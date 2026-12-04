@@ -224,6 +224,17 @@ test('what a local database search computed is harvested from AlphaFold 3 and re
   }
 });
 
+test('local databases without AlphaFold 3: nothing is searched, and the record says so', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const j = await job(world, 'noaf3', [OTHER], { search: 'database', models: ['boltz'] });
+    assert.strictEqual(j.run('prepare').status, 1);
+    assert.deepStrictEqual(sources(await j.read('msa_sources.json')), ['none']);
+  } finally {
+    await world.done();
+  }
+});
+
 test('templates asked for with another engine: the library stays out of it', noPython, async () => {
   const world = await makeWorld();
   try {

@@ -38,6 +38,8 @@ export function chainText(chain, dateTime) {
     if (databaseText(chain.databases)) parts.push(`databases ${databaseText(chain.databases)}`);
     if (chain.software && softwareText(chain.software)) parts.push(softwareText(chain.software));
     if (dayMonthYear(chain.maxTemplateDate)) parts.push(`templates up to ${dayMonthYear(chain.maxTemplateDate)}`);
+  } else if (chain.source === 'none') {
+    parts.push('no MSA was searched for in this job');
   } else if (chain.source === 'provided') {
     parts.push(`taken from the file given with the job (${chain.file})`);
   } else {

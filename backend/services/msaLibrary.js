@@ -88,7 +88,7 @@ async function jobFilesFor(configText) {
   return [[HELPER_FILE, await fs.readFile(HELPER_PATH, 'utf8')], [CONFIG_FILE, configText]];
 }
 
-const SOURCES = ['library', 'library-fragment', 'provided', 'computed'];
+const SOURCES = ['library', 'library-fragment', 'provided', 'computed', 'none'];
 const SEARCHES = ['mmseqs2', 'database'];
 const text = (value, max = 200) => (typeof value === 'string' ? value.slice(0, max) : null);
 const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
