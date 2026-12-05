@@ -76,7 +76,7 @@ async function job(world, name, sequences, { search = 'mmseqs2', templates = fal
   }));
   await fs.writeFile(path.join(folder, 'msa_config.json'), JSON.stringify({
     schema: 1, input: 'in.json', prepared: 'in.msa.json', report: 'msa_sources.json', outputDir: 'output',
-    library: world.library, databases: world.databases, search, templates, models, provided
+    library: world.library, databases: world.databases, search, templates, models, provided, templateEnv: 'pulldown'
   }));
   // a stand-in for abcfold's mmseqs2msa; none = the tool fails
   const tool = path.join(folder, 'mmseqs2msa');
@@ -90,8 +90,9 @@ for entry in data['sequences']:
 json.dump(data, open(args[args.index('--output_json') + 1], 'w'))
 open('mmseqs_args', 'w').write(' '.join(args[1:]) + ' ' + ','.join(e['protein']['sequence'] for e in data['sequences']))
 `, { mode: 0o755 });
-  const run = step => spawnSync('python3', [HELPER, step, 'msa_config.json'], {
-    cwd: folder, env: { ...process.env, ABCFOLD_MMSEQS2MSA: tool, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8'
+  const run = (step, more = {}) => spawnSync('python3', [HELPER, step, 'msa_config.json'], {
+    cwd: folder, encoding: 'utf8',
+    env: { ...process.env, MAMBA_EXE: '', CONDA_EXE: '', ABCFOLD_MMSEQS2MSA: tool, PYTHONDONTWRITEBYTECODE: '1', ...more }
   });
   const read = async file => JSON.parse(await fs.readFile(path.join(folder, file), 'utf8'));
   return { folder, run, read };
@@ -329,6 +330,55 @@ test('a PDB update does not stop the MSA being reused; old templates are not han
   }
 });
 
+test('a stored MSA without current templates gets them redone alone', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const set = await pulldownSet(world);
+    // made before the PDB files last changed
+    const earlier = new Date(Date.now() - 86400000);
+    await fs.utimes(path.join(set, 'P1_af3_input.json.xz'), earlier, earlier);
+    await fs.mkdir(path.join(world.databases, 'pdb_seqres'));
+    await fs.writeFile(path.join(world.databases, 'pdb_seqres', 'pdb_seqres.txt'), 'x');
+    // a stand-in for micromamba running the template program
+    const runner = path.join(world.dir, 'micromamba');
+    await fs.writeFile(runner, `#!/usr/bin/env python3
+import json, lzma, sys
+args = sys.argv[1:]
+assert args[:5] == ['run', '-n', 'pulldown', 'python', 'redo_templates.py'], args
+options = dict(a[2:].split('=', 1) for a in args[5:])
+name = open(options['fasta_paths']).readline()[1:].strip()
+path = options['output_dir'] + '/' + name + '_af3_input.json.xz'
+data = json.loads(lzma.open(path).read())
+protein = data['sequences'][0]['protein']
+protein['templates'] = [{'mmcif': 'data_new', 'queryIndices': [0], 'templateIndices': [1]}]
+protein['unpairedMsa'] = '>changed\\n' + protein['sequence'] + '\\n'
+open(path, 'wb').write(lzma.compress(json.dumps(data).encode()))
+open('redo_args', 'w').write(' '.join(args))
+`, { mode: 0o755 });
+    // without a way to run it, the job searches as usual
+    const without = await job(world, 'without', [LONG], { search: 'database', templates: true });
+    assert.strictEqual(without.run('prepare').status, 1);
+
+    const j = await job(world, 'redo', [LONG], { search: 'database', templates: true });
+    const result = j.run('prepare', { MAMBA_EXE: runner });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const protein = (await j.read('in.msa.json')).sequences[0].protein;
+    assert.strictEqual(protein.templates[0].mmcif, 'data_new');
+    // the stored MSA is what is used
+    assert.strictEqual(protein.unpairedMsa, a3m(LONG));
+    assert.match(await fs.readFile(path.join(j.folder, 'redo_args'), 'utf8'), /--max_template_date=2021-09-30 .*--keep_msas=True/);
+    const [chain] = (await j.read('msa_sources.json')).chains;
+    assert.deepStrictEqual([chain.source, chain.templatesRedone], ['library', true]);
+    assert.match(chain.writtenTo, /^abcfold_af3db_/);
+    // the next job needs no search at all
+    const next = await job(world, 'next', [LONG], { search: 'database', templates: true });
+    assert.strictEqual(next.run('prepare').status, 0);
+    assert.strictEqual((await next.read('msa_sources.json')).chains[0].set, chain.writtenTo);
+  } finally {
+    await world.done();
+  }
+});
+
 test('when the separate MMseqs2 step fails, the job searches as usual', noPython, async () => {
   const world = await makeWorld();
   try {
@@ -479,7 +529,8 @@ test('the server: when a job uses the library, and which given files it accepts'
 
     assert.deepStrictEqual(await jobFilesFor(null), []);
     const files = await jobFilesFor('{}');
-    assert.deepStrictEqual(files.map(f => f[0]), ['msa_library.py', 'msa_config.json']);
+    assert.deepStrictEqual(files.map(f => f[0]), ['msa_library.py', 'msa_config.json', 'redo_templates.py']);
+    assert.strictEqual(config.templateEnv, 'alphafold3_alphapulldown');
     assert.strictEqual(files[0][1], await fs.readFile(HELPER, 'utf8'));
   } finally {
     await world.done();

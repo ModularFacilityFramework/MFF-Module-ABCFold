@@ -54,6 +54,8 @@ SEQUENCE_PATTERNS = (
 # recorded besides, though only templates depend on them
 DATABASE_PATTERNS = SEQUENCE_PATTERNS + ('pdb_*_mmcif_files.tar',)
 SEQRES_PATTERNS = ('pdb_seqres*.txt', 'pdb_seqres*.fasta')  # also looked for in pdb_seqres/
+DEFAULT_TEMPLATE_DATE = '2021-09-30'   # AlphaFold 3's own default
+TEMPLATE_SECONDS = 1800
 LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
 TOKEN = re.compile(r'[a-z]*[^a-z]')
 
@@ -589,6 +591,40 @@ def provided_msas(given, sequence):
     return {'unpairedMsa': unpaired, 'pairedMsa': '', 'templates': []}
 
 
+def redo_templates(config, number, sequence, msas, max_date):
+    """The template search alone, for a stored MSA: no MSA is searched. Runs
+    redo_templates.py in the environment that holds AlphaPulldown. The job's
+    own copy of the file is used; nothing in the library is changed here."""
+    runner = os.environ.get('MAMBA_EXE') or os.environ.get('CONDA_EXE')
+    environment, databases = config.get('templateEnv'), config.get('databases')
+    if not (runner and environment and databases):
+        raise OSError('no way to run the template search here')
+    folder = os.path.abspath('templates_redo')
+    os.makedirs(folder, exist_ok=True)
+    name = 'redo_%d' % number
+    path = os.path.join(folder, name + SUFFIX)
+    protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': msas['unpairedMsa'],
+               'pairedMsa': msas['pairedMsa'], 'templates': []}
+    before = lzma.compress(json.dumps({'dialect': 'alphafold3', 'version': 2, 'name': name,
+                                       'sequences': [{'protein': protein}], 'modelSeeds': [42]}).encode('utf-8'),
+                           preset=3)
+    # the program searches everything from scratch when the file is not there
+    with open(path, 'wb') as handle:
+        handle.write(before)
+    fasta = os.path.join(folder, name + '.fasta')
+    with open(fasta, 'w', encoding='utf-8') as handle:
+        handle.write('>%s\n%s\n' % (name, sequence))
+    subprocess.run([
+        runner, 'run', '-n', environment, 'python', 'redo_templates.py', '--data_pipeline=alphafold3',
+        '--fasta_paths=' + fasta, '--output_dir=' + folder, '--data_dir=' + databases,
+        '--max_template_date=' + max_date, '--compress_features=True', '--seq_index=1',
+        '--pdb_seqres_database_path=' + os.path.join(databases, 'pdb_seqres', 'pdb_seqres.txt'),
+        '--skip_existing=True', '--keep_msas=True'], check=True, timeout=TEMPLATE_SECONDS)
+    if read_bytes(path, MAX_COMPRESSED) == before:
+        raise ValueError('the template search left the file unchanged')
+    return msas_of(protein_of(read_xz_json(path)), sequence)['templates']
+
+
 def mmseqs_search(config, chains):
     """MMseqs2 MSAs for the chains the library did not have, with ABCFold's
     own tool, without predicting anything."""
@@ -658,8 +694,30 @@ def prepare(config_path):
         hit = look_up(sets, chain['sequence'], templates) if sets else None
         if hit:
             results[position] = (hit['msas'], hit_record(chain, hit))
-        else:
-            missing.append(position)
+            continue
+        # a stored MSA without current templates: search for those alone
+        hit = look_up(sets, chain['sequence'], False) if sets and templates and search == 'database' else None
+        if hit:
+            max_date = str(hit['set'].max_template_date or '')
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', max_date):
+                max_date = DEFAULT_TEMPLATE_DATE
+            try:
+                msas = dict(hit['msas'], templates=redo_templates(
+                    config, position, chain['sequence'], hit['msas'], max_date))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, lzma.LZMAError,
+                    subprocess.SubprocessError) as err:
+                say('templates for chain %s could not be redone: %s' % (chain['ids'][0], err))
+            else:
+                record = dict(hit_record(chain, hit), templatesRedone=True, maxTemplateDate=max_date)
+                if hit['source'] == 'library':
+                    try:
+                        record['writtenTo'] = write_back(library, 'database', chain['sequence'], msas, True, ours,
+                                                         versions, templates_since(config.get('databases')))
+                    except OSError as err:
+                        say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
+                results[position] = (msas, record)
+                continue
+        missing.append(position)
 
     if missing and search != 'mmseqs2':
         found_some = ' MSAs the library did have for some chains cannot be combined with a local database search.' \
