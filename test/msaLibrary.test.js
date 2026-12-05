@@ -286,7 +286,7 @@ print(json.dumps([m.msa_fingerprint('database', files, {'alphafold3': '3.0.1'}),
       { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8' }));
     const sha = value => require('crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
     assert.strictEqual(local, sha({ search: 'database', alphafold3: '3.0.1',
-      databases: [['pdb_seqres.txt', 7], ['pdb_seqres.txt', 9], ['uniref90_2022_05.fa', 100]] }));
+      databases: [['uniref90_2022_05.fa', 100]] }));
     assert.strictEqual(remote, sha({ search: 'mmseqs2', alphafold3: null, databases: [] }));
 
     const j = await job(world, 'stored', [OTHER]);
@@ -294,6 +294,36 @@ print(json.dumps([m.msa_fingerprint('database', files, {'alphafold3': '3.0.1'}),
     const key = (await j.read('msa_sources.json')).chains[0].writtenTo;
     const info = JSON.parse(await fs.readFile(path.join(world.library, 'features', key, 'set.json'), 'utf8'));
     assert.match(info.environment.msaFingerprint, /^[0-9a-f]{64}$/);
+    assert.strictEqual(info.environment.msaFingerprintRule, 2);
+  } finally {
+    await world.done();
+  }
+});
+
+test('a PDB update does not stop the MSA being reused; old templates are not handed on', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const set = await pulldownSet(world);
+    const info = JSON.parse(await fs.readFile(path.join(set, 'set.json'), 'utf8'));
+    // made with other PDB files than the ones here now
+    info.environment.databases.push({ name: 'pdb_seqres.txt', bytes: 5 }, { name: 'pdb_2022_09_28_mmcif_files.tar', bytes: 6 });
+    await fs.writeFile(path.join(set, 'set.json'), JSON.stringify(info));
+    const feature = path.join(set, 'P1_af3_input.json.xz');
+    const earlier = new Date(Date.now() - 86400000);
+    await fs.utimes(feature, earlier, earlier);
+    await fs.mkdir(path.join(world.databases, 'pdb_seqres'));
+    await fs.writeFile(path.join(world.databases, 'pdb_seqres', 'pdb_seqres.txt'), 'x'.repeat(8));
+    const bare = await job(world, 'bare', [LONG], { search: 'database' });
+    assert.strictEqual(bare.run('prepare').status, 0);
+    assert.deepStrictEqual((await bare.read('in.msa.json')).sequences[0].protein.templates, []);
+    const wanting = await job(world, 'wanting', [LONG], { search: 'database', templates: true });
+    assert.strictEqual(wanting.run('prepare').status, 1);
+    // templates made after the PDB files changed are used
+    const later = new Date(Date.now() + 86400000);
+    await fs.utimes(feature, later, later);
+    const fresh = await job(world, 'fresh', [LONG], { search: 'database', templates: true });
+    assert.strictEqual(fresh.run('prepare').status, 0);
+    assert.strictEqual((await fresh.read('in.msa.json')).sequences[0].protein.templates.length, 1);
   } finally {
     await world.done();
   }
