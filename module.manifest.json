@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.123",
+  "version": "0.1.124",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -30,6 +30,12 @@
   "requires": [
     "slurm",
     "science"
+  ],
+  "optionalCalls": [
+    {
+      "module": "alphapulldown",
+      "page": "databases"
+    }
   ],
   "actsAsUsers": true,
   "config": [
