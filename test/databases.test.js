@@ -44,6 +44,13 @@ test('each request goes to the same route of AlphaPulldown, as the caller', asyn
   }
 });
 
+test('core is told which page gives the call to AlphaPulldown', () => {
+  const manifest = require('../module.manifest.json');
+  assert.deepStrictEqual(manifest.optionalCalls, [{ module: 'alphapulldown', page: 'databases' }]);
+  assert.ok(manifest.pages.some(p => p.key === 'databases' && !p.openByDefault));
+  assert.ok(!manifest.requires.includes('alphapulldown'));
+});
+
 test('a badly formed id, or no page right, never reaches AlphaPulldown', async () => {
   const s = await server(() => ({ ok: true, status: 200, data: {} }));
   const closed = await server(() => ({ ok: true, status: 200, data: {} }), { allowed: false });
@@ -62,7 +69,8 @@ test('a badly formed id, or no page right, never reaches AlphaPulldown', async (
 test('refusals and a missing AlphaPulldown are said plainly', async () => {
   const cases = [
     [{ ok: false, status: 0, data: null, error: 'x' }, 503, /did not answer/],
-    [{ ok: false, status: 404, data: { message: 'Not found' }, error: 'Not found' }, 404, /your own access/],
+    [{ ok: false, status: 0, data: null, error: 'x', notInstalled: true }, 503, /not installed/],
+    [{ ok: false, status: 404, data: { message: 'Not found' }, error: 'Not found' }, 404, /current version/],
     [{ ok: false, status: 409, data: { error: 'An update is already running.' }, error: 'x' }, 409, /already running/],
     [{ ok: false, status: 403, data: null, error: 'Refused' }, 403, /Refused/]
   ];

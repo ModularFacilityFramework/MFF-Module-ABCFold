@@ -59,8 +59,8 @@ Optional values in core's `.env` (restart the backend after changing them):
 
 Shows AlphaPulldown's list of genetic databases and passes Update, Check, Stop and Resume on to it
 (`backend/routes/databaseRoutes.js`); AlphaPulldown owns the databases and the updater. A user needs the ABCFold
-page "Genetic databases" (closed until granted: developers and administrators) and their own access to
-AlphaPulldown and its databases page.
+page "Genetic databases" (closed until granted: developers and administrators). With core v0.1.316 or later that
+is enough (`optionalCalls` in the manifest); on an older core they also need their own access to AlphaPulldown.
 
 ## Shared MSA library
 

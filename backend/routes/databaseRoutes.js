@@ -1,8 +1,9 @@
 // The genetic databases panel. The AlphaPulldown module owns the databases and
 // their updater; these routes only pass the caller's request on to it, as that
-// caller. ABCFold cannot list it in "requires" (it requires ABCFold), so core
-// gives this call the user's own access: their grant on AlphaPulldown and its
-// checks apply, after ABCFold's own page right "databases".
+// caller. ABCFold cannot list it in "requires" (it requires ABCFold), so the
+// manifest names it in "optionalCalls" for the page "databases": from core
+// v0.1.316, holding that page is enough. On an older core the user also needs
+// their own access to AlphaPulldown.
 const express = require('express');
 
 const TARGET = 'alphapulldown';
@@ -10,7 +11,8 @@ const DATABASE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const JOB_ID = /^[0-9]{1,12}$/;
 
 const NOT_RUNNING = 'The genetic databases are managed by the AlphaPulldown module, which did not answer. It must be installed and running.';
-const NO_ACCESS = 'Not available: this needs a current version of the AlphaPulldown module, and your own access to it.';
+const NO_ACCESS = 'Not available: this needs a current version of the AlphaPulldown module and of core.';
+const NOT_INSTALLED = 'The genetic databases are managed by the AlphaPulldown module, which is not installed or not active.';
 
 function buildDatabaseRouter(coreApi) {
   const router = express.Router();
@@ -23,6 +25,7 @@ function buildDatabaseRouter(coreApi) {
     try {
       const result = await coreApi.callModule(req.headers.authorization, TARGET, method, pathFor(id), { timeoutMs: 30000 });
       if (result.ok) return res.status(result.status).json(result.data);
+      if (result.notInstalled) return res.status(503).json({ error: NOT_INSTALLED });
       if (!result.status) return res.status(503).json({ error: NOT_RUNNING });
       const said = result.data && typeof result.data.error === 'string' ? result.data.error : null;
       return res.status(result.status).json({ error: said || (result.status === 404 ? NO_ACCESS : result.error) });
