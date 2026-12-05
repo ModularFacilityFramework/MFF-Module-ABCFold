@@ -1,0 +1,112 @@
+/* Colours come from core's theme variables, never hex (ui guide). */
+
+.muted {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.warning {
+  border: 1px solid var(--status-warn);
+  border-left-width: 4px;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-alt);
+  padding: 12px;
+  margin: 8px 0;
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.card progress {
+  width: 100%;
+}
+
+.log {
+  max-height: 240px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 8px;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th {
+  background: var(--surface-alt);
+  text-align: left;
+  padding: 8px;
+}
+
+.table td {
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  vertical-align: top;
+}
+
+.table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+.chip {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--on-chrome);
+}
+
+.ok { background: var(--status-ok); }
+.warn { background: var(--status-warn); }
+.danger { background: var(--status-danger); }
+.info { background: var(--info); }
+
+.button {
+  padding: 4px 10px;
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: normal;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: var(--surface-hover);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}

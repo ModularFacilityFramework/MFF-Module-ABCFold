@@ -19,13 +19,15 @@ import { Help } from '../help';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
 import ResultsTab from './ResultsTab';
+import DatabasesTab from './DatabasesTab';
 import manifest from '../../module.manifest.json';
 import styles from '../styles/ABCFoldTab.module.css';
 
 const TABS = [
   { key: 'setup', label: 'Setup', component: SetupTab },
   { key: 'run', label: 'Run', component: RunTab },
-  { key: 'results', label: 'Results', component: ResultsTab }
+  { key: 'results', label: 'Results', component: ResultsTab },
+  { key: 'databases', label: 'Genetic databases', component: DatabasesTab }
 ];
 
 function ABCFoldTab({ coreApi }) {
