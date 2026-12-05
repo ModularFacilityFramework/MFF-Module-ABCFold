@@ -46,10 +46,13 @@ MAX_SET_JSON = 1 << 20
 MAX_INDEX_ENTRY = 4 << 20
 MAX_COMPRESSED = 200 << 20
 MAX_TEXT = 600 << 20
-DATABASE_PATTERNS = (
+# the databases an MSA depends on; the version fingerprint holds these only
+SEQUENCE_PATTERNS = (
     'uniref90_*.fa', 'mgy_clusters_*.fa', 'uniprot_all_*.fa',
-    'bfd-first_non_consensus_sequences.fasta', 'pdb_*_mmcif_files.tar',
+    'bfd-first_non_consensus_sequences.fasta',
 )
+# recorded besides, though only templates depend on them
+DATABASE_PATTERNS = SEQUENCE_PATTERNS + ('pdb_*_mmcif_files.tar',)
 SEQRES_PATTERNS = ('pdb_seqres*.txt', 'pdb_seqres*.fasta')  # also looked for in pdb_seqres/
 LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
 TOKEN = re.compile(r'[a-z]*[^a-z]')
@@ -242,6 +245,22 @@ def database_files(folder):
     return sorted(found, key=lambda d: (d['name'], d['bytes']))
 
 
+def is_sequence_database(name):
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SEQUENCE_PATTERNS)
+
+
+def templates_since(folder):
+    """When the PDB files here last changed; templates older than this are
+    old. None when there are none to judge by."""
+    times = []
+    for parts, field in ((('pdb_seqres', 'pdb_seqres.txt'), 'st_ctime'), (('pdb_mmcif', 'mmcif_files'), 'st_mtime')):
+        try:
+            times.append(getattr(os.stat(os.path.join(folder, *parts)), field))
+        except (OSError, TypeError):
+            pass
+    return max(times) if times else None
+
+
 def has_database(folder, name, size):
     """Is there a database file of this name and size here now?"""
     for sub in ('', 'pdb_seqres'):
@@ -255,9 +274,11 @@ def has_database(folder, name, size):
 
 
 def msa_fingerprint(search, databases, versions):
-    """The version fingerprint shared with the AlphaPulldown module."""
+    """The version fingerprint shared with the AlphaPulldown module (rule 2:
+    sequence databases and software only)."""
     value = {'search': search, 'alphafold3': versions.get('alphafold3'),
-             'databases': [[d['name'], d['bytes']] for d in databases] if search == 'database' else []}
+             'databases': [[d['name'], d['bytes']] for d in databases if is_sequence_database(d['name'])]
+             if search == 'database' else []}
     return sha256(json.dumps(value, separators=(',', ':'), ensure_ascii=False))
 
 
@@ -282,6 +303,7 @@ class FeatureSet:
         self.path = path
         self.key = os.path.basename(path)
         self.indexed = None
+        self.templates_since = None
         config = info.get('config') if isinstance(info.get('config'), dict) else {}
         environment = info.get('environment')
         if not isinstance(environment, dict):
@@ -302,15 +324,18 @@ class FeatureSet:
                           if isinstance(d, dict) and isinstance(d.get('name'), str) and type(d.get('bytes')) is int]
 
     def usable(self, search, folder, versions):
-        """Same databases (name and size) as this site's now, and the same
-        AlphaFold 3 where both say which. MMseqs2 results only for a job that
-        asked for MMseqs2."""
+        """Same sequence databases (name and size) as this site's now, and the
+        same AlphaFold 3 where both say which. MMseqs2 results only for a job
+        that asked for MMseqs2. The PDB files never count here."""
         if self.search == 'mmseqs2':
             return search == 'mmseqs2'
-        if not self.databases or not folder:
+        if not folder:
             return False
-        if not all(has_database(folder, d['name'], d['bytes']) for d in self.databases):
+        sequences = [d for d in self.databases if is_sequence_database(d['name'])]
+        if not sequences or not all(has_database(folder, d['name'], d['bytes']) for d in sequences):
             return False
+        # local template searches go out of date when the PDB files change
+        self.templates_since = templates_since(folder)
         theirs, mine = self.software.get('alphafold3'), versions.get('alphafold3')
         return not (theirs and mine and theirs != mine)
 
@@ -424,8 +449,16 @@ def look_up(sets, sequence, need_templates):
 
 
 def has_templates(found, entry):
-    """Were templates looked for when this entry was made?"""
-    return entry.get('templates', found.templates_searched) is not False
+    """Were templates looked for when this entry was made, and are they still
+    from the PDB files that are here now?"""
+    if entry.get('templates', found.templates_searched) is False:
+        return False
+    if found.templates_since is None:
+        return True
+    try:
+        return os.lstat(os.path.join(found.path, entry['file'])).st_mtime >= found.templates_since
+    except OSError:
+        return False
 
 
 # --------------------------------------------------------------- writing back
@@ -473,7 +506,7 @@ def write_index(set_path, sequence, extra):
     write_new(folder, entry['sha256'] + '.json', json.dumps(entry).encode('utf-8'))
 
 
-def write_back(library, search, sequence, msas, templates_searched, ours, versions):
+def write_back(library, search, sequence, msas, templates_searched, ours, versions, pdb_changed=None):
     """Adds one protein to ABCFold's own set for this kind of search and these
     databases. Nothing about the user or the job is stored. Returns the key."""
     databases = ours if search == 'database' else []
@@ -481,7 +514,9 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
         raise OSError('the database folder holds no recognised database files')
     # with and without a template search apart: an entry is never replaced
     identity = json.dumps([search, [(d['name'], d['bytes']) for d in databases], versions.get('alphafold3'),
-                           bool(templates_searched)])
+                           bool(templates_searched),
+                           # templates from newer PDB files get a set of their own
+                           int(pdb_changed) if templates_searched and search == 'database' and pdb_changed else None])
     key = 'abcfold_%s_%s' % ('af3db' if search == 'database' else 'mmseqs2', sha256(identity)[:8])
     make_dir(os.path.join(library, 'features'))
     path = os.path.join(library, 'features', key)
@@ -491,7 +526,7 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
         'config': {'tag': 'abcfold', 'format': 'af3_json', 'search': search, 'maxTemplateDate': None},
         'createdAt': now(),
         'environment': {'schema': 1, 'capturedAt': now(), 'software': versions, 'databases': databases,
-                        'msaFingerprint': msa_fingerprint(search, databases, versions)},
+                        'msaFingerprint': msa_fingerprint(search, databases, versions), 'msaFingerprintRule': 2},
     }, indent=2).encode('utf-8'))
     name = 'seq_' + sha256(sequence)[:16]
     protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': msas['unpairedMsa'],
@@ -701,7 +736,7 @@ def harvest(config_path):
                     continue
                 searched_templates = report.get('templates') or bool(msas['templates'])
                 record['writtenTo'] = write_back(library, config['search'], sequence, msas, searched_templates, ours,
-                                                 versions)
+                                                 versions, templates_since(config.get('databases')))
                 record['computedAt'] = now()
                 del wanted[sequence]
             except (OSError, ValueError, TypeError) as err:
