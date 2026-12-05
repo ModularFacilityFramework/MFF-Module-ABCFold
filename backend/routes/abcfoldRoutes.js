@@ -1110,6 +1110,15 @@ module.exports = function buildRouter(coreApi) {
   // the application's own address. REPORT_HEADERS keeps it away from the
   // application: see the comment there.
   router.get('/jobs/:id/report/:ticket/*splat', async (req, res) => {
+    // Two headers the application sets on everything make the browser refuse
+    // the report's own pages ("refused to connect"), because the sandboxed
+    // report has no origin: the opener policy blocks the new tabs it opens
+    // (PAE plots, models; ERR_BLOCKED_BY_RESPONSE), and "same origin only"
+    // framing blocks its pLDDT plot. Refusals lose them too, so that they can
+    // be read. The link needs its secret ticket, and what it shows stays
+    // sandboxed wherever it is opened.
+    res.removeHeader('Cross-Origin-Opener-Policy');
+    res.removeHeader('X-Frame-Options');
     if (!checkReportTicket(req.params.ticket, req.params.id)) {
       return res.status(401).json({ error: 'Report link expired - reopen the Report tab' });
     }
@@ -1144,11 +1153,6 @@ module.exports = function buildRouter(coreApi) {
     Object.entries(REPORT_HEADERS).forEach(([name, value]) => res.setHeader(name, value));
     // Whatever the application allows signed-in requests does not apply here.
     res.removeHeader('Access-Control-Allow-Credentials');
-    // ABCFold's page shows its pLDDT plot in a frame of its own. The sandboxed
-    // report has no origin, so the application's "same origin only" would make
-    // the browser refuse that frame ("refused to connect"). The link needs its
-    // secret ticket, and what it shows stays sandboxed wherever it is framed.
-    res.removeHeader('X-Frame-Options');
     res.type(path.extname(segments[segments.length - 1]) || 'application/octet-stream');
     res.setHeader('Content-Length', stat.size);
     if (req.method === 'HEAD' || stat.size === 0) {
