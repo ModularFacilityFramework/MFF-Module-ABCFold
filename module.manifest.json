@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.120",
+  "version": "0.1.121",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -40,6 +40,14 @@
     {
       "key": "LIBRARY_DIR",
       "description": "Shared MSA library folder, the same one AlphaPulldown uses."
+    },
+    {
+      "key": "MAMBA_EXE",
+      "description": "Optional: absolute path of the micromamba program used by job scripts."
+    },
+    {
+      "key": "MAMBA_ROOT_PREFIX",
+      "description": "Optional: absolute path of the micromamba root folder used by job scripts."
     }
   ],
   "publicRoutes": [
