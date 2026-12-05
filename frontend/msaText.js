@@ -37,7 +37,13 @@ export function chainText(chain, dateTime) {
     parts.push(`made with ${SEARCH[chain.computedWith] || 'an unrecorded search'}${when ? ` on ${when}` : ''}`);
     if (databaseText(chain.databases)) parts.push(`databases ${databaseText(chain.databases)}`);
     if (chain.software && softwareText(chain.software)) parts.push(softwareText(chain.software));
-    if (dayMonthYear(chain.maxTemplateDate)) parts.push(`templates up to ${dayMonthYear(chain.maxTemplateDate)}`);
+    const upTo = dayMonthYear(chain.maxTemplateDate);
+    if (chain.templatesRedone) {
+      parts.push(`templates searched again by this job${upTo ? `, up to ${upTo}` : ''}`);
+      if (chain.writtenTo) parts.push(`added to the shared MSA library (set ${chain.writtenTo})`);
+    } else if (upTo) {
+      parts.push(`templates up to ${upTo}`);
+    }
   } else if (chain.source === 'none') {
     parts.push('no MSA was searched for in this job');
   } else if (chain.source === 'provided') {

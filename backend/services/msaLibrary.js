@@ -12,6 +12,11 @@ const HELPER_FILE = 'msa_library.py';
 const CONFIG_FILE = 'msa_config.json';
 const REPORT_FILE = 'msa_sources.json';
 const HELPER_PATH = path.join(__dirname, '..', 'jobscripts', HELPER_FILE);
+// Redoes templates alone, in the environment that holds AlphaPulldown.
+const TEMPLATE_FILE = 'redo_templates.py';
+const TEMPLATE_PATH = path.join(__dirname, '..', 'jobscripts', TEMPLATE_FILE);
+const DEFAULT_TEMPLATE_ENV = 'alphafold3_alphapulldown';
+const ENV_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const MAX_REPORT_BYTES = 2 * 1024 * 1024;
 
 // A caller may name a per-chain MSA: a feature file or a plain A3M.
@@ -77,6 +82,7 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates
     databases: absolute(site.DATABASE_DIR),
     search: mmseqs2 ? 'mmseqs2' : 'database',
     templates: !!templates,
+    templateEnv: ENV_NAME.test(site.TEMPLATE_ENV || '') ? site.TEMPLATE_ENV : DEFAULT_TEMPLATE_ENV,
     models,
     provided
   };
@@ -85,7 +91,8 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates
 // The files a job using the library gets besides its own.
 async function jobFilesFor(configText) {
   if (!configText) return [];
-  return [[HELPER_FILE, await fs.readFile(HELPER_PATH, 'utf8')], [CONFIG_FILE, configText]];
+  return [[HELPER_FILE, await fs.readFile(HELPER_PATH, 'utf8')], [CONFIG_FILE, configText],
+    [TEMPLATE_FILE, await fs.readFile(TEMPLATE_PATH, 'utf8')]];
 }
 
 const SOURCES = ['library', 'library-fragment', 'provided', 'computed', 'none'];
@@ -125,6 +132,7 @@ function cleanReport(raw) {
       computedAt: text(chain.computedAt, 40),
       maxTemplateDate: text(chain.maxTemplateDate, 10),
       writtenTo: text(chain.writtenTo),
+      templatesRedone: chain.templatesRedone === true,
       databases: databases(chain.databases),
       software: software(chain.software)
     }))

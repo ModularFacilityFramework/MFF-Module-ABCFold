@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.124",
+  "version": "0.1.125",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -50,6 +50,10 @@
     {
       "key": "LIBRARY_DIR",
       "description": "Shared MSA library folder, the same one AlphaPulldown uses."
+    },
+    {
+      "key": "TEMPLATE_ENV",
+      "description": "Optional: environment holding AlphaPulldown, used to redo templates alone. Default alphafold3_alphapulldown."
     },
     {
       "key": "MAMBA_EXE",
