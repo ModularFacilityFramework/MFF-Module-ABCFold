@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.121",
+  "version": "0.1.122",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -19,6 +19,10 @@
       "key": "results",
       "label": "Results",
       "openByDefault": true
+    },
+    {
+      "key": "databases",
+      "label": "Genetic databases"
     }
   ],
   "backendEntry": "backend/index.js",

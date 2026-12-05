@@ -55,6 +55,13 @@ Optional values in core's `.env` (restart the backend after changing them):
   Folder permissions: see the internal notes. Sets made with local databases are only used when
   `MODULE_ABCFOLD_DATABASE_DIR` holds database files of the same names and sizes.
 
+## Genetic databases tab
+
+Shows AlphaPulldown's list of genetic databases and passes Update, Check, Stop and Resume on to it
+(`backend/routes/databaseRoutes.js`); AlphaPulldown owns the databases and the updater. A user needs the ABCFold
+page "Genetic databases" (closed until granted: developers and administrators) and their own access to
+AlphaPulldown and its databases page.
+
 ## Shared MSA library
 
 With the library set up, a job looks up each protein chain by its exact sequence (or as a piece, at least 30
