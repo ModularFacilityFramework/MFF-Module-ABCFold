@@ -1144,6 +1144,11 @@ module.exports = function buildRouter(coreApi) {
     Object.entries(REPORT_HEADERS).forEach(([name, value]) => res.setHeader(name, value));
     // Whatever the application allows signed-in requests does not apply here.
     res.removeHeader('Access-Control-Allow-Credentials');
+    // ABCFold's page shows its pLDDT plot in a frame of its own. The sandboxed
+    // report has no origin, so the application's "same origin only" would make
+    // the browser refuse that frame ("refused to connect"). The link needs its
+    // secret ticket, and what it shows stays sandboxed wherever it is framed.
+    res.removeHeader('X-Frame-Options');
     res.type(path.extname(segments[segments.length - 1]) || 'application/octet-stream');
     res.setHeader('Content-Length', stat.size);
     if (req.method === 'HEAD' || stat.size === 0) {
