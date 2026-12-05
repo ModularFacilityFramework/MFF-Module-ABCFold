@@ -14,6 +14,7 @@ const { zipStream, listZipEntries } = require('../services/zipStream');
 const { realJobDir, removeJobFolder, openJobFile, OUTSIDE } = require('../services/jobFiles');
 const fields = require('../services/jobFields');
 const { jobMsaConfig, readReport, cleanReport } = require('../services/msaLibrary');
+const { adaptReportPage, LARGEST_ADAPTED_PAGE } = require('../services/reportPages');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
@@ -1153,7 +1154,21 @@ module.exports = function buildRouter(coreApi) {
     Object.entries(REPORT_HEADERS).forEach(([name, value]) => res.setHeader(name, value));
     // Whatever the application allows signed-in requests does not apply here.
     res.removeHeader('Access-Control-Allow-Credentials');
-    res.type(path.extname(segments[segments.length - 1]) || 'application/octet-stream');
+    const extension = path.extname(segments[segments.length - 1]);
+    res.type(extension || 'application/octet-stream');
+    // PAE pages need one change to run in the sandbox: see reportPages.js.
+    if (extension.toLowerCase() === '.html' && stat.size <= LARGEST_ADAPTED_PAGE) {
+      let page;
+      try {
+        page = adaptReportPage(await handle.readFile());
+      } catch (err) {
+        return res.status(500).json({ error: 'Failed to read report file', message: err.message });
+      } finally {
+        await handle.close();
+      }
+      res.setHeader('Content-Length', page.length);
+      return res.end(req.method === 'HEAD' ? undefined : page);
+    }
     res.setHeader('Content-Length', stat.size);
     if (req.method === 'HEAD' || stat.size === 0) {
       await handle.close();

@@ -200,6 +200,27 @@ test('the report page is sandboxed: it never gets the application\'s origin', as
   }
 });
 
+test('a PAE page is sent adapted to the sandbox, with its true length', async () => {
+  const s = await setup();
+  try {
+    const file = path.join(s.one, 'output', '.plots', 'm_pae_plot.html');
+    const page = '<script defer src=".pae_viewer/standalone/js/setup.js"></script>';
+    await fs.writeFile(file, page);
+    const ticket = await reportTicket(s.base, 1);
+    const url = `${s.base}/jobs/1/report/${ticket}/.plots/m_pae_plot.html`;
+    const res = await request('GET', url);
+    assert.strictEqual(res.body, page.replace('<script', '<script crossorigin="anonymous"'));
+    assert.strictEqual(Number(res.headers['content-length']), res.body.length);
+    assert.match(res.headers['content-security-policy'], /^sandbox /);
+    const head = await request('HEAD', url);
+    assert.strictEqual(head.headers['content-length'], res.headers['content-length']);
+    assert.strictEqual(head.body, '');
+    assert.strictEqual(await fs.readFile(file, 'utf8'), page, 'the job\'s file is not touched');
+  } finally {
+    await s.done();
+  }
+});
+
 test('a linked slurm.err is never quoted as the reason a job failed', async () => {
   const s = await setup();
   try {
