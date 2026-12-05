@@ -70,6 +70,7 @@ async function setup() {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     next();
   });
   app.use('/api/abcfold', buildRouter(coreApi));
@@ -177,12 +178,17 @@ test('the report page is sandboxed: it never gets the application\'s origin', as
     assert.strictEqual(res.headers['cross-origin-resource-policy'], 'cross-origin');
     assert.strictEqual(res.headers['access-control-allow-origin'], '*');
     assert.strictEqual(res.headers['access-control-allow-credentials'], undefined);
-    // The report frames its own pages, and a sandboxed page has no origin: any
-    // rule about who may frame them makes the browser refuse the inner frame.
-    assert.strictEqual(res.headers['x-frame-options'], undefined);
+    // The report frames its own pages and opens others in new tabs, and a
+    // sandboxed page has no origin: a framing rule makes the browser refuse
+    // the inner frame, an opener policy the new tab.
     assert.ok(!/frame-ancestors/.test(csp), csp);
     const plot = await request('GET', `${s.base}/jobs/1/report/${ticket}/.plots/p.js`);
-    assert.strictEqual(plot.headers['x-frame-options'], undefined);
+    const expired = await request('GET', `${s.base}/jobs/1/report/${'0'.repeat(48)}/index.html`);
+    assert.strictEqual(expired.status, 401);
+    for (const answer of [res, plot, expired]) {
+      assert.strictEqual(answer.headers['x-frame-options'], undefined);
+      assert.strictEqual(answer.headers['cross-origin-opener-policy'], undefined);
+    }
     const head = await request('HEAD', `${s.base}/jobs/1/report/${ticket}/index.html`);
     assert.strictEqual(head.status, 200);
     assert.strictEqual(head.body, '');
