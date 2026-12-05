@@ -273,6 +273,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
       abcfoldCommand: previewCommand,
       outputDir: ABCFOLD_OUTPUT_SUBDIR,
       email,
+      site: siteConfig(coreApi),
       resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
     });
   } catch (err) {
@@ -381,7 +382,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
       preparedFilename, outputDir: ABCFOLD_OUTPUT_SUBDIR
     });
     sbatchScript = buildSbatchScript({
-      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email,
+      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi),
       preparedCommand: msaConfig
         ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
         : undefined,

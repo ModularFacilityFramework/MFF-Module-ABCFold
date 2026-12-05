@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const fields = require('../backend/services/jobFields');
 const { buildAbcfoldCommand } = require('../backend/services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../backend/services/sbatchTemplateBuilder');
@@ -22,6 +22,50 @@ test('ordinary values make a script', () => {
     assert.ok(text.includes(line), line);
   }
   assert.ok(script({}, { time: '2-00:00:00' }).includes('--time=2-00:00:00'));
+});
+
+test('the environment is activated without an interactive script', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'abcfold-activate-'));
+  try {
+    // stand-ins that only the interactive start-up file of this account names
+    const tool = path.join(dir, 'fake-tool');
+    await fs.writeFile(tool, `#!/bin/sh
+echo 'micromamba() { echo "micromamba $* root=$MAMBA_ROOT_PREFIX"; }'
+echo 'conda() { echo "conda $*"; }'
+`, { mode: 0o755 });
+    await fs.writeFile(path.join(dir, '.bashrc'), `echo noise from the start-up file
+export MAMBA_EXE='${tool}' MAMBA_ROOT_PREFIX='${dir}/root' CONDA_EXE='${tool}'
+`);
+    const run = (manager, site, home = dir) => {
+      const text = buildSbatchScript({
+        slug: 'a', outputDir: 'output', abcfoldCommand: 'echo ran', email: null, site,
+        settings: { env_name: 'abcfold', env_manager: manager },
+        resources: { partition: 'gpu', gres: 'gpu:1', cpusPerTask: 8, mem: '64G', time: '1:00:00' }
+      });
+      assert.ok(text.startsWith('#!/bin/bash\n'));
+      const part = text.slice(text.indexOf('set -euo pipefail'), text.indexOf('GPU_LIST='));
+      return spawnSync('bash', ['--norc', '-c', `cd "$HOME"\n${part}\necho done`], { env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+    };
+    const found = run('micromamba', {});
+    assert.strictEqual(found.stdout, `micromamba activate abcfold root=${dir}/root\ndone\n`, found.stderr);
+    assert.strictEqual(found.stderr, '');
+    const given = run('micromamba', { MAMBA_EXE: tool, MAMBA_ROOT_PREFIX: '/site/root' });
+    assert.strictEqual(given.stdout, 'micromamba activate abcfold root=/site/root\ndone\n', given.stderr);
+    const conda = run('conda', {});
+    assert.strictEqual(conda.stdout, 'conda activate abcfold\ndone\n', conda.stderr);
+    const nowhere = path.join(dir, 'empty');
+    await fs.mkdir(nowhere);
+    // the machine's own start-up files may set these up for everyone
+    await fs.writeFile(path.join(nowhere, '.bashrc'), 'unset MAMBA_EXE MAMBA_ROOT_PREFIX CONDA_EXE\n');
+    for (const manager of ['micromamba', 'conda']) {
+      const missing = run(manager, {}, nowhere);
+      assert.strictEqual(missing.status, 1, manager);
+      assert.match(missing.stderr, /was not found/);
+    }
+    assert.throws(() => run('micromamba', { MAMBA_EXE: 'relative/path' }), fields.JobFieldError);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('anything else is refused', () => {

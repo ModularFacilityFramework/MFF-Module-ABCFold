@@ -48,6 +48,9 @@ Optional values in core's `.env` (restart the backend after changing them):
 
 - `MODULE_ABCFOLD_DATABASE_DIR`: absolute path of the local sequence database. Needed only for jobs run without MMseqs2.
 - `MODULE_ABCFOLD_MODEL_PARAMS`: absolute path of the model parameters folder, if `abcfold` needs to be told.
+- `MODULE_ABCFOLD_MAMBA_EXE`, `MODULE_ABCFOLD_MAMBA_ROOT_PREFIX`: absolute paths of the `micromamba` program and
+  its root folder, for job scripts. Unset: taken from the job's environment or `PATH`, else asked from a
+  throwaway interactive shell of the account running the job.
 - `MODULE_ABCFOLD_LIBRARY_DIR`: the shared MSA library, the same folder as AlphaPulldown's. Unset: not used.
   Folder permissions: see the internal notes. Sets made with local databases are only used when
   `MODULE_ABCFOLD_DATABASE_DIR` holds database files of the same names and sizes.

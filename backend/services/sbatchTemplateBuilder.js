@@ -22,17 +22,15 @@ const NTASKS = 1;
 
 // preparedCommand: set for a job that uses the shared MSA library - the same
 // abcfold command on the prepared input, without a search.
-function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, outputDir, email, resources }) {
+function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, outputDir, email, resources, site = {} }) {
   // Checked here, so no caller can write a script with an unchecked value.
   const envName = fields.envName(settings.env_name);
   const mailType = fields.mailType(settings.slurm_mail_type);
   const mailUser = fields.mailAddress(email);
   const lines = [
-    // -i (interactive): needed for the micromamba/conda shell hook below to
-    // define the `micromamba`/`conda` shell function - a non-interactive bash
-    // skips that setup, and `micromamba activate` then fails with "command not
-    // found".
-    '#!/bin/bash -i',
+    // Not interactive (-i): that prints job-control warnings into every job's
+    // output. The environment is found and activated below instead.
+    '#!/bin/bash',
     // sbatch splits #SBATCH directive values on whitespace, so the raw job
     // name (which may contain spaces) can't be used here - slug is already
     // sanitized to a single dash-separated token.
@@ -73,12 +71,7 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, ou
     lines.push('# (coreApi.listUsers() has no email value for this user).');
   }
 
-  // env_manager is either 'micromamba' or 'conda' (validated/defaulted in
-  // abcfoldRoutes.js's PUT /settings); the two have different shell-hook
-  // activation syntax.
-  const activationLines = settings.env_manager === 'conda'
-    ? ['eval "$(conda shell.bash hook)"', `conda activate ${envName}`]
-    : ['eval "$(micromamba shell hook --shell bash)"', `micromamba activate ${envName}`];
+  const activationLines = activation(settings.env_manager, envName, site);
 
   lines.push(
     '',
@@ -115,6 +108,47 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, ou
 }
 
 module.exports = { buildSbatchScript };
+
+// micromamba and conda are usually set up for interactive shells only. When
+// the site and the job's environment do not say where the program is, a
+// throwaway interactive shell is asked for its path alone; what else that
+// shell prints is dropped. Their hooks are not written for `set -u`.
+// env_manager is 'micromamba' or 'conda' (checked in abcfoldRoutes.js).
+function activation(manager, envName, site) {
+  /* eslint-disable no-template-curly-in-string */
+  const ask = (format, values, lines) => `$(bash -ic 'printf "${format}" ${values}' 2>/dev/null </dev/null | tail -n ${lines})`;
+  if (manager === 'conda') {
+    return [
+      'set +u',
+      'conda_exe=$(command -v conda || true)',
+      '[ -n "$conda_exe" ] || conda_exe=${CONDA_EXE:-}',
+      `[ -n "$conda_exe" ] || conda_exe=${ask('\\n%s\\n', '"$CONDA_EXE"', 1)} || true`,
+      '[ -n "$conda_exe" ] || { echo "conda was not found for this account." >&2; exit 1; }',
+      'eval "$("$conda_exe" shell.bash hook)"',
+      `conda activate ${envName}`,
+      'set -u'
+    ];
+  }
+  const given = (name, value) => (value ? [`${name}=${fields.sitePath(value, name)}`] : []);
+  return [
+    'set +u',
+    ...given('MAMBA_EXE', site.MAMBA_EXE),
+    ...given('MAMBA_ROOT_PREFIX', site.MAMBA_ROOT_PREFIX),
+    '[ -n "$MAMBA_EXE" ] || MAMBA_EXE=$(command -v micromamba || true)',
+    'if [ -z "$MAMBA_EXE" ] || [ -z "$MAMBA_ROOT_PREFIX" ]; then',
+    `  found=${ask('\\n%s\\n%s\\n', '"$MAMBA_EXE" "$MAMBA_ROOT_PREFIX"', 2)} || true`,
+    '  [ -n "$MAMBA_EXE" ] || MAMBA_EXE=$(sed -n 1p <<< "$found")',
+    '  [ -n "$MAMBA_ROOT_PREFIX" ] || MAMBA_ROOT_PREFIX=$(sed -n 2p <<< "$found")',
+    'fi',
+    '[ -n "$MAMBA_EXE" ] || { echo "micromamba was not found for this account." >&2; exit 1; }',
+    'export MAMBA_EXE',
+    'if [ -n "$MAMBA_ROOT_PREFIX" ]; then export MAMBA_ROOT_PREFIX; else unset MAMBA_ROOT_PREFIX; fi',
+    'eval "$("$MAMBA_EXE" shell hook --shell bash)"',
+    `micromamba activate ${envName}`,
+    'set -u'
+  ];
+  /* eslint-enable no-template-curly-in-string */
+}
 
 // The shared MSA library is asked before anything is searched; what a run
 // computed is put into it afterwards, also when a later step of the run failed.
