@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
 const { parseCopies, firstProtein, chainCopies, copiesSummary } = require('../services/copies');
+const { jobScores } = require('../services/scores');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
@@ -904,6 +905,35 @@ module.exports = function buildRouter(coreApi) {
       res.status(500).json({ error: 'Failed to read where the MSAs came from', message: err.message });
     } finally {
       conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/scores - the confidence scores of every model,
+  // in one shape for all engines (services/scores.js). Ranking scores are each
+  // engine's own and are not comparable between engines. Also for other
+  // modules (callModule with the user's token). `status` says whether the job
+  // has ended: before that, the engines may not all have written.
+  router.get('/jobs/:id/scores', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
+    let job;
+    let conn;
+    try {
+      conn = await coreApi.pool.getConnection();
+      job = await findVisibleJob(coreApi, req, res, conn);
+    } catch (err) {
+      return res.status(500).json({ error: 'Failed to read the scores', message: err.message });
+    } finally {
+      // Not held while the files are read.
+      if (conn) conn.release();
+    }
+    if (!job) return;
+    try {
+      // a queued or never-sent job has no files of its own yet
+      const unsent = job.status === QUEUED || job.status === 'draft';
+      const scores = unsent ? { engines: [] } : await jobScores(job.output_dir, String(job.models_selected || '').split(','));
+      res.json({ jobId: job.id, jobNumber: job.job_number, status: job.status, ...scores });
+    } catch (err) {
+      if (err.code === OUTSIDE) return res.status(409).json({ error: err.message });
+      res.status(500).json({ error: 'Failed to read the scores', message: err.message });
     }
   });
 
