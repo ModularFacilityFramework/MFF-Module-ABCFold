@@ -90,10 +90,11 @@ function cleanLog(text) {
   return text.replace(ANSI_COLOR, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
-// "Homo-oligomer: 4 copies of the first protein" for a job run with several copies of
-// its first protein; nothing for an ordinary job.
-function copiesLabel(copies) {
-  const n = Number(copies);
+// "Homo-oligomer: 4 copies of the first protein", or "Copies: A \u00d72, B \u00d73"
+// when other proteins are repeated too; nothing for an ordinary job.
+function copiesLabel(job) {
+  if (job.chain_copies) return `Copies: ${job.chain_copies}`;
+  const n = Number(job.homo_copies);
   return Number.isInteger(n) && n > 1 ? `Homo-oligomer: ${n} copies of the first protein` : '';
 }
 
@@ -803,7 +804,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
         <p className={styles.hint}>
           <Tip coreApi={coreApi} tab="results" tipKey="project">Project</Tip>: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}
         </p>
-        {copiesLabel(selectedJob.homo_copies) && <p className={styles.hint}>{copiesLabel(selectedJob.homo_copies)}</p>}
+        {copiesLabel(selectedJob) && <p className={styles.hint}>{copiesLabel(selectedJob)}</p>}
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
           // The name typed above is what this app shows; AlphaFold 3 names
           // its own output folder after the cleaned-up form, which is what
@@ -818,10 +819,10 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
                 Queued{selectedJob.queue_position ? ` — place ${selectedJob.queue_position} in your queue` : ''}
               </Tip>
             </strong>
-            {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="One job at a time" />
+            {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="Waiting jobs" />
             <p className={styles.hint}>
-              Only one of your jobs is with Slurm at a time. This one is sent automatically, oldest first, once
-              the job before it has ended, even if you have closed ABCFold or your browser. You can {onEditJob ? 'edit or cancel' : 'cancel'}{' '}
+              Only a few of your jobs are with Slurm at a time. This one is sent automatically, oldest first, once
+              one of them has ended, even if you have closed ABCFold or your browser. You can {onEditJob ? 'edit or cancel' : 'cancel'}{' '}
               it until it is sent.
             </p>
             {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
@@ -1082,7 +1083,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               )}
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{job.models_selected}</div>
-              {copiesLabel(job.homo_copies) && <div className={styles.cardMeta}>{copiesLabel(job.homo_copies)}</div>}
+              {copiesLabel(job) && <div className={styles.cardMeta}>{copiesLabel(job)}</div>}
               <div className={styles.cardMeta}>{formatDateTime(coreApi, job.created_at)}</div>
             </div>
           ))}

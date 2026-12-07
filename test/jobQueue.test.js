@@ -162,7 +162,9 @@ async function startBackend(slurm, { background = true } = {}) {
     callModule: (token, moduleId, method, apiPath, o) => (moduleId === 'science'
       ? Promise.resolve(slurm.science.handle(Number(token.replace('Bearer u', '')), method, apiPath, o))
       : slurm.callModule(token, moduleId, method, apiPath, o)),
-    projects: { access: async (user, id) => slurm.science.access(user, id) }
+    projects: { access: async (user, id) => slurm.science.access(user, id) },
+    // one job at a time here, so that the queue's order is easy to see
+    getModuleConfig: () => ({ JOBS_AT_ONCE: '1' })
   };
   // What core v0.1.193 adds: acting for a user with no request (manifest
   // "actsAsUsers"). slurm.refused maps a user id to core's refusal reason.
@@ -298,6 +300,62 @@ test('one job at a time per user: the first is sent at once, the rest queue firs
     assert.strictEqual(after.find(j => j.name === 'third').queue_position, 1);
     assert.strictEqual(slurm.submissions.length, 2);
     assert.deepStrictEqual(slurm.violations, []);
+  } finally { await backend.stop(); }
+});
+
+test('several jobs at a time: as many as the site allows go to Slurm, 4 when it does not say', opts, async () => {
+  for (const [config, atOnce] of [[{ JOBS_AT_ONCE: '3' }, 3], [{}, 4], [{ JOBS_AT_ONCE: 'lots' }, 4]]) {
+    await resetTables();
+    const slurm = fakeSlurm();
+    const backend = await startBackend(slurm);
+    backend.coreApi.getModuleConfig = () => config;
+    try {
+      const made = [];
+      for (let n = 1; n <= atOnce + 3; n++) made.push((await backend.call(1, 'POST', '/jobs', jobBody(`j${n}`))).body);
+      assert.deepStrictEqual(made.map(j => j.status),
+        made.map((j, i) => (i < atOnce ? 'SUBMITTED' : 'queued')), JSON.stringify(config));
+      assert.deepStrictEqual(made.slice(atOnce).map(j => j.queue_position), [1, 2, 3]);
+
+      // two end: the timer fills both places in one pass, oldest first
+      slurm.finish(made[0].slurm_job_id);
+      slurm.finish(made[1].slurm_job_id, 'FAILED', '1:0');
+      await backend.ticker.tick();
+      const rows = await backend.rows();
+      assert.deepStrictEqual([1, 2, 3].map(n => byName(rows, `j${atOnce + n}`).status), ['SUBMITTED', 'SUBMITTED', 'queued']);
+      assert.strictEqual(slurm.activeOf('Bearer u1').length, atOnce);
+    } finally { await backend.stop(); }
+  }
+});
+
+test('copies on every protein: each gets its own chains, and the job says so', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const body = {
+      ...jobBody('hetero'),
+      sequences: [{ id: 'A', type: 'protein', sequence: 'MKTAYIAKQR', copies: 2 }, { id: 'B', type: 'protein', sequence: 'GGGG', copies: '3' }]
+    };
+    const made = await backend.call(1, 'POST', '/jobs', body);
+    assert.strictEqual(made.status, 201, JSON.stringify(made.body));
+    assert.strictEqual(made.body.homo_copies, 2);
+    assert.strictEqual(made.body.chain_copies, 'A \u00d72, B \u00d73');
+    assert.deepStrictEqual(JSON.parse(made.body.input_json).sequences.map(e => e.protein.id), [['A', 'C'], ['B', 'D', 'E']]);
+    const listed = (await listOf(backend, 1))[0];
+    assert.strictEqual(listed.chain_copies, 'A \u00d72, B \u00d73');
+    assert.strictEqual(listed.run_params, undefined, 'the list does not carry the sequences');
+
+    const ligand = { id: 'L', type: 'ligand', smiles: 'CCO', copies: 2 };
+    for (const [bad, message] of [
+      [{ ...body, sequences: [body.sequences[0], ligand] }, /protein entries only/],
+      [{ ...body, copies: 3 }, /two different numbers/],
+      [{ ...body, sequences: [body.sequences[0], { ...body.sequences[1], copies: 51 }] }, /1 to 50/]
+    ]) {
+      const res = await backend.call(1, 'POST', '/jobs', bad);
+      assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+      assert.match(res.body.error, message);
+    }
+    assert.strictEqual((await listOf(backend, 1)).length, 1);
   } finally { await backend.stop(); }
 });
 

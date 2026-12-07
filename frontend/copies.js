@@ -1,5 +1,5 @@
-// Homo-oligomer on the Run tab: how many copies of the first protein every
-// engine is given. The same rule is checked again by the server
+// Copies on the Run tab: how many chains of each protein every engine is
+// given. The same rule is checked again by the server
 // (backend/services/copies.js).
 export const MAX_COPIES = 50;
 export const COPIES_MESSAGE = `Copies must be a whole number from 1 to ${MAX_COPIES}.`;

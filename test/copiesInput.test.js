@@ -25,7 +25,14 @@ test('the Run tab keeps the copies in its saved draft, sends them, and refuses a
   const run = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'RunTab.js'), 'utf8');
   assert.match(run, /copies: '1'/, 'part of the fresh form, so of the saved draft');
   assert.match(run, /field\('copies'\)/);
-  assert.match(run, /setCopies\(String\(copiesNumber\(prefill\.copies\) \|\| 1\)\)/, 'Resubmit and Clone bring the number back');
+  assert.match(run, /setCopies\(String\(copiesNumber\(prefill\.copies\) > 1 /, 'Resubmit and Clone bring the number back');
   assert.match(run, /if \(copiesValue === null\) return COPIES_MESSAGE;/);
   assert.match(run, />\s*Homo-oligomer\s*</);
+});
+
+test('every protein after the first has its own copies box, kept on its entry and brought back', () => {
+  const run = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'RunTab.js'), 'utf8');
+  assert.match(run, /copies: otherCopies\(e\)/, 'sent with the entry');
+  assert.match(run, /updateEntry\(entry\.key, 'copies'/, 'part of the entry, so of the saved draft');
+  assert.match(run, /copies: String\(copiesNumber\(s\.copies\) \|\| 1\)/, 'Resubmit and Clone bring it back');
 });

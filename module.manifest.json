@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.129",
+  "version": "0.1.130",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "pages": [
@@ -54,6 +54,10 @@
     {
       "key": "TEMPLATE_ENV",
       "description": "Optional: environment holding AlphaPulldown, used to redo templates alone. Default alphafold3_alphapulldown."
+    },
+    {
+      "key": "JOBS_AT_ONCE",
+      "description": "Optional: how many of one person's jobs may be with Slurm at the same time, 1 to 20. Default 4."
     },
     {
       "key": "MAMBA_EXE",

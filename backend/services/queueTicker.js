@@ -12,7 +12,7 @@
 //
 // Safe to run alongside requests (and a second backend process): the per-user
 // advisory lock in jobQueue.js means only one of them sends a given user's next
-// job; the others see 'busy' and carry on. One user failing (refused, Slurm
+// jobs; the others see 'busy' and carry on. One user failing (refused, Slurm
 // down, a bug) never stops the others - each is handled on its own.
 const { backgroundActor, advanceForActor, refreshJobStatus } = require('./queueWorker');
 const { syncOwnerItems, ownersWithPendingItems } = require('./projectItems');

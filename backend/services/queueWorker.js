@@ -10,6 +10,7 @@
 //
 // An "actor" is everything the worker needs to act for ONE person:
 //   userId        the abcfold owner_id
+//   limit         how many of their jobs may be with Slurm at once
 //   slurm         (method, path, options) -> callModule-style result, as that
 //                 person (see slurmClient.asCaller / asUser)
 //   science       the same, towards Science (project items)
@@ -24,7 +25,7 @@ const { jobFilesFor, recordReport } = require('./msaLibrary');
 const { isInputJsonName, BAD_INPUT_NAME } = require('./inputName');
 const { resolveRunName } = require('./runName');
 const { TERMINAL_STATES } = require('./jobStates');
-const { createStore, advanceQueue } = require('./jobQueue');
+const { createStore, advanceQueue, jobsAtOnce } = require('./jobQueue');
 
 // Fixed filename the Slurm module requires inside workDir before it will
 // submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
@@ -39,10 +40,16 @@ const SUBMIT_SCRIPT_FILENAME = 'submit.sh';
 // command string back apart (both are one-way, lossy translations).
 const JOB_PARAMS_FILENAME = 'job.json';
 
+function siteLimit(coreApi) {
+  const config = (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
+  return jobsAtOnce(config.JOBS_AT_ONCE);
+}
+
 // The actor for a person's own request: their own token, their own workspace.
 function requestActor(coreApi, req) {
   return {
     userId: req.user.id,
+    limit: siteLimit(coreApi),
     slurm: slurmClient.asCaller(coreApi, req.headers.authorization),
     science: moduleCall.asCaller(coreApi, req.headers.authorization, 'science'),
     getWorkspace: () => coreApi.getUserWorkspacePath(req.user),
@@ -57,6 +64,7 @@ function requestActor(coreApi, req) {
 function backgroundActor(coreApi, userId) {
   return {
     userId,
+    limit: siteLimit(coreApi),
     slurm: slurmClient.asUser(coreApi, userId),
     science: moduleCall.asUser(coreApi, userId, 'science'),
     projectAccess: projectId => projectAccess(coreApi, userId, projectId),
@@ -218,6 +226,7 @@ function advanceForActor(actor, conn) {
   return advanceQueue({
     store: createStore(conn),
     ownerId: actor.userId,
+    limit: actor.limit,
     refreshActive: job => refreshJobStatus(actor, conn, job),
     send: job => sendQueuedJob(actor, conn, job)
   });

@@ -194,7 +194,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     if (prefillStatus !== 'found' || !prefill) return;
     setJobName(prefill.name || '');
     const restoredEntries = (prefill.sequences || []).map(s => (s.type === 'protein'
-      ? { key: nextEntryKey++, type: 'protein', id: s.id || '', sequence: s.sequence || '' }
+      ? { key: nextEntryKey++, type: 'protein', id: s.id || '', sequence: s.sequence || '', copies: String(copiesNumber(s.copies) || 1) }
       : { key: nextEntryKey++, type: 'ligand', id: s.id || '', smiles: s.smiles || '', ccd: s.ccd || '' }));
     setEntries(restoredEntries.length > 0 ? restoredEntries : [newProteinEntry()]);
     setModelSeeds((prefill.modelSeeds && prefill.modelSeeds.length > 0 ? prefill.modelSeeds : [1]).join(','));
@@ -210,7 +210,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     setNoVisuals(prefill.noVisuals !== undefined ? !!prefill.noVisuals : false);
     setNoServer(prefill.noServer !== undefined ? !!prefill.noServer : true);
     setGpuCount(prefill.gpuCount || 1);
-    setCopies(String(copiesNumber(prefill.copies) || 1));
+    // the first protein's number may have been sent on the job or on the entry
+    const restoredFirst = restoredEntries.find(e => e.type === 'protein');
+    setCopies(String(copiesNumber(prefill.copies) > 1 ? copiesNumber(prefill.copies) : copiesNumber(restoredFirst && restoredFirst.copies) || 1));
     setRestoreBanner('found');
     // Used once: the form is a saved draft from here on, so leaving the tab
     // and coming back must show what was typed since, not apply this again.
@@ -234,11 +236,20 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingJobId]);
 
+  // The copies of a protein after the first one (the first has its own control
+  // below): nothing when it is 1, as typed when it is not a good number.
+  function otherCopies(entry) {
+    if (entry === entries.find(e => e.type === 'protein')) return undefined;
+    const typed = entry.copies === undefined ? '1' : entry.copies;
+    const n = copiesNumber(typed);
+    return n === null ? typed : (n > 1 ? n : undefined);
+  }
+
   function buildPayload() {
     return {
       name: jobName,
       sequences: entries.map(e => (e.type === 'protein'
-        ? { type: 'protein', id: e.id, sequence: e.sequence }
+        ? { type: 'protein', id: e.id, sequence: e.sequence, copies: otherCopies(e) }
         : { type: 'ligand', id: e.id, smiles: e.smiles || undefined, ccd: e.ccd || undefined })),
       modelSeeds: modelSeeds.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !Number.isNaN(n)),
       models: Object.keys(models).filter(k => models[k]),
@@ -294,6 +305,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     setEntries(list => list.map(e => (e.key === key ? { ...e, [field]: value } : e)));
   }
   function removeEntry(key) {
+    const proteins = entries.filter(e => e.type === 'protein');
+    // the next protein becomes the first: its number moves to the first's box
+    if (proteins.length > 1 && proteins[0].key === key) setCopies(proteins[1].copies === undefined ? '1' : proteins[1].copies);
     setEntries(list => list.filter(e => e.key !== key));
   }
   function toggleModel(model) {
@@ -311,6 +325,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       if (e.type === 'ligand' && !e.smiles.trim() && !e.ccd.trim()) return `Entry ${e.id} needs a SMILES string or CCD code`;
     }
     if (copiesValue === null) return COPIES_MESSAGE;
+    if (entries.some(e => e.type === 'protein' && e !== entries.find(x => x.type === 'protein')
+      && copiesNumber(e.copies === undefined ? '1' : e.copies) === null)) return COPIES_MESSAGE;
     if (copiesValue > 1 && !entries.some(e => e.type === 'protein')) return 'Copies need a protein entry to repeat.';
     if (Object.values(models).every(v => !v)) return 'At least one model must be selected';
     return '';
@@ -465,6 +481,22 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
                 onChange={e => updateEntry(entry.key, 'ccd', e.target.value)}
               />
             </div>
+          )}
+          {entry.type === 'protein' && entry !== firstProteinEntry && (
+            <label className={styles.copiesLabel}>
+              <Tip coreApi={coreApi} tab="run" tipKey="copies" anchor="homo-oligomer">Copies</Tip>
+              <input
+                className={styles.copiesInput}
+                type="number"
+                min="1"
+                max={MAX_COPIES}
+                step="1"
+                value={entry.copies === undefined ? '1' : entry.copies}
+                aria-label={`Copies of protein ${entry.id.trim() || 'without an id'}`}
+                aria-invalid={copiesNumber(entry.copies === undefined ? '1' : entry.copies) === null}
+                onChange={e => updateEntry(entry.key, 'copies', e.target.value)}
+              />
+            </label>
           )}
           <button type="button" className={styles.removeButton} onClick={() => removeEntry(entry.key)}>Remove</button>
         </div>

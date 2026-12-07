@@ -118,9 +118,9 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   failure_reason TEXT NULL,
   exit_code VARCHAR(20) NULL,
   -- Per-user queue (see backend/services/jobQueue.js). A user may create any
-  -- number of jobs but only one is with the Slurm module at a time; the rest
+  -- number of jobs but only a few are with the Slurm module at a time; the rest
   -- have status 'queued' and are sent oldest queued_at first (ties: lowest
-  -- id) when the running one has ended. NULL unless status = 'queued'.
+  -- id) when one of those has ended. NULL unless status = 'queued'.
   -- DATETIME(3): two jobs queued in the same second keep their order.
   queued_at DATETIME(3) NULL,
   -- The Run tab fields this job was created/edited with (JSON,

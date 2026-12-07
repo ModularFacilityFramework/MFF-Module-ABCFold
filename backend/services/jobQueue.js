@@ -1,7 +1,8 @@
-// Per-user job queue: a user may create as many jobs as they like, but only
-// ONE of their jobs is with the Slurm module at a time. The others wait here,
-// in the database ('queued', oldest first), and the next one is sent when the
-// running one has ended. Different users never wait for each other.
+// Per-user job queue: a user may create as many jobs as they like, but only a
+// few of their jobs are with the Slurm module at a time (JOBS_AT_ONCE, 4 unless
+// the site says otherwise). The others wait here, in the database ('queued',
+// oldest first), and the next one is sent when one of those has ended.
+// Different users never wait for each other.
 //
 // Why it works the way it does:
 // - The queue IS the abcfold_jobs table (status 'queued' + queued_at), so it
@@ -21,6 +22,16 @@
 // The logic is separate from the SQL (createStore) so it can be tested with
 // the real tables in a real MariaDB (test/jobQueue.test.js).
 const { TERMINAL_STATES, QUEUED, DRAFT } = require('./jobStates');
+
+const DEFAULT_JOBS_AT_ONCE = 4;
+const MOST_JOBS_AT_ONCE = 20;
+
+// The site's setting (MODULE_ABCFOLD_JOBS_AT_ONCE), 1 to 20; anything else is
+// the default.
+function jobsAtOnce(value) {
+  const n = /^\s*\d{1,2}\s*$/.test(String(value)) ? Number(value) : 0;
+  return n >= 1 && n <= MOST_JOBS_AT_ONCE ? n : DEFAULT_JOBS_AT_ONCE;
+}
 
 const LOCK_NAME_SQL = "CONCAT(DATABASE(), ':abcfold_queue_', ?)";
 
@@ -80,33 +91,48 @@ async function withOwnerLock(store, ownerId, waitSeconds, fn) {
   }
 }
 
-// Sends this user's next queued job if - and only if - none of their jobs is
-// still with Slurm. At most one job is sent per call.
+// Sends this user's queued jobs, oldest first, while fewer than `limit` of
+// their jobs are with Slurm. It stops at the first job that cannot be sent (the
+// next call takes up the one behind it).
 //   refreshActive(job) -> { success, state }   re-reads one job from Slurm and
 //                                              stores its new state
 //   send(job)          -> { success, retryable }   writes its files, hands it
 //                                              to Slurm and records the outcome
 // Returns { outcome, ... }: 'busy' (another request is already advancing this
-// queue), 'idle' (nothing queued), 'blocked' (a job is running, or Slurm
-// could not be asked), 'sent', 'retry' (Slurm refused for now: the job stays
-// queued, first in line), 'failed' (the job cannot be sent: it is now 'draft').
-async function advanceQueue({ store, ownerId, refreshActive, send }) {
+// queue), 'idle' (nothing queued), 'blocked' (no place free, or Slurm could
+// not be asked), 'sent' (jobId the first one, jobIds all), 'retry' (Slurm
+// refused for now: the job stays queued, first in line), 'failed' (the job
+// cannot be sent: it is now 'draft'). The last two carry `sent` too when
+// earlier jobs did go out.
+async function advanceQueue({ store, ownerId, refreshActive, send, limit = 1 }) {
   const run = await withOwnerLock(store, ownerId, 0, async () => {
-    const next = await store.nextQueued(ownerId);
+    let next = await store.nextQueued(ownerId);
     if (!next) return { outcome: 'idle' };
 
     const active = await store.activeJobs(ownerId);
+    const running = [];
     for (const job of active) {
       const refreshed = await refreshActive(job);
       if (!refreshed.success) return { outcome: 'blocked', reason: 'slurm_unreachable', activeJobId: job.id };
-      if (!TERMINAL_STATES.includes(refreshed.state)) return { outcome: 'blocked', reason: 'running', activeJobId: job.id };
+      if (!TERMINAL_STATES.includes(refreshed.state)) running.push(job.id);
     }
+    if (running.length >= limit) return { outcome: 'blocked', reason: 'running', activeJobId: running[0] };
 
-    const result = await send(next);
-    if (result.success) return { outcome: 'sent', jobId: next.id };
-    return { outcome: result.retryable ? 'retry' : 'failed', jobId: next.id, error: result.error };
+    const sent = [];
+    while (next && running.length + sent.length < limit && !sent.includes(next.id)) {
+      const result = await send(next);
+      if (!result.success) {
+        return {
+          outcome: result.retryable ? 'retry' : 'failed', jobId: next.id, error: result.error,
+          ...(sent.length ? { sent } : {})
+        };
+      }
+      sent.push(next.id);
+      next = await store.nextQueued(ownerId);
+    }
+    return { outcome: 'sent', jobId: sent[0], jobIds: sent };
   });
   return run.locked ? run.value : { outcome: 'busy' };
 }
 
-module.exports = { createStore, withOwnerLock, advanceQueue };
+module.exports = { createStore, withOwnerLock, advanceQueue, jobsAtOnce, DEFAULT_JOBS_AT_ONCE };

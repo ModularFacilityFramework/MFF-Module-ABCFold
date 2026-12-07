@@ -5,7 +5,7 @@ const express = require('express');
 const crypto = require('crypto');
 const path = require('path');
 const { buildAf3Input, validateAf3Input } = require('../services/af3InputBuilder');
-const { parseCopies, firstProtein } = require('../services/copies');
+const { parseCopies, firstProtein, chainCopies, copiesSummary } = require('../services/copies');
 const { buildAbcfoldCommand } = require('../services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../services/sbatchTemplateBuilder');
 const slurmClient = require('../services/slurmClient');
@@ -320,13 +320,17 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   if (!Array.isArray(models) || models.length === 0) {
     return { error: { status: 400, body: { error: 'at least one model must be selected' } } };
   }
-  // Homo-oligomer: copies of the first protein, 1-50.
+  // Copies: the job's own number is for the first protein; each protein entry
+  // may also carry its own. 1-50.
   const parsedCopies = parseCopies(sentCopies);
   if (parsedCopies.error) return { error: { status: 400, body: { error: parsedCopies.error } } };
-  const copies = parsedCopies.copies;
-  if (copies > 1 && !firstProtein(sequences)) {
+  if (parsedCopies.copies > 1 && !firstProtein(sequences)) {
     return { error: { status: 400, body: { error: 'Copies need a protein entry to repeat.' } } };
   }
+  const perEntry = chainCopies(sequences, parsedCopies.copies);
+  if (perEntry.error) return { error: { status: 400, body: { error: perEntry.error } } };
+  // the first protein's number, kept on the job (homo_copies)
+  const copies = firstProtein(sequences) ? perEntry.counts[sequences.indexOf(firstProtein(sequences))] : 1;
   const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
 
   const { email, workspace } = await getRequestContext(coreApi, req);
@@ -344,7 +348,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   // its output folder, so ABCFold's search of output/ finds it - see
   // services/runName.js. Never empty.
   const runName = resolveRunName(name, jobNumber);
-  const af3Input = buildAf3Input({ name: runName, sequences, modelSeeds: seeds, copies });
+  const af3Input = buildAf3Input({ name: runName, sequences, modelSeeds: seeds, copies: parsedCopies.copies });
   const inputErrors = validateAf3Input(af3Input);
   if (inputErrors.length > 0) {
     return { error: { status: 400, body: { error: 'Invalid job input', details: inputErrors } } };
@@ -477,14 +481,29 @@ async function checkRunProject(coreApi, req, requested) {
   return { projectId };
 }
 
+// "A \u00d72, B \u00d73" from a job's saved parameters, or null (see copies.js).
+function chainCopiesOf(runParams) {
+  try {
+    const params = JSON.parse(runParams || 'null');
+    if (!params || !Array.isArray(params.sequences)) return null;
+    return copiesSummary(params.sequences, parseCopies(params.copies).copies || 1);
+  } catch (err) {
+    return null;
+  }
+}
+
 // A job row as the app gets it: plus its place in the user's queue
-// (1 = next to be sent), or null when it is not queued.
+// (1 = next to be sent), or null when it is not queued, and its copies.
 async function jobWithQueuePosition(conn, jobId, ownerId) {
   const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [jobId, ownerId]);
   if (rows.length === 0) return null;
   const job = rows[0];
   const positions = job.status === QUEUED ? await createStore(conn).queuePositions(ownerId) : null;
-  return { ...job, queue_position: positions ? positions.get(String(job.id)) || null : null };
+  return {
+    ...job,
+    queue_position: positions ? positions.get(String(job.id)) || null : null,
+    chain_copies: chainCopiesOf(job.run_params)
+  };
 }
 
 module.exports = function buildRouter(coreApi) {
@@ -554,7 +573,7 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       const rows = await conn.query(
-        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
+        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template, run_params FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
         [req.user.id]
       );
       const positions = await createStore(conn).queuePositions(req.user.id);
@@ -564,10 +583,11 @@ module.exports = function buildRouter(coreApi) {
       const seen = await readableProjects(coreApi, req.user, rows.filter(r => r.project_id).map(r => r.project_id));
       if (seen.unavailable) return res.status(503).json({ error: `Projects are not available right now: ${seen.unavailable}` });
       const visible = rows.filter(r => !r.project_id || r.in_template || seen.projects.has(r.project_id));
-      res.json(visible.map(row => {
+      res.json(visible.map(({ run_params: runParams, ...row }) => {
         const project = row.project_id ? seen.projects.get(row.project_id) : null;
         return {
           ...row,
+          chain_copies: chainCopiesOf(runParams),
           project: project ? { id: row.project_id, number: project.number, title: project.title } : null,
           queue_position: row.status === QUEUED ? positions.get(String(row.id)) || null : null
         };

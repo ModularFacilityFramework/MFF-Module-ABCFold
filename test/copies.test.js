@@ -1,7 +1,7 @@
 // Homo-oligomer: N copies of the first protein, 1 to 50.
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseCopies, copyIds, MAX_COPIES } = require('../backend/services/copies');
+const { parseCopies, chainCopies, copiesSummary, copyIds, MAX_COPIES } = require('../backend/services/copies');
 const { buildAf3Input } = require('../backend/services/af3InputBuilder');
 
 const protein = (id, sequence = 'MKTAYIAKQR') => ({ type: 'protein', id, sequence });
@@ -55,6 +55,25 @@ test('the first protein is the one repeated, even after a ligand', () => {
   const input = build([ligand('L'), protein('P')], 2);
   assert.deepStrictEqual(input.sequences[0], { ligand: { id: 'L', smiles: 'CCO' } });
   assert.deepStrictEqual(idsOf(input.sequences[1]), ['P', 'A']);
+});
+
+test('each protein may have its own number; no two chains share an id', () => {
+  const sequences = [{ ...protein('A'), copies: 2 }, ligand('B'), { ...protein('C', 'GGGG'), copies: '3' }, protein('D', 'PPPP')];
+  assert.deepStrictEqual(chainCopies(sequences).counts, [2, 1, 3, 1]);
+  const input = build(sequences);
+  assert.deepStrictEqual(input.sequences.map(idsOf), [['A', 'E'], ['B'], ['C', 'F', 'G'], ['D']]);
+  assert.strictEqual(copiesSummary(sequences), 'A \u00d72, C \u00d73, D \u00d71');
+
+  // the job's own number is the first protein's, beside the others' own
+  const mixed = [protein('A'), { ...protein('B', 'GGGG'), copies: 2 }];
+  assert.deepStrictEqual(build(mixed, 3).sequences.map(idsOf), [['A', 'C', 'D'], ['B', 'E']]);
+  assert.strictEqual(copiesSummary(mixed, 3), 'A \u00d73, B \u00d72');
+  assert.strictEqual(copiesSummary([protein('A'), protein('B', 'GGGG')], 4), null, 'only the first: nothing extra to say');
+  assert.deepStrictEqual(chainCopies([{ ...protein('A'), copies: 3 }], 3).counts, [3], 'said twice, the same');
+  assert.ok(chainCopies([{ ...protein('A'), copies: 2 }], 3).error);
+  assert.ok(chainCopies([protein('A'), { ...ligand('B'), copies: 2 }]).error);
+  assert.deepStrictEqual(chainCopies([protein('A'), { ...ligand('B'), copies: 1 }]).counts, [1, 1]);
+  assert.ok(chainCopies([protein('A'), { ...protein('B'), copies: 0 }]).error);
 });
 
 test('50 copies: 50 distinct ids, past Z into AA, AB, ...', () => {

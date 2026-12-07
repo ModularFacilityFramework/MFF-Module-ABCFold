@@ -1,4 +1,6 @@
-// Homo-oligomer: N copies of the job's first protein ("protein A").
+// Copies of the proteins of a job (homo- and mixed hetero-oligomers). A protein
+// entry's own "copies" is for that entry; the job's "copies" is for its first
+// protein.
 //
 // ABCFold takes ONE AlphaFold 3 format input JSON and converts it for every
 // engine. In that format a `protein` entry whose `id` is a LIST of chain ids is
@@ -13,6 +15,8 @@ const MIN_COPIES = 1;
 const MAX_COPIES = 50;
 
 const BAD_COPIES = `The number of copies must be a whole number from ${MIN_COPIES} to ${MAX_COPIES}.`;
+const NOT_FOR_LIGANDS = 'Copies are for protein entries only.';
+const TWO_COUNTS = 'The first protein has two different numbers of copies.';
 
 // The number of copies asked for, as { copies } or { error }. Nothing (not
 // sent, null, empty text) means 1. A whole number or its digits as text is
@@ -49,6 +53,38 @@ function* chainIdNames() {
   }
 }
 
+const given = value => value !== undefined && value !== null && String(value).trim() !== '';
+
+// How many chains each entry of the job is, as { counts } (same order as
+// `sequences`) or { error }. `firstCopies` is the job's own "copies".
+function chainCopies(sequences, firstCopies = 1) {
+  const first = firstProtein(sequences);
+  const counts = [];
+  for (const entry of sequences || []) {
+    const parsed = parseCopies(entry ? entry.copies : undefined);
+    if (parsed.error) return parsed;
+    let n = parsed.copies;
+    if (n > 1 && entry.type !== 'protein') return { error: NOT_FOR_LIGANDS };
+    if (entry === first && firstCopies > 1) {
+      if (given(entry.copies) && n !== firstCopies) return { error: TWO_COUNTS };
+      n = firstCopies;
+    }
+    counts.push(n);
+  }
+  return { counts };
+}
+
+// "A \u00d72, B \u00d73" for a job in which a protein other than the first is
+// repeated; null otherwise (the first protein's own number is kept apart).
+function copiesSummary(sequences, firstCopies = 1) {
+  const { counts } = chainCopies(sequences, firstCopies);
+  if (!counts) return null;
+  const first = firstProtein(sequences);
+  if (!sequences.some((entry, i) => entry !== first && counts[i] > 1)) return null;
+  return sequences.map((entry, i) => (entry.type === 'protein' ? `${entry.id} \u00d7${counts[i]}` : null))
+    .filter(Boolean).join(', ');
+}
+
 // The chain ids of a protein with `copies` chains: its own id first, then new
 // ones that no entry of the job uses (letters compare without case). `entries`
 // is every entry of the job, the protein itself included.
@@ -66,4 +102,7 @@ function copyIds(ownId, copies, entries) {
   return ids;
 }
 
-module.exports = { MIN_COPIES, MAX_COPIES, BAD_COPIES, parseCopies, firstProtein, copyIds };
+module.exports = {
+  MIN_COPIES, MAX_COPIES, BAD_COPIES, NOT_FOR_LIGANDS, TWO_COUNTS,
+  parseCopies, firstProtein, chainCopies, copiesSummary, copyIds
+};
