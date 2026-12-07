@@ -154,6 +154,9 @@ function DatabasesTab({ coreApi }) {
         {data.checkedAt ? ` · looked at ${dateTime(data.checkedAt)}` : ''}
         {' '}<Help coreApi={coreApi} page="databases" anchor="table" label="Genetic databases" />
       </p>
+      {data.canChange === false && (
+        <p className={styles.muted}>You can look at the databases, the history and the logs. Only staff can update, check, stop or resume them.</p>
+      )}
       {error && <p className={styles.error}>{error}</p>}
       {actionError && <p className={styles.error}>{actionError}</p>}
       {(data.warnings || []).map(warning => <div key={warning} className={styles.warning}>{warning}</div>)}
