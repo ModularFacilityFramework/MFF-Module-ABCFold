@@ -22,3 +22,9 @@ test('all start closed, and the open ones are kept as page state', () => {
   // the report is not fetched while its section is closed
   assert.match(results, /if \(!reportOpen \|\| !selectedJobId\) return;/);
 });
+
+test('the script on the Run tab starts closed and stays as it was left', () => {
+  const run = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'RunTab.js'), 'utf8');
+  assert.match(run, /usePageState\(coreApi, 'run\.scriptOpen', false,/);
+  assert.match(run, /<details open=\{scriptOpen\}>[\s\S]*?setScriptOpen\(!scriptOpen\)[\s\S]*?className=\{styles\.scriptEditor\}[\s\S]*?<\/details>/);
+});

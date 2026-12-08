@@ -79,6 +79,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   // sequence list must not push the form itself over it.
   const [savedDraft, setDraft, { restored }] = usePageState(coreApi, 'run.draft', null, v => v === null || usableDraft(v));
   const [savedScript, setScript] = usePageState(coreApi, 'run.script', null, v => v === null || typeof v === 'object');
+  // The script block starts closed; whether it is open is remembered.
+  const [scriptOpen, setScriptOpen] = usePageState(coreApi, 'run.scriptOpen', false, v => typeof v === 'boolean');
   // One fresh form per mount (new entry keys must not change on every render).
   const freshRef = useRef(null);
   if (freshRef.current === null) freshRef.current = freshDraft();
@@ -594,16 +596,22 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           <span><Tip coreApi={coreApi} tab="run" tipKey="no_server" anchor="advanced">Don&apos;t start a local server (--no_server: the output page is still written)</Tip></span>
         </label>
       </div>
-      <h4 className={styles.sectionTitle}>sbatch script <Help coreApi={coreApi} page="run" anchor="advanced" label="The job script" /></h4>
-      <p className={styles.hint}>
-        The script the server will run, regenerated as the fields above change. It cannot be edited.
-      </p>
-      <textarea
-        className={styles.scriptEditor}
-        value={scriptPreview}
-        readOnly
-        spellCheck={false}
-      />
+      {/* details, not a button: it still opens when the form is greyed out */}
+      <details open={scriptOpen}>
+        <summary className={`${styles.sectionTitle} ${styles.sectionToggle}`} onClick={e => { e.preventDefault(); setScriptOpen(!scriptOpen); }}>
+          sbatch script
+        </summary>
+        <p className={styles.hint}>
+          The script the server will run, regenerated as the fields above change. It cannot be edited.
+          {' '}<Help coreApi={coreApi} page="run" anchor="advanced" label="The job script" />
+        </p>
+        <textarea
+          className={styles.scriptEditor}
+          value={scriptPreview}
+          readOnly
+          spellCheck={false}
+        />
+      </details>
 
       {error && <p className={styles.fieldError}>{error}</p>}
 

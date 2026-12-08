@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.140",
+  "version": "0.1.141",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "accessLevels": true,
