@@ -26,17 +26,18 @@ test('the server routes behind them ask for the same pages', () => {
 
 // Core's access levels: it asks for write on anything but a GET, except for the
 // manifest's "readRoutes".
-test('every POST that only looks is a readRoute and asks to read; nothing that changes is', () => {
+test('only the POSTs that only look are readRoutes, and no route asks requirePage for read', () => {
   const manifest = JSON.parse(read('module.manifest.json'));
   assert.strictEqual(manifest.accessLevels, true);
-  const routes = read('backend/routes/abcfoldRoutes.js');
-  const asksToRead = [...routes.matchAll(/router\.(\w+)\('([^']+)',[^\n]*ONLY_LOOKS/g)]
-    .map(m => `${m[1].toUpperCase()} ${m[2]}`).sort();
-  assert.deepStrictEqual(manifest.readRoutes.map(r => `${r.method} ${r.path}`).sort(), asksToRead);
-  assert.deepStrictEqual(asksToRead, [
+  assert.deepStrictEqual(manifest.readRoutes.map(r => `${r.method} ${r.path}`).sort(), [
     'POST /jobs/:id/download-ticket', 'POST /jobs/:id/report-ticket', 'POST /jobs/preview', 'POST /settings/preview'
   ]);
+  const routes = read('backend/routes/abcfoldRoutes.js');
+  for (const { path: route } of manifest.readRoutes) assert.ok(routes.includes(`router.post('${route}',`), route);
+  // core throws on it, and the module would not load
+  assert.doesNotMatch(routes + read('backend/routes/databaseRoutes.js'), /requirePage\([^\n]*level:/);
   assert.deepStrictEqual(manifest.pages.filter(p => p.admin).map(p => p.key), ['databases']);
+  assert.deepStrictEqual(manifest.pages.filter(p => p.openByDefault).map(p => p.key), ['setup', 'run', 'results']);
 });
 
 test('buttons that change something need write access, and an older core gives it', () => {
