@@ -86,10 +86,10 @@ test('refusals and a missing AlphaPulldown are said plainly', async () => {
   }
 });
 
-test('the panel\'s words: progress, cards and the question before an update', () => {
+test('the panel\'s words: progress and cards', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'databaseText.js'), 'utf8').replace(/^export /gm, '');
   const sandbox = { module: { exports: {} } };
-  vm.runInNewContext(`${source}\nmodule.exports = { formatBytes, formatDay, progressOf, progressLine, jobCards, updateQuestion };`, sandbox);
+  vm.runInNewContext(`${source}\nmodule.exports = { formatBytes, formatDay, progressOf, progressLine, jobCards };`, sandbox);
   const words = sandbox.module.exports;
   assert.strictEqual(JSON.stringify([words.formatBytes(0), words.formatBytes(1536), words.formatBytes(null)]), '["0 B","1.5 KB",null]');
   assert.strictEqual(words.formatDay('2026-03-09T00:00:00Z'), '09/03/2026');
@@ -104,7 +104,4 @@ test('the panel\'s words: progress, cards and the question before an update', ()
     { id: 'uniref90', group: 'uniref90', name: 'UniRef90', job: { ...job, state: 'done' } }, { id: 'rfam', name: 'Rfam', job: null }
   ]);
   assert.strictEqual(cards.map(c => c.title).join(), 'Update: PDB structures and sequences');
-  assert.match(words.updateQuestion({ id: 'pdb_seqres', group: 'pdb' }), /pdb_seqres is replaced/);
-  assert.match(words.updateQuestion({ id: 'uniref90', group: 'uniref90', name: 'UniRef90', bytes: 2 ** 31, status: 'up_to_date' }),
-    /UniRef90 again \(about 2\.0 GB once unpacked\).*same release again/);
 });

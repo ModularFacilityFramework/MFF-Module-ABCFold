@@ -93,12 +93,3 @@ export function jobCards(databases) {
   }
   return [...cards.values()];
 }
-
-export function updateQuestion(database) {
-  if ((database.group || database.id) === 'pdb' || database.id === 'pdb_mmcif' || database.id === 'pdb_seqres') {
-    return 'Update the PDB structures and sequences now? Only new and changed entries are downloaded, then pdb_seqres is replaced. It can take hours.';
-  }
-  const size = formatBytes(database.bytes);
-  return `Download ${database.name} again${size ? ` (about ${size} once unpacked)` : ''}? The old file stays in use until the new one is whole.${
-    database.status === 'up_to_date' ? ' It is up to date: this downloads the same release again.' : ''}`;
-}

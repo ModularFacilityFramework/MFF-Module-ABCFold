@@ -6,7 +6,7 @@ import { usePageState } from '../usePageState';
 import { Help, Tip } from '../help';
 import { formatDateTime } from '../dates';
 import {
-  STATUS, JOB_STATE, formatBytes, formatDay, progressOf, progressLine, isBusy, jobCards, updateQuestion
+  STATUS, JOB_STATE, formatBytes, formatDay, progressOf, progressLine, isBusy, jobCards
 } from '../databaseText';
 import styles from '../styles/DatabasesTab.module.css';
 
@@ -227,7 +227,7 @@ function DatabasesTab({ coreApi, readOnly }) {
                 <td>
                   {!readOnly && database.canUpdate && (
                     <button type="button" className={styles.button} disabled={working}
-                      onClick={() => { if (window.confirm(updateQuestion(database))) act(`/genetic-databases/${database.id}/update`); }}>Update</button>
+                      onClick={() => act(`/genetic-databases/${database.id}/update`)}>Update</button>
                   )}
                   {!readOnly && database.canCheck && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-databases/${database.id}/check`)}>Check</button>}
                   {!database.canUpdate && !database.canCheck && <span className={styles.muted}>{database.noUpdateReason}</span>}
