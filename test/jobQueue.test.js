@@ -555,7 +555,7 @@ test('access levels: nothing is sent for someone who may only read, and it goes 
     backend.coreApi.pageLevel = async () => level;
     const job = await backend.call(1, 'POST', '/jobs', jobBody('waits'));
     assert.strictEqual(job.body.status, 'queued');
-    assert.match(job.body.failure_reason, /only read ABCFold/);
+    assert.match(job.body.failure_reason, /no write access to ABCFold/);
     assert.ok((await backend.rows()).every(row => !row.slurm_job_id));
     level = 'write';
     await eventually(async () => (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body.status === 'SUBMITTED', 'sent once they may write');

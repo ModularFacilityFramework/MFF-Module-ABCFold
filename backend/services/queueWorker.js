@@ -16,7 +16,7 @@
 //   science       the same, towards Science (project items)
 //   getWorkspace  () -> { active, path, reason }  that person's workspace
 //   projectAccess (projectId) -> that person's access, see projects.js
-//   readOnly      () -> true when they may now only read ABCFold
+//   readOnly      () -> true when they may no longer change anything in ABCFold
 const slurmClient = require('./slurmClient');
 const moduleCall = require('./moduleCall');
 const { projectAccess, whyCannotRun } = require('./projects');
@@ -209,7 +209,7 @@ async function sendQueuedJob(actor, conn, job) {
   // none, or has since been moved into the template: it still runs.)
   let sent = null;
   if (await actor.readOnly()) {
-    sent = { success: false, status: 403, error: 'You can only read ABCFold: sending a job needs write access.', retryable: true };
+    sent = { success: false, status: 403, error: 'This account has no write access to ABCFold, so the job is not sent.', retryable: true };
   }
   if (!sent && job.project_id && !job.in_template) {
     const refusal = whyCannotRun(await actor.projectAccess(job.project_id));
