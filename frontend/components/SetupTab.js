@@ -38,7 +38,7 @@ const EDITABLE_FIELDS = [
   'default_mem', 'default_time', 'default_mmseqs2', 'default_templates'
 ];
 
-function SetupTab({ coreApi }) {
+function SetupTab({ coreApi, readOnly }) {
   const { api } = coreApi;
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +120,7 @@ function SetupTab({ coreApi }) {
 
   function handleSubmit(e) {
     e.preventDefault();
+    if (readOnly) return;
     setSaving(true);
     setError('');
     api.put('/abcfold/settings', form)
@@ -274,7 +275,8 @@ function SetupTab({ coreApi }) {
       {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}
 
-      <button type="submit" className={styles.saveButton} disabled={saving}>
+      {readOnly && <p className={styles.hint}>You can only read this page: saving needs write access.</p>}
+      <button type="submit" className={styles.saveButton} disabled={saving || readOnly}>
         {saving ? 'Saving...' : 'Save settings'}
       </button>
 

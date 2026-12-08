@@ -102,7 +102,7 @@ function projectLabel(project) {
   return project ? `${project.number} — ${project.title}` : 'No project';
 }
 
-function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, submitted, onSubmittedShown }) {
+function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, canSend, canDelete, submitted, onSubmittedShown }) {
   const { api } = coreApi;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -886,9 +886,14 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
         {(isDraft || isTerminal) && (
           <p className={styles.submissionNote}>
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
-            {' '}{onEditJob && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
-            immediately, unchanged.
-            {selection && !selection.canCreate && ` Rerun is off here${selection.reason ? ` (${selection.reason})` : ''}: ${onEditJob ? 'use Resubmit or Clone, then choose' : 'choose'} a project you can write.`}
+            {!canSend && ' You can only read this page: running it again needs write access.'}
+            {canSend && (
+              <>
+                {' '}{onEditJob && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
+                immediately, unchanged.
+                {selection && !selection.canCreate && ` Rerun is off here${selection.reason ? ` (${selection.reason})` : ''}: ${onEditJob ? 'use Resubmit or Clone, then choose' : 'choose'} a project you can write.`}
+              </>
+            )}
           </p>
         )}
 
@@ -901,9 +906,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
                   {paramsLoading ? 'Loading...' : 'Edit'}
                 </button>
               )}
-              <button type="button" className={styles.dangerButton} onClick={handleCancelQueued} disabled={cancelling}>
-                {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
-              </button>
+              {canSend && (
+                <button type="button" className={styles.dangerButton} onClick={handleCancelQueued} disabled={cancelling}>
+                  {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
+                </button>
+              )}
             </>
           )}
           {(isDraft || isTerminal) && (
@@ -913,15 +920,17 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
                   {paramsLoading ? 'Loading...' : 'Resubmit'}
                 </button>
               )}
-              <button
-                type="button"
-                className={styles.refreshButton}
-                onClick={handleRerun}
-                disabled={rerunning || Boolean(selection && !selection.canCreate)}
-                title={selection && !selection.canCreate ? selection.reason || undefined : undefined}
-              >
-                {rerunning ? 'Rerunning...' : 'Rerun'}
-              </button>
+              {canSend && (
+                <button
+                  type="button"
+                  className={styles.refreshButton}
+                  onClick={handleRerun}
+                  disabled={rerunning || Boolean(selection && !selection.canCreate)}
+                  title={selection && !selection.canCreate ? selection.reason || undefined : undefined}
+                >
+                  {rerunning ? 'Rerunning...' : 'Rerun'}
+                </button>
+              )}
             </>
           )}
           {onCloneJob && (
@@ -934,7 +943,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, su
               Go to Setup
             </button>
           )}
-          {(isDraft || isTerminal) && (
+          {(isDraft || isTerminal) && canDelete && (
             confirmingDelete ? (
               <>
                 <button type="button" className={styles.dangerButton} onClick={handleDelete} disabled={deleting}>

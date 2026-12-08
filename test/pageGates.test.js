@@ -23,3 +23,35 @@ test('the server routes behind them ask for the same pages', () => {
   assert.match(routes, /router\.post\('\/jobs', coreApi\.authenticateToken, coreApi\.requirePage\('run'\)/);
   assert.match(routes, /router\.put\('\/settings', coreApi\.authenticateToken, coreApi\.requirePage\('setup'\)/);
 });
+
+// Core's access levels: it asks for write on anything but a GET, except for the
+// manifest's "readRoutes".
+test('every POST that only looks is a readRoute and asks to read; nothing that changes is', () => {
+  const manifest = JSON.parse(read('module.manifest.json'));
+  assert.strictEqual(manifest.accessLevels, true);
+  const routes = read('backend/routes/abcfoldRoutes.js');
+  const asksToRead = [...routes.matchAll(/router\.(\w+)\('([^']+)',[^\n]*ONLY_LOOKS/g)]
+    .map(m => `${m[1].toUpperCase()} ${m[2]}`).sort();
+  assert.deepStrictEqual(manifest.readRoutes.map(r => `${r.method} ${r.path}`).sort(), asksToRead);
+  assert.deepStrictEqual(asksToRead, [
+    'POST /jobs/:id/download-ticket', 'POST /jobs/:id/report-ticket', 'POST /jobs/preview', 'POST /settings/preview'
+  ]);
+  assert.deepStrictEqual(manifest.pages.filter(p => p.admin).map(p => p.key), ['databases']);
+});
+
+test('buttons that change something need write access, and an older core gives it', () => {
+  const tabs = read('frontend/components/ABCFoldTab.js');
+  assert.match(tabs, /typeof access\.canWrite !== 'function' \|\| access\.canWrite\(key\)/);
+  assert.match(tabs, /canDelete: may\('results'\)/);
+  assert.match(tabs, /onCloneJob: has\('run'\) && may\('run'\)/);
+  assert.match(read('frontend/components/SetupTab.js'), /disabled=\{saving \|\| readOnly\}/);
+  assert.match(read('frontend/components/RunTab.js'), /disabled=\{submitting \|\| !workspaceActive \|\| readOnly\}/);
+  const results = read('frontend/components/ResultsTab.js');
+  assert.match(results, /\{canSend && \(\s+<button[^\n]*handleCancelQueued/);
+  assert.match(results, /\{canSend && \([\s\S]{0,200}onClick=\{handleRerun\}/);
+  assert.match(results, /\(isDraft \|\| isTerminal\) && canDelete && \(/);
+  const databases = read('frontend/components/DatabasesTab.js');
+  for (const flag of ['job.canStop', 'job.canResume', 'database.canUpdate &&', 'database.canCheck']) {
+    assert.ok(databases.includes(`!readOnly && ${flag}`), flag);
+  }
+});

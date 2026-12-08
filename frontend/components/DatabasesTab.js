@@ -67,7 +67,7 @@ function History({ coreApi, jobs, names }) {
   );
 }
 
-function DatabasesTab({ coreApi }) {
+function DatabasesTab({ coreApi, readOnly }) {
   const { api } = coreApi;
   const { SortHeader } = coreApi.ui;
   const [data, setData] = useState(null);
@@ -154,8 +154,11 @@ function DatabasesTab({ coreApi }) {
         {data.checkedAt ? ` · looked at ${dateTime(data.checkedAt)}` : ''}
         {' '}<Help coreApi={coreApi} page="databases" anchor="table" label="Genetic databases" />
       </p>
-      {data.canChange === false && (
-        <p className={styles.muted}>You can look at the databases, the history and the logs. Only staff can update, check, stop or resume them.</p>
+      {(readOnly || data.canChange === false) && (
+        <p className={styles.muted}>
+          You can look at the databases, the history and the logs.{' '}
+          {data.canChange === false ? 'Only staff can update, check, stop or resume them.' : 'Updating, checking, stopping and resuming need write access.'}
+        </p>
       )}
       {error && <p className={styles.error}>{error}</p>}
       {actionError && <p className={styles.error}>{actionError}</p>}
@@ -170,8 +173,8 @@ function DatabasesTab({ coreApi }) {
             <div className={styles.cardHead}>
               <span>{title}</span>
               {chip(JOB_STATE[job.state] || { label: job.state, tone: 'info' })}
-              {job.canStop && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/stop`)}>Stop</button>}
-              {job.canResume && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/resume`)}>Resume</button>}
+              {!readOnly && job.canStop && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/stop`)}>Stop</button>}
+              {!readOnly && job.canResume && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/resume`)}>Resume</button>}
               <button type="button" className={styles.button} aria-expanded={open} onClick={() => setLogJob(open ? null : job.id)}>{open ? 'Hide log' : 'Log'}</button>
               <Help coreApi={coreApi} page="databases" anchor="progress" label="Progress of an update" />
             </div>
@@ -222,11 +225,11 @@ function DatabasesTab({ coreApi }) {
                   {database.statusNote && <div className={styles.muted}>{database.statusNote}</div>}
                 </td>
                 <td>
-                  {database.canUpdate && (
+                  {!readOnly && database.canUpdate && (
                     <button type="button" className={styles.button} disabled={working}
                       onClick={() => { if (window.confirm(updateQuestion(database))) act(`/genetic-databases/${database.id}/update`); }}>Update</button>
                   )}
-                  {database.canCheck && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-databases/${database.id}/check`)}>Check</button>}
+                  {!readOnly && database.canCheck && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-databases/${database.id}/check`)}>Check</button>}
                   {!database.canUpdate && !database.canCheck && <span className={styles.muted}>{database.noUpdateReason}</span>}
                 </td>
               </tr>

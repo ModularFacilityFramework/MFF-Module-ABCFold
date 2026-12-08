@@ -72,7 +72,7 @@ function usableDraft(draft) {
     && draft.models && typeof draft.models === 'object' && typeof draft.jobName === 'string';
 }
 
-function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId }) {
+function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId, readOnly }) {
   const { api } = coreApi;
   // The form fields are one saved draft. The generated script and input JSON
   // are saved separately: each saved value has a size limit, and a long
@@ -607,7 +607,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
 
       {error && <p className={styles.fieldError}>{error}</p>}
 
-      <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive}>
+      {readOnly && <p className={styles.hint}>You can only read this page: running a job needs write access.</p>}
+      <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive || readOnly}>
         {submitting ? 'Running...' : (editingJobId ? 'Resubmit' : 'Run job')}
       </button>
       <button

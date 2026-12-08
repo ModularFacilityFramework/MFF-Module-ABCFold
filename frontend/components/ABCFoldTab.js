@@ -33,7 +33,8 @@ const TABS = [
 function ABCFoldTab({ coreApi }) {
   // pages is null when nothing is restricted (every declared tab shows),
   // otherwise the page keys this user may see.
-  const { loading, visible, pages } = coreApi.useModuleAccess(manifest.id);
+  const access = coreApi.useModuleAccess(manifest.id);
+  const { loading, visible, pages } = access;
   // Which tab is open, remembered per user across leaving the page and reloads
   // (see usePageState.js). A saved tab this user can no longer see falls back
   // to the default below.
@@ -88,12 +89,21 @@ function ABCFoldTab({ coreApi }) {
   // without it the button would do nothing, and the server refuses its routes
   // (requirePage). Rerun and Cancel stay: their routes accept 'results'.
   const has = key => visibleTabs.some(t => t.key === key);
+  // Whether this person may change things on a page, or only read it (core
+  // v0.1.328; an older core has no levels). The server checks it again.
+  const may = key => typeof access.canWrite !== 'function' || access.canWrite(key);
+  // Resubmit, Rerun and Cancel are allowed from Run or Results.
+  const maySend = may('run') || may('results');
   let extraProps = {};
+  if (currentTab.key === 'setup' || currentTab.key === 'databases') {
+    extraProps = { readOnly: !may(currentTab.key) };
+  }
   if (currentTab.key === 'run') {
     extraProps = {
       prefill: runPrefill,
       prefillStatus: runPrefillStatus,
       editingJobId,
+      readOnly: !(editingJobId ? maySend : may('run')),
       // The prefill is applied once; after that the Run tab's own saved draft
       // is the form (see RunTab.js).
       onPrefillApplied: () => {
@@ -118,13 +128,15 @@ function ABCFoldTab({ coreApi }) {
       // result is loadJobParams()'s own { status, params? } shape (see
       // ResultsTab.js) - passed straight through rather than unwrapped
       // here, so RunTab.js can tell "found" and "not_found" apart itself.
-      onEditJob: has('run') ? (result, jobId) => {
+      canSend: maySend,
+      canDelete: may('results'),
+      onEditJob: has('run') && maySend ? (result, jobId) => {
         setRunPrefill(result.status === 'found' ? result.params : null);
         setRunPrefillStatus(result.status);
         setEditingJobId(jobId);
         setActiveTab('run');
       } : undefined,
-      onCloneJob: has('run') ? result => {
+      onCloneJob: has('run') && may('run') ? result => {
         setRunPrefill(result.status === 'found' ? result.params : null);
         setRunPrefillStatus(result.status);
         setEditingJobId(null);

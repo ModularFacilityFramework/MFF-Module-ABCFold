@@ -16,6 +16,7 @@
 //   science       the same, towards Science (project items)
 //   getWorkspace  () -> { active, path, reason }  that person's workspace
 //   projectAccess (projectId) -> that person's access, see projects.js
+//   readOnly      () -> true when they may now only read ABCFold
 const slurmClient = require('./slurmClient');
 const moduleCall = require('./moduleCall');
 const { projectAccess, whyCannotRun } = require('./projects');
@@ -45,6 +46,15 @@ function siteLimit(coreApi) {
   return jobsAtOnce(config.JOBS_AT_ONCE);
 }
 
+// Core's access levels (v0.1.328): someone left with no write access on Run or
+// Results has nothing more sent for them. Only a clear 'none' or 'read' counts;
+// an older core has no levels.
+async function onlyReads(coreApi, userOrId) {
+  if (typeof coreApi.pageLevel !== 'function') return false;
+  const levels = await Promise.all(['run', 'results'].map(page => coreApi.pageLevel(userOrId, page)));
+  return levels.every(level => level === 'none' || level === 'read');
+}
+
 // The actor for a person's own request: their own token, their own workspace.
 function requestActor(coreApi, req) {
   return {
@@ -53,7 +63,8 @@ function requestActor(coreApi, req) {
     slurm: slurmClient.asCaller(coreApi, req.headers.authorization),
     science: moduleCall.asCaller(coreApi, req.headers.authorization, 'science'),
     getWorkspace: () => coreApi.getUserWorkspacePath(req.user),
-    projectAccess: projectId => projectAccess(coreApi, req.user, projectId)
+    projectAccess: projectId => projectAccess(coreApi, req.user, projectId),
+    readOnly: () => onlyReads(coreApi, req.user)
   };
 }
 
@@ -68,6 +79,7 @@ function backgroundActor(coreApi, userId) {
     slurm: slurmClient.asUser(coreApi, userId),
     science: moduleCall.asUser(coreApi, userId, 'science'),
     projectAccess: projectId => projectAccess(coreApi, userId, projectId),
+    readOnly: () => onlyReads(coreApi, userId),
     getWorkspace: async () => {
       if (typeof coreApi.getUserWorkspacePathForUserId !== 'function') {
         return { active: false, path: null, reason: 'forbidden' };
@@ -196,7 +208,10 @@ async function sendQueuedJob(actor, conn, job) {
   // run it in its project now. (A job queued before jobs had projects has
   // none, or has since been moved into the template: it still runs.)
   let sent = null;
-  if (job.project_id && !job.in_template) {
+  if (await actor.readOnly()) {
+    sent = { success: false, status: 403, error: 'You can only read ABCFold: sending a job needs write access.', retryable: true };
+  }
+  if (!sent && job.project_id && !job.in_template) {
     const refusal = whyCannotRun(await actor.projectAccess(job.project_id));
     if (refusal) sent = { success: false, status: refusal.status, error: refusal.message, retryable: refusal.retryable };
   }

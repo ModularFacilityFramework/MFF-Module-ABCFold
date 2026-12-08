@@ -545,6 +545,23 @@ test('Slurm down or refusing: the job stays queued, first in line, with the reas
   } finally { await backend.stop(); }
 });
 
+test('access levels: nothing is sent for someone who may only read, and it goes once they may write again', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    // core v0.1.328
+    let level = 'read';
+    backend.coreApi.pageLevel = async () => level;
+    const job = await backend.call(1, 'POST', '/jobs', jobBody('waits'));
+    assert.strictEqual(job.body.status, 'queued');
+    assert.match(job.body.failure_reason, /only read ABCFold/);
+    assert.ok((await backend.rows()).every(row => !row.slurm_job_id));
+    level = 'write';
+    await eventually(async () => (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body.status === 'SUBMITTED', 'sent once they may write');
+  } finally { await backend.stop(); }
+});
+
 test('Slurm unreachable while checking the running job: nothing is sent', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();

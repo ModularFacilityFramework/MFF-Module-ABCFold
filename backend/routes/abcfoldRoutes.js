@@ -507,6 +507,11 @@ async function jobWithQueuePosition(conn, jobId, ownerId) {
   };
 }
 
+// requirePage asks for write access on anything but a GET. These POSTs only look
+// (a preview, a ticket for a download), so reading the page is enough; they are
+// also the manifest's "readRoutes".
+const ONLY_LOOKS = { level: 'read' };
+
 module.exports = function buildRouter(coreApi) {
   const router = express.Router();
 
@@ -557,7 +562,7 @@ module.exports = function buildRouter(coreApi) {
   // whatever's currently in the Setup tab's form, without saving anything.
   // Lets the preview update live as the user edits fields, instead of only
   // refreshing after a real Save.
-  router.post('/settings/preview', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
+  router.post('/settings/preview', coreApi.authenticateToken, coreApi.requirePage('setup', ONLY_LOOKS), async (req, res) => {
     try {
       res.json(await buildSettingsResponse(coreApi, req, normalizeSettings(req.body)));
     } catch (err) {
@@ -626,7 +631,7 @@ module.exports = function buildRouter(coreApi) {
   // the Run tab show (and let the user edit) a real sbatch script before
   // ever creating a job, the same live-preview pattern already used by
   // POST /settings/preview on the Setup tab.
-  router.post('/jobs/preview', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
+  router.post('/jobs/preview', coreApi.authenticateToken, coreApi.requirePage('run', ONLY_LOOKS), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
@@ -1052,7 +1057,7 @@ module.exports = function buildRouter(coreApi) {
   // checks of the single-file download above (login, the Results page, the
   // job must be the caller's own); the archive itself is then served by
   // GET /jobs/:id/download-all/:ticket below.
-  router.post('/jobs/:id/download-ticket', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
+  router.post('/jobs/:id/download-ticket', coreApi.authenticateToken, coreApi.requirePage('results', ONLY_LOOKS), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const job = await findVisibleJob(coreApi, req, res, conn);
@@ -1129,7 +1134,7 @@ module.exports = function buildRouter(coreApi) {
   // POST /api/abcfold/jobs/:id/report-ticket - mints the ticket the Report
   // tab's iframe URL carries. 404 when the job's folder has no index.html
   // (ABCFold writes it only with visualizations on), so the tab can say so.
-  router.post('/jobs/:id/report-ticket', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
+  router.post('/jobs/:id/report-ticket', coreApi.authenticateToken, coreApi.requirePage('results', ONLY_LOOKS), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
       const job = await findVisibleJob(coreApi, req, res, conn);

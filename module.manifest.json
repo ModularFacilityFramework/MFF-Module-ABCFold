@@ -1,9 +1,10 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.132",
+  "version": "0.1.133",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
+  "accessLevels": true,
   "pages": [
     {
       "key": "setup",
@@ -22,7 +23,8 @@
     },
     {
       "key": "databases",
-      "label": "Genetic databases"
+      "label": "Genetic databases",
+      "admin": true
     }
   ],
   "backendEntry": "backend/index.js",
@@ -66,6 +68,24 @@
     {
       "key": "MAMBA_ROOT_PREFIX",
       "description": "Optional: absolute path of the micromamba root folder used by job scripts."
+    }
+  ],
+  "readRoutes": [
+    {
+      "method": "POST",
+      "path": "/settings/preview"
+    },
+    {
+      "method": "POST",
+      "path": "/jobs/preview"
+    },
+    {
+      "method": "POST",
+      "path": "/jobs/:id/download-ticket"
+    },
+    {
+      "method": "POST",
+      "path": "/jobs/:id/report-ticket"
     }
   ],
   "publicRoutes": [
