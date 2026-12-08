@@ -14,10 +14,14 @@ test('no browser popup anywhere in the frontend', () => {
   }
 });
 
-// MFF's own screens only: ABCFold's report keeps its own links, which open new
-// tabs (the report frame's allow-popups is for them).
-test('no screen of this module opens a new tab or window', () => {
+// The only new tab a screen of this module offers is the report's, which people
+// asked to keep. (The report's own links are ABCFold's.)
+test('the report is the only thing a screen offers in a new tab', () => {
+  const found = [];
   for (const file of files(path.join(__dirname, '..', 'frontend')).filter(name => name.endsWith('.js'))) {
-    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /window\.open\(|_blank/, file);
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /window\.open\(/, file);
+    for (const line of text.split('\n').filter(l => l.includes('_blank'))) found.push(`${path.basename(file)}: ${line.trim()}`);
   }
+  assert.deepStrictEqual(found, ['ResultsTab.js: <a href={reportUrl} target="_blank" rel="noopener noreferrer">open in a new tab</a>']);
 });
