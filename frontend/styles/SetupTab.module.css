@@ -51,6 +51,11 @@
   color: var(--ink);
 }
 
+/* A heading that opens and closes its block. */
+.sectionToggle {
+  cursor: pointer;
+}
+
 .hint {
   font-size: 14px;
   color: var(--ink-muted);

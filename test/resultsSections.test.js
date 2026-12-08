@@ -28,3 +28,9 @@ test('the script on the Run tab starts closed and stays as it was left', () => {
   assert.match(run, /usePageState\(coreApi, 'run\.scriptOpen', false,/);
   assert.match(run, /<details open=\{scriptOpen\}>[\s\S]*?setScriptOpen\(!scriptOpen\)[\s\S]*?className=\{styles\.scriptEditor\}[\s\S]*?<\/details>/);
 });
+
+test('the script preview on the Setup tab starts closed and stays as it was left', () => {
+  const setup = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'SetupTab.js'), 'utf8');
+  assert.match(setup, /usePageState\(coreApi, 'setup\.scriptOpen', false,/);
+  assert.match(setup, /<details open=\{scriptOpen\}>[\s\S]*?setScriptOpen\(!scriptOpen\)[\s\S]*?className=\{styles\.scriptEditor\}[\s\S]*?<\/details>/);
+});

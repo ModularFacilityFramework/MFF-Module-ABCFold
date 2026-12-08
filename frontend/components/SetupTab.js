@@ -45,6 +45,8 @@ function SetupTab({ coreApi, readOnly }) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // The script preview starts closed; whether it is open is remembered.
+  const [scriptOpen, setScriptOpen] = usePageState(coreApi, 'setup.scriptOpen', false, v => typeof v === 'boolean');
   const [savedDraft, setSavedDraft] = usePageState(
     coreApi, 'setup.draft', null,
     v => v === null || (typeof v === 'object' && v !== null && typeof v.fields === 'object' && v.fields !== null)
@@ -280,17 +282,26 @@ function SetupTab({ coreApi, readOnly }) {
         {saving ? 'Saving...' : 'Save settings'}
       </button>
 
-      <h4 className={styles.sectionTitle}>sbatch script preview <Help coreApi={coreApi} page="setup" anchor="setup" label="sbatch script preview" /></h4>
-      <p className={styles.hint}>
-        Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
-        actual jobs created in the Run tab will differ based on what you enter there. It cannot be edited.
-      </p>
-      <textarea
-        className={styles.scriptEditor}
-        value={form.sbatchPreview ?? ''}
-        readOnly
-        spellCheck={false}
-      />
+      {/* Opens and closes like the script block on the Run tab. */}
+      <details open={scriptOpen}>
+        <summary
+          className={`${styles.sectionTitle} ${styles.sectionToggle}`}
+          onClick={e => { e.preventDefault(); setScriptOpen(!scriptOpen); }}
+        >
+          sbatch script preview
+        </summary>
+        <p className={styles.hint}>
+          Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
+          actual jobs created in the Run tab will differ based on what you enter there. It cannot be edited.
+          {' '}<Help coreApi={coreApi} page="setup" anchor="setup" label="sbatch script preview" />
+        </p>
+        <textarea
+          className={styles.scriptEditor}
+          value={form.sbatchPreview ?? ''}
+          readOnly
+          spellCheck={false}
+        />
+      </details>
     </form>
   );
 }
