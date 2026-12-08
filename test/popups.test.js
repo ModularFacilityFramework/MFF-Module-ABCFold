@@ -14,8 +14,10 @@ test('no browser popup anywhere in the frontend', () => {
   }
 });
 
-test('nothing opens in a new tab or window', () => {
+// MFF's own screens only: ABCFold's report keeps its own links, which open new
+// tabs (the report frame's allow-popups is for them).
+test('no screen of this module opens a new tab or window', () => {
   for (const file of files(path.join(__dirname, '..', 'frontend')).filter(name => name.endsWith('.js'))) {
-    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /window\.open\(|_blank|allow-popups/, file);
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /window\.open\(|_blank/, file);
   }
 });

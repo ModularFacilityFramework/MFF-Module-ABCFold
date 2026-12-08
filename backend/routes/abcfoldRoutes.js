@@ -92,7 +92,7 @@ function slugify(text) {
 // Allow-Origin headers. They replace what the application sets on its
 // responses.
 const REPORT_HEADERS = {
-  'Content-Security-Policy': 'sandbox allow-scripts allow-downloads',
+  'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-downloads',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'cross-origin',
@@ -116,7 +116,7 @@ function openReportFile(jobDir, segments) {
 // its scripts, stylesheets, plots and structure files by RELATIVE path, so the
 // whole output folder has to be served under one URL prefix - fetching the
 // html alone and rendering it from a blob (the first attempt) leaves every
-// one of those references dangling. An iframe can't send an
+// one of those references dangling. An iframe/new tab can't send an
 // Authorization header, so access is by a short-lived ticket carried in the
 // URL path (a path segment, not a query param, precisely so the relative
 // references inherit it). Same idea as the Doppio module's proxy ticket.
@@ -1164,11 +1164,14 @@ module.exports = function buildRouter(coreApi) {
   // the application's own address. REPORT_HEADERS keeps it away from the
   // application: see the comment there.
   router.get('/jobs/:id/report/:ticket/*splat', async (req, res) => {
-    // The application's "same origin only" framing makes the browser refuse the
-    // report's own pages ("refused to connect"): the sandboxed report has no
-    // origin, and it frames its pLDDT plot and shows its PAE plots in place.
-    // Refusals lose the header too, so that they can be read. The link needs its
-    // secret ticket, and what it shows stays sandboxed.
+    // Two headers the application sets on everything make the browser refuse
+    // the report's own pages ("refused to connect"), because the sandboxed
+    // report has no origin: the opener policy blocks the new tabs it opens
+    // (PAE plots, models; ERR_BLOCKED_BY_RESPONSE), and "same origin only"
+    // framing blocks its pLDDT plot. Refusals lose them too, so that they can
+    // be read. The link needs its secret ticket, and what it shows stays
+    // sandboxed wherever it is opened.
+    res.removeHeader('Cross-Origin-Opener-Policy');
     res.removeHeader('X-Frame-Options');
     if (!checkReportTicket(req.params.ticket, req.params.id)) {
       return res.status(401).json({ error: 'Report link expired - close and open Report again' });
@@ -1206,7 +1209,7 @@ module.exports = function buildRouter(coreApi) {
     res.removeHeader('Access-Control-Allow-Credentials');
     const extension = path.extname(segments[segments.length - 1]);
     res.type(extension || 'application/octet-stream');
-    // Pages are changed a little on the way out: see reportPages.js.
+    // PAE pages need one change to run in the sandbox: see reportPages.js.
     if (extension.toLowerCase() === '.html' && stat.size <= LARGEST_ADAPTED_PAGE) {
       let page;
       try {

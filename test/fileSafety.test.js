@@ -1,6 +1,5 @@
 // Only a job's own files are served, and its report is sandboxed.
 const test = require('node:test');
-const { STAY_HERE } = require('../backend/services/reportPages');
 const assert = require('node:assert');
 const fs = require('fs/promises');
 const os = require('os');
@@ -172,28 +171,30 @@ test('the report page is sandboxed: it never gets the application\'s origin', as
     const csp = res.headers['content-security-policy'];
     assert.match(csp, /^sandbox /);
     assert.match(csp, /allow-scripts/);
-    assert.ok(!/allow-same-origin|allow-popups|allow-top-navigation|allow-forms/.test(csp), csp);
+    assert.ok(!/allow-same-origin|allow-popups-to-escape-sandbox|allow-top-navigation|allow-forms/.test(csp), csp);
     assert.strictEqual(res.headers['x-content-type-options'], 'nosniff');
     assert.strictEqual(res.headers['referrer-policy'], 'no-referrer');
     // a sandboxed page is "cross-origin" to its own files
     assert.strictEqual(res.headers['cross-origin-resource-policy'], 'cross-origin');
     assert.strictEqual(res.headers['access-control-allow-origin'], '*');
     assert.strictEqual(res.headers['access-control-allow-credentials'], undefined);
-    // The report frames its own pages, and a sandboxed page has no origin: a
-    // framing rule makes the browser refuse the inner frame.
+    // The report frames its own pages and opens others in new tabs, and a
+    // sandboxed page has no origin: a framing rule makes the browser refuse
+    // the inner frame, an opener policy the new tab.
     assert.ok(!/frame-ancestors/.test(csp), csp);
     const plot = await request('GET', `${s.base}/jobs/1/report/${ticket}/.plots/p.js`);
     const expired = await request('GET', `${s.base}/jobs/1/report/${'0'.repeat(48)}/index.html`);
     assert.strictEqual(expired.status, 401);
     for (const answer of [res, plot, expired]) {
       assert.strictEqual(answer.headers['x-frame-options'], undefined);
+      assert.strictEqual(answer.headers['cross-origin-opener-policy'], undefined);
     }
     const head = await request('HEAD', `${s.base}/jobs/1/report/${ticket}/index.html`);
     assert.strictEqual(head.status, 200);
     assert.strictEqual(head.body, '');
     const frame = await fs.readFile(path.join(__dirname, '..', 'frontend', 'components', 'ResultsTab.js'), 'utf8');
     const sandbox = /<iframe[^>]* sandbox="([^"]*)"/.exec(frame)[1];
-    assert.ok(!/allow-same-origin|allow-popups/.test(sandbox), sandbox);
+    assert.ok(!/allow-same-origin|allow-popups-to-escape-sandbox/.test(sandbox), sandbox);
   } finally {
     await s.done();
   }
@@ -208,7 +209,7 @@ test('a PAE page is sent adapted to the sandbox, with its true length', async ()
     const ticket = await reportTicket(s.base, 1);
     const url = `${s.base}/jobs/1/report/${ticket}/.plots/m_pae_plot.html`;
     const res = await request('GET', url);
-    assert.strictEqual(res.body, STAY_HERE + page.replace('<script', '<script crossorigin="anonymous"'));
+    assert.strictEqual(res.body, page.replace('<script', '<script crossorigin="anonymous"'));
     assert.strictEqual(Number(res.headers['content-length']), res.body.length);
     assert.match(res.headers['content-security-policy'], /^sandbox /);
     const head = await request('HEAD', url);
