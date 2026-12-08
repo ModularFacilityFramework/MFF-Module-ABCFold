@@ -1312,3 +1312,44 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     await backend.stop();
   }
 });
+
+test('shutting down: no queued job is sent and nothing is written; it goes out after the restart', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    backend.coreApi.isShuttingDown = () => true;
+    assert.deepStrictEqual(await backend.ticker.tick(), { skipped: 'shutting down' });
+    await backend.call(1, 'POST', '/jobs', jobBody('third')); // a request advances the queue too
+    const second = byName(await backend.rows(), 'second');
+    assert.strictEqual(second.status, 'queued');
+    assert.strictEqual(second.failure_reason, null);
+    assert.strictEqual(slurm.submissions.length, 1);
+
+    backend.coreApi.isShuttingDown = () => false;
+    await backend.ticker.tick();
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
+test('shutting down: core\'s handler waits for the pass under way, then no timer is left', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    slurm.finish(first.slurm_job_id);
+    const handlers = [];
+    backend.coreApi.onShutdown = fn => handlers.push(fn);
+    backend.ticker.start();
+    assert.strictEqual(handlers.length, 1);
+    const pass = backend.ticker.tick();
+    await handlers[0]({ reason: 'test' });
+    assert.strictEqual(byName(await backend.rows(), 'second').status, 'SUBMITTED');
+    await pass;
+  } finally { await backend.stop(); }
+});

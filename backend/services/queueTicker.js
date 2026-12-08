@@ -17,6 +17,7 @@
 const { backgroundActor, advanceForActor, refreshJobStatus } = require('./queueWorker');
 const { syncOwnerItems, ownersWithPendingItems } = require('./projectItems');
 const { TERMINAL_STATES, QUEUED, DRAFT } = require('./jobStates');
+const { isShuttingDown } = require('./shutdown');
 
 const DEFAULT_INTERVAL_MS = 30 * 1000;
 const FIRST_TICK_DELAY_MS = 5 * 1000;
@@ -31,7 +32,7 @@ function createQueueTicker(coreApi, {
 } = {}) {
   let timer = null;
   let firstTimer = null;
-  let running = false;
+  let running = null; // the pass now under way, as a promise
   let warnedUnsupported = false;
   let ticks = 0;
 
@@ -55,6 +56,7 @@ function createQueueTicker(coreApi, {
   // itself (a slow Slurm must not pile ticks up). Returns a small summary.
   async function tick() {
     if (running) return { skipped: 'busy' };
+    if (isShuttingDown(coreApi)) return { skipped: 'shutting down' };
     if (typeof coreApi.callModuleAsUser !== 'function' || typeof coreApi.getUserWorkspacePathForUserId !== 'function') {
       // An older core: nothing can be done without a request. The queue still
       // advances from users' own requests (the Results tab polls), as before.
@@ -64,13 +66,22 @@ function createQueueTicker(coreApi, {
       }
       return { skipped: 'unsupported' };
     }
-    running = true;
+    running = pass();
+    try {
+      return await running;
+    } finally {
+      running = null;
+    }
+  }
+
+  async function pass() {
     const summary = { users: 0, outcomes: {} };
     let conn;
     try {
       conn = await coreApi.pool.getConnection();
       const owners = await conn.query("SELECT DISTINCT owner_id FROM abcfold_jobs WHERE status = 'queued'");
       for (const row of owners) {
+        if (isShuttingDown(coreApi)) return summary;
         const userId = row.owner_id;
         summary.users += 1;
         try {
@@ -98,13 +109,20 @@ function createQueueTicker(coreApi, {
       log.error(`abcfold: queue tick failed: ${err.message}`);
     } finally {
       if (conn) conn.release();
-      running = false;
     }
     return summary;
   }
 
   function start() {
-    if (timer) return;
+    if (timer || isShuttingDown(coreApi)) return;
+    // When core stops the backend: no more passes, and the one under way gets
+    // to record the Slurm number of a job it is sending (core allows 3 s).
+    if (typeof coreApi.onShutdown === 'function') {
+      coreApi.onShutdown(async () => {
+        stop();
+        await running;
+      });
+    }
     // unref: the timer alone must never keep the backend process alive.
     firstTimer = setTimeout(() => { tick(); }, firstDelayMs);
     firstTimer.unref();

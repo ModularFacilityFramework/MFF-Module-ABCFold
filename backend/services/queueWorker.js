@@ -27,6 +27,7 @@ const { isInputJsonName, BAD_INPUT_NAME } = require('./inputName');
 const { resolveRunName } = require('./runName');
 const { TERMINAL_STATES } = require('./jobStates');
 const { createStore, advanceQueue, jobsAtOnce } = require('./jobQueue');
+const { isShuttingDown } = require('./shutdown');
 
 // Fixed filename the Slurm module requires inside workDir before it will
 // submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
@@ -64,7 +65,8 @@ function requestActor(coreApi, req) {
     science: moduleCall.asCaller(coreApi, req.headers.authorization, 'science'),
     getWorkspace: () => coreApi.getUserWorkspacePath(req.user),
     projectAccess: projectId => projectAccess(coreApi, req.user, projectId),
-    readOnly: () => onlyReads(coreApi, req.user)
+    readOnly: () => onlyReads(coreApi, req.user),
+    shuttingDown: () => isShuttingDown(coreApi)
   };
 }
 
@@ -80,6 +82,7 @@ function backgroundActor(coreApi, userId) {
     science: moduleCall.asUser(coreApi, userId, 'science'),
     projectAccess: projectId => projectAccess(coreApi, userId, projectId),
     readOnly: () => onlyReads(coreApi, userId),
+    shuttingDown: () => isShuttingDown(coreApi),
     getWorkspace: async () => {
       if (typeof coreApi.getUserWorkspacePathForUserId !== 'function') {
         return { active: false, path: null, reason: 'forbidden' };
@@ -198,6 +201,9 @@ async function refreshJobStatus(actor, conn, job) {
 // sure none of the user's other jobs is running). The run parameters come
 // from the row (run_params) - the request that created the job is long gone.
 async function sendQueuedJob(actor, conn, job) {
+  // The backend is stopping: send nothing, write nothing - the job stays
+  // queued and goes out after the restart.
+  if (actor.shuttingDown()) return { success: false, retryable: true, error: 'MFF is restarting.' };
   let params = {};
   try {
     params = job.run_params ? JSON.parse(job.run_params) : {};
