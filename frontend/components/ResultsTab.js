@@ -1005,10 +1005,10 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
                     ? (
                       <>
                         <p className={styles.hint}>
-                          Showing <code>output/index.html</code> — {reportUrl.replace(/\/report\/[0-9a-f]+\//, '/report/…/')} —{' '}
-                          <a href={reportUrl} target="_blank" rel="noopener noreferrer">open in a new tab</a>
+                          Showing <code>output/index.html</code> — {reportUrl.replace(/\/report\/[0-9a-f]+\//, '/report/…/')}.
+                          Its plots open here; your browser&apos;s Back button returns to the report.
                         </p>
-                        <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-scripts allow-popups allow-downloads" title="ABCFold report" />
+                        <iframe className={styles.reportFrame} src={reportUrl} sandbox="allow-scripts allow-downloads" title="ABCFold report" />
                       </>
                     )
                     : <p className={styles.empty}>No report found for this job.</p>

@@ -13,3 +13,9 @@ test('no browser popup anywhere in the frontend', () => {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /\b(window\.)?(confirm|alert|prompt)\(/, file);
   }
 });
+
+test('nothing opens in a new tab or window', () => {
+  for (const file of files(path.join(__dirname, '..', 'frontend')).filter(name => name.endsWith('.js'))) {
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /window\.open\(|_blank|allow-popups/, file);
+  }
+});
