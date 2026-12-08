@@ -1171,7 +1171,7 @@ module.exports = function buildRouter(coreApi) {
     // secret ticket, and what it shows stays sandboxed.
     res.removeHeader('X-Frame-Options');
     if (!checkReportTicket(req.params.ticket, req.params.id)) {
-      return res.status(401).json({ error: 'Report link expired - reopen the Report tab' });
+      return res.status(401).json({ error: 'Report link expired - close and open Report again' });
     }
     // Express decodes each segment, so an encoded slash arrives inside one.
     const segments = [].concat(req.params.splat);

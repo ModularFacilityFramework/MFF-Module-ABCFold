@@ -131,32 +131,29 @@
   word-break: break-word;
 }
 
-.tabBar {
-  display: flex;
-  gap: 4px;
+/* A block of a job that opens and closes. */
+.section {
   border-bottom: 1px solid var(--line);
-  margin: 16px 0 0;
 }
 
-.tabButton,
-.tabButtonActive {
-  padding: 8px 14px;
+.sectionHeader {
+  width: 100%;
+  padding: 10px 4px;
   border: none;
   background: none;
   cursor: pointer;
+  text-align: left;
   font-size: 13px;
-  color: var(--ink-muted);
-  border-bottom: 2px solid transparent;
-}
-
-.tabButtonActive {
-  color: var(--brand);
-  border-bottom-color: var(--brand);
   font-weight: 600;
+  color: var(--ink);
 }
 
-.tabPanel {
-  padding: 16px 0;
+.sectionHeader[aria-expanded="true"] {
+  color: var(--brand);
+}
+
+.sectionBody {
+  padding: 4px 0 16px;
 }
 
 .reportFrame {

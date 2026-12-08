@@ -1,0 +1,24 @@
+// The large blocks of a job on the Results tab are sections: closed by default,
+// opened with a click, and which are open is remembered per user.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const results = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'ResultsTab.js'), 'utf8');
+
+test('every block of a job is a section, the report among them', () => {
+  const list = /const SECTIONS = \[([\s\S]*?)\];/.exec(results)[1];
+  assert.deepStrictEqual([...list.matchAll(/key: '(\w+)'/g)].map(m => m[1]),
+    ['script', 'stdout', 'stderr', 'report', 'definition', 'msa', 'files']);
+  assert.doesNotMatch(results, /tabBar|activeTab/);
+});
+
+test('all start closed, and the open ones are kept as page state', () => {
+  assert.match(results, /const NONE_OPEN = \[\];/);
+  assert.match(results, /usePageState\(coreApi, 'results\.open', NONE_OPEN, Array\.isArray\)/);
+  assert.match(results, /aria-expanded=\{open\} onClick=\{\(\) => toggleSection\(key\)\}/);
+  assert.match(results, /\{open && <div className=\{styles\.sectionBody\}>/);
+  // the report is not fetched while its section is closed
+  assert.match(results, /if \(!reportOpen \|\| !selectedJobId\) return;/);
+});

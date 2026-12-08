@@ -167,7 +167,7 @@ function ABCFoldTab({ coreApi }) {
           ? null // nothing project-specific until the tabs have loaded
           : (
             <ActiveComponent
-              // Each project keeps its own Results view (open job and tab).
+              // Each project keeps its own Results view (the open job).
               key={currentTab.key === 'results' ? `results-${(selection && selection.projectId) || 0}` : currentTab.key}
               coreApi={coreApi}
               selection={selection}
