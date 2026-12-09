@@ -349,7 +349,12 @@ test('copies on every protein: each gets its own chains, and the job says so', o
     assert.strictEqual(made.status, 201, JSON.stringify(made.body));
     assert.strictEqual(made.body.homo_copies, 2);
     assert.strictEqual(made.body.chain_copies, 'A \u00d72, B \u00d73');
-    assert.deepStrictEqual(JSON.parse(made.body.input_json).sequences.map(e => e.protein.id), [['A', 'C'], ['B', 'D', 'E']]);
+    // a name typed by the user is a label, never a chain id (AlphaFold 3 refuses it)
+    const named = await backend.call(1, 'POST', '/jobs', { ...body, name: 'named', sequences: [{ ...body.sequences[0], id: 'CdQ' }, { ...body.sequences[1], id: 'my second protein' }] });
+    assert.strictEqual(named.status, 201, JSON.stringify(named.body));
+    assert.deepStrictEqual(JSON.parse(named.body.input_json).sequences.map(e => e.protein.id), [['A', 'B'], ['C', 'D', 'E']]);
+    assert.strictEqual(named.body.chain_copies, 'CdQ \u00d72, my second protein \u00d73');
+    assert.deepStrictEqual(JSON.parse(made.body.input_json).sequences.map(e => e.protein.id), [['A', 'B'], ['C', 'D', 'E']]);
     const listed = (await listOf(backend, 1))[0];
     assert.strictEqual(listed.chain_copies, 'A \u00d72, B \u00d73');
     assert.strictEqual(listed.run_params, undefined, 'the list does not carry the sequences');
@@ -364,7 +369,7 @@ test('copies on every protein: each gets its own chains, and the job says so', o
       assert.strictEqual(res.status, 400, JSON.stringify(res.body));
       assert.match(res.body.error, message);
     }
-    assert.strictEqual((await listOf(backend, 1)).length, 1);
+    assert.strictEqual((await listOf(backend, 1)).length, 2, 'the refused ones created nothing');
   } finally { await backend.stop(); }
 });
 
@@ -1281,14 +1286,14 @@ test('homo-oligomer: the copies are in the input, the job record, job.json and t
 
     const preview = await backend.call(1, 'POST', '/jobs/preview', body);
     assert.strictEqual(preview.status, 200);
-    assert.deepStrictEqual(JSON.parse(preview.body.inputJson).sequences[0].protein.id, ['A', 'D', 'E', 'F']);
+    assert.deepStrictEqual(JSON.parse(preview.body.inputJson).sequences[0].protein.id, ['A', 'B', 'C', 'D']);
 
     const made = await backend.call(1, 'POST', '/jobs', body);
     assert.strictEqual(made.status, 201, JSON.stringify(made.body));
     assert.strictEqual(made.body.homo_copies, 4);
     const sent = (await backend.call(1, 'GET', `/jobs/${made.body.id}`)).body;
     const input = JSON.parse(sent.input_json);
-    assert.deepStrictEqual(input.sequences.map(e => (e.protein || e.ligand).id), [['A', 'D', 'E', 'F'], 'B', 'C']);
+    assert.deepStrictEqual(input.sequences.map(e => (e.protein || e.ligand).id), [['A', 'B', 'C', 'D'], 'E', 'F']);
     assert.deepStrictEqual(JSON.parse(await fs.readFile(path.join(sent.output_dir, sent.input_json_filename), 'utf8')), input, 'the file the engines read');
     assert.strictEqual(JSON.parse(await fs.readFile(path.join(sent.output_dir, 'job.json'), 'utf8')).copies, 4);
     assert.strictEqual((await listOf(backend, 1))[0].homo_copies, 4);

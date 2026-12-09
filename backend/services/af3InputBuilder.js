@@ -10,32 +10,29 @@
 // contain `dialect` and `version` fields" (a real failure, seen in a job's
 // slurm.out). version 2 is known to work with this abcfold.
 
-const { chainCopies, copyIds } = require('./copies');
+const { chainCopies, assignChainIds } = require('./copies');
 
 // A protein asked for in several copies (checked by services/copies.js) becomes
 // that many chains - one entry whose id is a list of chain ids. `copies` is the
 // job's own number for its first protein; each entry may also carry its own.
+// The chain ids are made here (A, B, C ...), never taken from the entries: what
+// a user types as an entry's name is only a label, and AlphaFold 3 refuses
+// anything but upper-case letters as a chain id.
 function buildAf3Input({ name, sequences, modelSeeds, copies = 1 }) {
-  const counts = chainCopies(sequences, copies).counts || [];
-  // every id in use, so that no two proteins are given the same new one
-  const used = sequences.map(entry => ({ id: entry.id }));
-  const chainIds = (entry, n) => {
-    const ids = copyIds(entry.id, n, used);
-    if (n > 1) used.push(...ids.slice(1).map(id => ({ id })));
-    return ids;
-  };
+  const counts = chainCopies(sequences, copies).counts || sequences.map(() => 1);
+  const ids = assignChainIds(counts);
   return {
     dialect: 'alphafold3',
     version: 2,
     name,
     sequences: sequences.map((entry, i) => {
       if (entry.type === 'protein') {
-        return { protein: { id: chainIds(entry, counts[i] || 1), sequence: entry.sequence } };
+        return { protein: { id: ids[i], sequence: entry.sequence } };
       }
       if (entry.ccd) {
-        return { ligand: { id: entry.id, ccdCodes: [entry.ccd] } };
+        return { ligand: { id: ids[i], ccdCodes: [entry.ccd] } };
       }
-      return { ligand: { id: entry.id, smiles: entry.smiles } };
+      return { ligand: { id: ids[i], smiles: entry.smiles } };
     }),
     modelSeeds
   };

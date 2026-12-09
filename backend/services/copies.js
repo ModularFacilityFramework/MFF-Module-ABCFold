@@ -38,8 +38,7 @@ function firstProtein(sequences) {
   return (sequences || []).find(entry => entry && entry.type === 'protein') || null;
 }
 
-// A, B, ... Z, AA, AB, ... (like spreadsheet columns): the ids handed out to
-// extra copies.
+// A, B, ... Z, AA, AB, ... (like spreadsheet columns).
 function* chainIdNames() {
   for (let n = 1; ; n++) {
     let rest = n;
@@ -81,28 +80,28 @@ function copiesSummary(sequences, firstCopies = 1) {
   if (!counts) return null;
   const first = firstProtein(sequences);
   if (!sequences.some((entry, i) => entry !== first && counts[i] > 1)) return null;
-  return sequences.map((entry, i) => (entry.type === 'protein' ? `${entry.id} \u00d7${counts[i]}` : null))
-    .filter(Boolean).join(', ');
+  const ids = assignChainIds(counts);
+  return sequences.map((entry, i) => {
+    if (entry.type !== 'protein') return null;
+    const label = String(entry.id === undefined || entry.id === null ? '' : entry.id).trim() || [].concat(ids[i])[0];
+    return `${label} \u00d7${counts[i]}`;
+  }).filter(Boolean).join(', ');
 }
 
-// The chain ids of a protein with `copies` chains: its own id first, then new
-// ones that no entry of the job uses (letters compare without case). `entries`
-// is every entry of the job, the protein itself included.
-function copyIds(ownId, copies, entries) {
-  if (copies === 1) return ownId;
-  const taken = new Set((entries || []).map(entry => String(entry.id).trim().toUpperCase()));
-  const ids = [ownId];
-  taken.add(String(ownId).trim().toUpperCase());
-  for (const name of chainIdNames()) {
-    if (ids.length === copies) break;
-    if (taken.has(name)) continue;
-    taken.add(name);
-    ids.push(name);
-  }
-  return ids;
+// The chain ids of a job, handed out in order to every entry (a protein once
+// per copy, a ligand once): A, B, C ... Z, AA, AB ... Never what the user typed:
+// AlphaFold 3 accepts upper-case letters only, and what the user types in the
+// "name" box is just a label. Returns one item per entry, a plain id for a
+// single chain and a list for a protein with several copies.
+function assignChainIds(counts) {
+  const names = chainIdNames();
+  return counts.map(n => {
+    const ids = Array.from({ length: n }, () => names.next().value);
+    return ids.length === 1 ? ids[0] : ids;
+  });
 }
 
 module.exports = {
   MIN_COPIES, MAX_COPIES, BAD_COPIES, NOT_FOR_LIGANDS, TWO_COUNTS,
-  parseCopies, firstProtein, chainCopies, copiesSummary, copyIds
+  parseCopies, firstProtein, chainCopies, copiesSummary, assignChainIds, chainIdNames
 };

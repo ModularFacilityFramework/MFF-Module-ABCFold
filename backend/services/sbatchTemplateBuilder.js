@@ -143,6 +143,10 @@ function activation(manager, envName, site) {
     'fi',
     '[ -n "$MAMBA_EXE" ] || { echo "micromamba was not found for this account." >&2; exit 1; }',
     'export MAMBA_EXE',
+    // ABCFold starts Boltz and Chai-1 through the micromamba program itself,
+    // which it looks for on PATH; the shell hook below only defines a function.
+    // eslint-disable-next-line no-template-curly-in-string
+    'export PATH="$(dirname "$MAMBA_EXE"):$PATH"',
     'if [ -n "$MAMBA_ROOT_PREFIX" ]; then export MAMBA_ROOT_PREFIX; else unset MAMBA_ROOT_PREFIX; fi',
     'eval "$("$MAMBA_EXE" shell hook --shell bash)"',
     `micromamba activate ${envName}`,

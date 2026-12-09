@@ -1,7 +1,7 @@
 // Homo-oligomer: N copies of the first protein, 1 to 50.
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseCopies, chainCopies, copiesSummary, copyIds, MAX_COPIES } = require('../backend/services/copies');
+const { parseCopies, chainCopies, copiesSummary, assignChainIds, MAX_COPIES } = require('../backend/services/copies');
 const { buildAf3Input } = require('../backend/services/af3InputBuilder');
 
 const protein = (id, sequence = 'MKTAYIAKQR') => ({ type: 'protein', id, sequence });
@@ -31,42 +31,47 @@ test('one copy is exactly what a job always was: a single chain with a plain id'
   assert.deepStrictEqual(build([protein('A'), ligand('B')]).sequences, input.sequences, 'no copies given = 1');
 });
 
-test('N copies are one protein entry whose id is a list of N chain ids, the first being its own', () => {
+test('N copies are one protein entry whose id is a list of N chain ids, A, B, C ...', () => {
   const input = build([protein('A')], 4);
   assert.strictEqual(input.sequences.length, 1);
   assert.deepStrictEqual(input.sequences[0], { protein: { id: ['A', 'B', 'C', 'D'], sequence: 'MKTAYIAKQR' } });
-  const user = build([protein('X')], 3).sequences[0].protein.id;
-  assert.deepStrictEqual(user, ['X', 'A', 'B'], 'the extra copies get new ids; the first keeps what was typed');
 });
 
-test('other entries keep their ids and never clash with the extra copies', () => {
-  const sequences = [protein('A'), ligand('B'), protein('C', 'GGGG'), ligand('d', 'CC')];
-  const input = build(sequences, 4);
-  assert.deepStrictEqual(idsOf(input.sequences[0]), ['A', 'E', 'F', 'G'], 'B, C and d (any case) are skipped');
-  assert.deepStrictEqual(input.sequences[1], { ligand: { id: 'B', smiles: 'CCO' } });
-  assert.deepStrictEqual(input.sequences[2], { protein: { id: 'C', sequence: 'GGGG' } }, 'only the FIRST protein is repeated');
-  assert.deepStrictEqual(input.sequences[3], { ligand: { id: 'd', smiles: 'CC' } });
-  const all = input.sequences.flatMap(idsOf).map(id => id.toUpperCase());
+test('the chain ids are never what the user typed: a name is only a label', () => {
+  for (const typed of ['CdQ', 'x', 'my protein', 'a1', '', undefined, 'Z']) {
+    const input = build([protein(typed), ligand(typed), protein(typed, 'GGGG')], 3);
+    assert.deepStrictEqual(input.sequences.map(idsOf), [['A', 'B', 'C'], ['D'], ['E']], JSON.stringify(typed));
+  }
+  assert.deepStrictEqual(build([protein('CdQ')], 3).sequences[0].protein.id, ['A', 'B', 'C']);
+});
+
+test('ids go to the entries in order, ligands included, with no clash', () => {
+  const input = build([protein('A'), ligand('B'), protein('C', 'GGGG'), ligand('d', 'CC')], 4);
+  assert.deepStrictEqual(input.sequences.map(idsOf), [['A', 'B', 'C', 'D'], ['E'], ['F'], ['G']]);
+  assert.deepStrictEqual(input.sequences[1], { ligand: { id: 'E', smiles: 'CCO' } });
+  assert.deepStrictEqual(input.sequences[2], { protein: { id: 'F', sequence: 'GGGG' } }, 'only the FIRST protein is repeated');
+  const all = input.sequences.flatMap(idsOf);
   assert.strictEqual(new Set(all).size, all.length, 'every chain id is unique');
-  assert.strictEqual(all.length, 4 + 3);
+  assert.ok(all.every(id => /^[A-Z]+$/.test(id)), 'upper-case letters only');
 });
 
 test('the first protein is the one repeated, even after a ligand', () => {
   const input = build([ligand('L'), protein('P')], 2);
-  assert.deepStrictEqual(input.sequences[0], { ligand: { id: 'L', smiles: 'CCO' } });
-  assert.deepStrictEqual(idsOf(input.sequences[1]), ['P', 'A']);
+  assert.deepStrictEqual(input.sequences[0], { ligand: { id: 'A', smiles: 'CCO' } });
+  assert.deepStrictEqual(idsOf(input.sequences[1]), ['B', 'C']);
 });
 
 test('each protein may have its own number; no two chains share an id', () => {
   const sequences = [{ ...protein('A'), copies: 2 }, ligand('B'), { ...protein('C', 'GGGG'), copies: '3' }, protein('D', 'PPPP')];
   assert.deepStrictEqual(chainCopies(sequences).counts, [2, 1, 3, 1]);
   const input = build(sequences);
-  assert.deepStrictEqual(input.sequences.map(idsOf), [['A', 'E'], ['B'], ['C', 'F', 'G'], ['D']]);
+  assert.deepStrictEqual(input.sequences.map(idsOf), [['A', 'B'], ['C'], ['D', 'E', 'F'], ['G']]);
   assert.strictEqual(copiesSummary(sequences), 'A \u00d72, C \u00d73, D \u00d71');
+  assert.strictEqual(copiesSummary([{ ...protein(''), copies: 2 }, { ...protein(' ', 'GG'), copies: 2 }]), 'A \u00d72, C \u00d72', 'no name: its first chain id');
 
   // the job's own number is the first protein's, beside the others' own
   const mixed = [protein('A'), { ...protein('B', 'GGGG'), copies: 2 }];
-  assert.deepStrictEqual(build(mixed, 3).sequences.map(idsOf), [['A', 'C', 'D'], ['B', 'E']]);
+  assert.deepStrictEqual(build(mixed, 3).sequences.map(idsOf), [['A', 'B', 'C'], ['D', 'E']]);
   assert.strictEqual(copiesSummary(mixed, 3), 'A \u00d73, B \u00d72');
   assert.strictEqual(copiesSummary([protein('A'), protein('B', 'GGGG')], 4), null, 'only the first: nothing extra to say');
   assert.deepStrictEqual(chainCopies([{ ...protein('A'), copies: 3 }], 3).counts, [3], 'said twice, the same');
@@ -77,7 +82,7 @@ test('each protein may have its own number; no two chains share an id', () => {
 });
 
 test('50 copies: 50 distinct ids, past Z into AA, AB, ...', () => {
-  const ids = copyIds('A', 50, [{ id: 'A' }]);
+  const ids = assignChainIds([50])[0];
   assert.strictEqual(ids.length, 50);
   assert.strictEqual(new Set(ids).size, 50);
   assert.deepStrictEqual(ids.slice(0, 3), ['A', 'B', 'C']);

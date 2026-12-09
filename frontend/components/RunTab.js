@@ -23,6 +23,12 @@ const MODEL_LABELS = {
 };
 
 let nextEntryKey = 1;
+// How an entry is called on screen: the name the user gave it, else its place.
+// The chain ids AlphaFold 3 sees are made by the server (A, B, C ...).
+function entryName(entry, index) {
+  return (entry.id || '').trim() || `${entry.type === 'ligand' ? 'ligand' : 'protein'} ${index + 1}`;
+}
+
 function newProteinEntry() {
   return { key: nextEntryKey++, type: 'protein', id: '', sequence: '' };
 }
@@ -293,7 +299,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   // refreshPreview()'s own .catch(() => {}) but still a real, pointless
   // failed request on every single Run tab visit.
   useEffect(() => {
-    if (!jobName.trim() || entries.every(e => !e.id.trim())) return undefined;
+    if (!jobName.trim() || entries.every(e => !e.sequence.trim() && !(e.smiles || '').trim() && !(e.ccd || '').trim())) return undefined;
     if (copiesValue === null) return undefined;
     const timer = setTimeout(refreshPreview, 400);
     return () => clearTimeout(timer);
@@ -321,10 +327,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     if (!projectId || !selection.canCreate) return selection.reason || 'Choose a project to run this job in';
     if (!jobName.trim()) return 'Job name is required';
     if (entries.length === 0) return 'At least one sequence entry is required';
-    for (const e of entries) {
-      if (!e.id.trim()) return 'Every entry needs an id';
-      if (e.type === 'protein' && !e.sequence.trim()) return `Entry ${e.id} needs a protein sequence`;
-      if (e.type === 'ligand' && !e.smiles.trim() && !e.ccd.trim()) return `Entry ${e.id} needs a SMILES string or CCD code`;
+    for (const [i, e] of entries.entries()) {
+      if (e.type === 'protein' && !e.sequence.trim()) return `${entryName(e, i)} needs a protein sequence`;
+      if (e.type === 'ligand' && !e.smiles.trim() && !e.ccd.trim()) return `${entryName(e, i)} needs a SMILES string or CCD code`;
     }
     if (copiesValue === null) return COPIES_MESSAGE;
     if (entries.some(e => e.type === 'protein' && e !== entries.find(x => x.type === 'protein')
@@ -386,7 +391,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   }
 
   const firstProteinEntry = entries.find(e => e.type === 'protein');
-  const firstProteinId = (firstProteinEntry && firstProteinEntry.id.trim()) || 'A';
+  const firstProteinId = firstProteinEntry ? entryName(firstProteinEntry, entries.indexOf(firstProteinEntry)) : 'the first protein';
 
   const movesJob = Boolean(editingJob && selection && selection.canCreate
     && (editingJob.in_template || String(editingJob.project_id) !== String(projectId)));
@@ -443,7 +448,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
 
       <h4 className={styles.sectionTitle}>Sequences <Help coreApi={coreApi} page="run" anchor="run" label="Sequences" /></h4>
       <p className={styles.hint}>
-        <Tip coreApi={coreApi} tab="run" tipKey="entry_id" anchor="run">Id</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="sequence" anchor="run">Protein sequence</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="smiles" anchor="run">SMILES</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="ccd" anchor="run">CCD code</Tip>
+        <Tip coreApi={coreApi} tab="run" tipKey="entry_id" anchor="run">Name (optional)</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="sequence" anchor="run">Protein sequence</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="smiles" anchor="run">SMILES</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="ccd" anchor="run">CCD code</Tip>
       </p>
       {entries.map(entry => (
         <div key={entry.key} className={styles.entryRow}>
@@ -457,7 +462,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           <input
             className={styles.idInput}
             type="text"
-            placeholder="id (e.g. A)"
+            placeholder="name (optional)"
             value={entry.id}
             onChange={e => updateEntry(entry.key, 'id', e.target.value)}
           />
@@ -494,7 +499,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
                 max={MAX_COPIES}
                 step="1"
                 value={entry.copies === undefined ? '1' : entry.copies}
-                aria-label={`Copies of protein ${entry.id.trim() || 'without an id'}`}
+                aria-label={`Copies of ${entryName(entry, entries.indexOf(entry))}`}
                 aria-invalid={copiesNumber(entry.copies === undefined ? '1' : entry.copies) === null}
                 onChange={e => updateEntry(entry.key, 'copies', e.target.value)}
               />
@@ -520,12 +525,12 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           max={MAX_COPIES}
           step="1"
           value={copies}
-          aria-label={`Copies of protein ${firstProteinId}`}
+          aria-label={`Copies of ${firstProteinId}`}
           aria-invalid={copiesValue === null}
           onChange={e => setCopies(e.target.value)}
         />
         <span className={styles.copiesLabel}>
-          <Tip coreApi={coreApi} tab="run" tipKey="copies" anchor="homo-oligomer">{copiesValue === 1 ? `copy of protein ${firstProteinId}` : `copies of protein ${firstProteinId}`}</Tip>
+          <Tip coreApi={coreApi} tab="run" tipKey="copies" anchor="homo-oligomer">{copiesValue === 1 ? `copy of ${firstProteinId}` : `copies of ${firstProteinId}`}</Tip>
           {' '}<Help coreApi={coreApi} page="run" anchor="homo-oligomer" label="Homo-oligomers" />
         </span>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
@@ -535,8 +540,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       {copiesValue === null && <p className={styles.fieldError}>{COPIES_MESSAGE}</p>}
       {copiesValue > 1 && (
         <p className={styles.hint}>
-          Every engine gets {copiesValue} copies of protein {firstProteinId}: {firstProteinId} plus {copiesValue - 1} more
-          chain{copiesValue - 1 === 1 ? '' : 's'} with new ids (A, B, … AA, AB, …, skipping any id used above).
+          Every engine gets {copiesValue} copies of {firstProteinId}. Chains are named A, B, … AA, AB, … in the order of the
+          entries; the name you type is only a label.
         </p>
       )}
       <label className={styles.field}>

@@ -44,3 +44,10 @@ test('the Setup tab keeps an unsaved model parameters folder as a draft and save
   assert.match(setup, /form\.modelParams\.problem && <p className=\{styles\.fieldError\}>/);
   assert.match(setup, /!form\.modelParams\.set && <p className=\{styles\.fieldError\}>/);
 });
+
+test('the Run tab calls the entry box a name, does not require it, and never sends it as a chain id', () => {
+  const run = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'RunTab.js'), 'utf8');
+  assert.match(run, /placeholder="name \(optional\)"/);
+  assert.doesNotMatch(run, /Every entry needs an id/);
+  assert.match(run, /function entryName\(/);
+});
