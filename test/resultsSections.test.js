@@ -40,4 +40,7 @@ test('the Setup tab keeps an unsaved model parameters folder as a draft and save
   assert.match(setup, /usePageState\(coreApi, 'setup\.modelParamsDraft', null,/);
   assert.match(setup, /api\.put\('\/abcfold\/site-settings', \{ modelParams: value \}\)/);
   assert.match(setup, /form\.modelParams\.canEdit \?/);
+  // administrators see what is wrong with the folder, in the error colour
+  assert.match(setup, /form\.modelParams\.problem && <p className=\{styles\.fieldError\}>/);
+  assert.match(setup, /!form\.modelParams\.set && <p className=\{styles\.fieldError\}>/);
 });

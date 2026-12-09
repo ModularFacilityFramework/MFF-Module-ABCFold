@@ -5,10 +5,13 @@
 // The AlphaFold 3 model parameters folder lives here. An older deployment may
 // still have it as core's MODULE_ABCFOLD_MODEL_PARAMS; that value is used only
 // while nothing is set in Setup.
+const fs = require('fs/promises');
 const fields = require('./jobFields');
 
 const MODEL_PARAMS_KEY = 'model_params';
 const MODEL_PARAMS_MISSING = 'The model parameters folder is not set in Setup; ask an administrator.';
+const MODEL_PARAMS_NOT_FOUND = 'The model parameters folder set in Setup does not exist on the server; ask an administrator.';
+const MODEL_PARAMS_NO_MODEL = 'The model parameters folder set in Setup does not hold the AlphaFold 3 model file (af3.bin or af3.bin.zst); ask an administrator.';
 const BAD_MODEL_PARAMS = 'The model parameters folder must be a full path, starting with "/".';
 const MAX_PATH_CHARS = 500;
 
@@ -48,6 +51,24 @@ function checkModelParams(text) {
   return value;
 }
 
+// What is in the folder, as far as this backend can see: { problem: null } when
+// it holds af3.bin (or af3.bin.zst), otherwise { problem: <what to tell> }.
+// A folder this backend may not read tells nothing: not a problem (the job
+// itself runs as someone who may be able to).
+async function checkModelFolder(folder) {
+  if (!folder) return { problem: null };
+  let names;
+  try {
+    names = await fs.readdir(folder);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return { problem: MODEL_PARAMS_NOT_FOUND };
+    return { problem: null };
+  }
+  return names.some(name => name === 'af3.bin' || name === 'af3.bin.zst')
+    ? { problem: null }
+    : { problem: MODEL_PARAMS_NO_MODEL };
+}
+
 async function saveModelParams(db, value, userId) {
   if (value === '') {
     await db.query('DELETE FROM abcfold_site_settings WHERE setting_key = ?', [MODEL_PARAMS_KEY]);
@@ -60,4 +81,4 @@ async function saveModelParams(db, value, userId) {
   );
 }
 
-module.exports = { modelParams, checkModelParams, saveModelParams, MODEL_PARAMS_MISSING, BAD_MODEL_PARAMS };
+module.exports = { modelParams, checkModelFolder, checkModelParams, saveModelParams, MODEL_PARAMS_MISSING, BAD_MODEL_PARAMS };

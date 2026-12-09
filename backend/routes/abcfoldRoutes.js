@@ -249,9 +249,10 @@ function normalizeSettings(body) {
 
 // The model parameters folder as the Setup page gets it. The folder itself is
 // shown only to those who may change it; everyone else learns whether it is set.
-function describeModelParams(found, user) {
+async function describeModelParams(found, user) {
   const canEdit = isStaff(user);
   return {
+    problem: (await siteSettings.checkModelFolder(found.value)).problem,
     set: found.value !== '',
     source: found.source,
     canEdit,
@@ -303,7 +304,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
     workspace, partitions, sbatchPreview,
-    modelParams: describeModelParams(modelParams, req.user)
+    modelParams: await describeModelParams(modelParams, req.user)
   };
 }
 
@@ -412,6 +413,11 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
     // fails at once. (A preview still shows the script.)
     if (!preview && models.includes('alphafold3') && !modelParams.value && (!useMmseqs2 || msaConfig)) {
       return { error: { status: 503, body: { error: siteSettings.MODEL_PARAMS_MISSING } } };
+    }
+    // ... and where it is set but holds no model, the job would fail the same way
+    if (!preview && models.includes('alphafold3') && modelParams.value && (!useMmseqs2 || msaConfig)) {
+      const { problem } = await siteSettings.checkModelFolder(modelParams.value);
+      if (problem) return { error: { status: 503, body: { error: problem } } };
     }
     sbatchScript = buildSbatchScript({
       slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi),
@@ -595,7 +601,7 @@ module.exports = function buildRouter(coreApi) {
     }
     try {
       await siteSettings.saveModelParams(coreApi.pool, folder, req.user.id);
-      res.json({ modelParams: describeModelParams(await siteSettings.modelParams(coreApi, coreApi.pool), req.user) });
+      res.json({ modelParams: await describeModelParams(await siteSettings.modelParams(coreApi, coreApi.pool), req.user) });
     } catch (err) {
       res.status(500).json({ error: 'Failed to save the site setting', message: err.message });
     }

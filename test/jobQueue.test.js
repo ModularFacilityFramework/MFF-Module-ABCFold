@@ -25,11 +25,16 @@ const SCHEMA = path.join(__dirname, '..', 'backend', 'db', 'schema.sql');
 const DB = 'abcfold_test';
 
 let tmp;
+let MODELS; // a model parameters folder that holds a model file
+const inModels = () => new RegExp("--model_params '" + MODELS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + "'");
 let socket;
 let server;
 
 async function startDatabase() {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'abcfold-db-'));
+  MODELS = path.join(tmp, 'models');
+  await fs.mkdir(MODELS);
+  await fs.writeFile(path.join(MODELS, 'af3.bin.zst'), 'x');
   socket = path.join(tmp, 'db.sock');
   execFileSync(BIN.install, ['--no-defaults', `--datadir=${tmp}/data`, '--auth-root-authentication-method=normal', '--skip-test-db'], { stdio: 'ignore' });
   server = spawn(BIN.mariadbd, ['--no-defaults', `--datadir=${tmp}/data`, `--socket=${socket}`, `--pid-file=${tmp}/db.pid`, '--skip-networking', '--innodb-buffer-pool-size=32M', '--innodb-log-file-size=8M'], { stdio: 'ignore' });
@@ -111,6 +116,7 @@ function fakeSlurm() {
     jobs: new Map(),       // jobId -> { token, state, exitCode, workDir, jobName }
     violations: [],        // a job was sent while the same user already had one running
     submissions: [],
+    attempts: 0,           // every try to send a job, whatever the answer
     science: fakeScience(),
     refused: new Map(),    // userId -> reason core gives for refusing to act for them
     finish(jobId, state = 'COMPLETED', exitCode = '0:0') {
@@ -123,6 +129,7 @@ function fakeSlurm() {
     },
     async callModule(token, moduleId, method, apiPath, opts = {}) {
       assert.strictEqual(moduleId, 'slurm');
+      if (method === 'POST' && apiPath === '/external/jobs') slurm.attempts += 1;
       if (slurm.mode === 'down') return { ok: false, status: 0, data: null, error: "Module 'slurm' is not installed/active" };
       if (apiPath === '/external/gpu-partitions') return { ok: true, status: 200, data: [{ name: 'gpu', gpusPerNode: 4 }] };
       if (method === 'POST' && apiPath === '/external/jobs') {
@@ -248,7 +255,7 @@ async function resetTables() {
   await pool.query('DELETE FROM abcfold_jobs');
   await pool.query('DELETE FROM abcfold_item_removals');
   // the site's model parameters folder, as set in Setup (most tests need it)
-  await pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', '/models/af3')");
+  await pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', ?)", [MODELS]);
   await pool.end();
 }
 
@@ -523,7 +530,7 @@ test('many simultaneous requests send the next job exactly once', opts, async ()
   } finally { await backend.stop(); }
 });
 
-test('Slurm down or refusing: the job stays queued, first in line, with the reason - and goes out once Slurm is back', opts, async () => {
+test('Slurm down: the job stays queued, first in line, with the reason - and goes out once Slurm is back', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
@@ -533,18 +540,63 @@ test('Slurm down or refusing: the job stays queued, first in line, with the reas
     assert.strictEqual(job.status, 201);
     assert.strictEqual(job.body.status, 'queued');
     assert.match(job.body.failure_reason, /Waiting to be sent to Slurm/);
-    slurm.mode = 'noaccess';
     await listOf(backend, 1);
     await new Promise(r => setTimeout(r, 300));
     const stillQueued = (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body;
     assert.strictEqual(stillQueued.status, 'queued');
-    assert.match(stillQueued.failure_reason, /No Slurm access/);
+    assert.match(stillQueued.failure_reason, /not installed/);
     slurm.mode = 'up';
     await backend.call(1, 'GET', `/jobs/${job.body.id}`);
     await eventually(async () => (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body.status === 'SUBMITTED', 'sent once slurm is back');
     const sent = (await backend.call(1, 'GET', `/jobs/${job.body.id}`)).body;
     assert.strictEqual(sent.failure_reason, null);
   } finally { await backend.stop(); }
+});
+
+test('Slurm refusing the person or the job: it fails at once with that reason and is never offered again', opts, async () => {
+  for (const [mode, text] of [['noaccess', /No Slurm access/], ['bad', /workDir is not a directory/]]) {
+    await resetTables();
+    const slurm = fakeSlurm();
+    const backend = await startBackend(slurm);
+    try {
+      slurm.mode = mode;
+      const created = await backend.call(1, 'POST', '/jobs', jobBody('refused'));
+      assert.strictEqual(created.status, 502);
+      assert.match(created.body.message, /^Failed to submit to Slurm: /);
+      const job = (await backend.call(1, 'GET', `/jobs/${created.body.job.id}`)).body;
+      assert.strictEqual(job.status, 'draft', mode);
+      assert.match(job.failure_reason, /^Failed to submit to Slurm: /);
+      assert.match(job.failure_reason, text);
+      const tries = slurm.attempts;
+      assert.strictEqual(tries, 1, mode);
+      await backend.ticker.tick();
+      await backend.ticker.tick();
+      await listOf(backend, 1);
+      assert.strictEqual(slurm.attempts, tries, 'a refusal is not tried again');
+    } finally { await backend.stop(); }
+  }
+});
+
+test('Slurm not answering for an hour: the job is given up, with the reason', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  const realNow = Date.now;
+  try {
+    slurm.mode = 'down';
+    const created = (await backend.call(1, 'POST', '/jobs', jobBody('waits long'))).body;
+    assert.strictEqual(created.status, 'queued');
+    await backend.ticker.tick();
+    assert.strictEqual((await backend.rows())[0].status, 'queued');
+    Date.now = () => realNow() + 61 * 60 * 1000;
+    await backend.ticker.tick();
+    const row = (await backend.rows())[0];
+    assert.strictEqual(row.status, 'draft');
+    assert.match(row.failure_reason, /Failed to submit to Slurm: Slurm has not taken the job for 60 minutes/);
+    const tries = slurm.attempts;
+    await backend.ticker.tick();
+    assert.strictEqual(slurm.attempts, tries);
+  } finally { Date.now = realNow; await backend.stop(); }
 });
 
 test('access levels: nothing is sent for someone who may only read, and it goes once they may write again', opts, async () => {
@@ -1025,7 +1077,7 @@ test('projects: old jobs move into the Project template under a neutral title; q
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
   try {
-    const old = "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold i.json output -a --model_params /models/af3', '#!/bin/bash', 1)";
+    const old = `INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold i.json output -a --model_params ${MODELS}', '#!/bin/bash', 1)`;
     const dir = n => path.join(tmp, 'ws', 'old', String(n));
     await sql(old, [1, 1, 'secret protein name', 'COMPLETED', null, dir(1)]);
     await sql(old, [1, 2, 'waiting', 'queued', new Date(), dir(2)]);
@@ -1281,7 +1333,7 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     // the folder is on every abcfold line the script can run, the library branch included
     const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+abcfold /.test(line));
     assert.strictEqual(abcfoldLines.length, 2);
-    for (const line of abcfoldLines) assert.match(line, /--model_params '\/models\/af3'/);
+    for (const line of abcfoldLines) assert.match(line, inModels());
     const config = JSON.parse(await fs.readFile(path.join(job.output_dir, 'msa_config.json'), 'utf8'));
     assert.deepStrictEqual([config.library, config.search, config.prepared], [library, 'mmseqs2', `${stem}.msa.json`]);
     assert.match(await fs.readFile(path.join(job.output_dir, 'msa_library.py'), 'utf8'), /def prepare/);
@@ -1432,10 +1484,10 @@ test('model parameters: every job uses the folder set in Setup', opts, async () 
   const backend = await startBackend(fakeSlurm());
   try {
     const job = (await backend.call(1, 'POST', '/jobs', jobBody('with folder'))).body;
-    assert.match(await commandOf(backend, job.id), /--model_params '\/models\/af3'/);
+    assert.match(await commandOf(backend, job.id), inModels());
     // the Setup preview shows it too
     const settings = (await backend.call(1, 'GET', '/settings')).body;
-    assert.match(settings.sbatchPreview, /--model_params '\/models\/af3'/);
+    assert.match(settings.sbatchPreview, inModels());
   } finally { await backend.stop(); }
 });
 
@@ -1444,12 +1496,15 @@ test('model parameters: the older server setting is used only while Setup has no
   const backend = await startBackend(fakeSlurm());
   try {
     await backend.coreApi.pool.query('DELETE FROM abcfold_site_settings');
-    backend.coreApi.getModuleConfig = () => ({ MODEL_PARAMS: '/old/env/folder' });
+    const oldFolder = path.join(tmp, 'old-env-folder');
+    await fs.mkdir(oldFolder, { recursive: true });
+    await fs.writeFile(path.join(oldFolder, 'af3.bin'), 'x');
+    backend.coreApi.getModuleConfig = () => ({ MODEL_PARAMS: oldFolder });
     const job = (await backend.call(1, 'POST', '/jobs', jobBody('from server'))).body;
-    assert.match(await commandOf(backend, job.id), /--model_params '\/old\/env\/folder'/);
-    await backend.coreApi.pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', '/models/af3')");
+    assert.match(await commandOf(backend, job.id), new RegExp(`--model_params '${oldFolder}'`));
+    await backend.coreApi.pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', ?)", [MODELS]);
     const next = (await backend.call(1, 'POST', '/jobs', jobBody('from setup'))).body;
-    assert.match(await commandOf(backend, next.id), /--model_params '\/models\/af3'/);
+    assert.match(await commandOf(backend, next.id), inModels());
   } finally { await backend.stop(); }
 });
 
@@ -1507,6 +1562,57 @@ test('model parameters: a queued job made without the folder is not sent, and sa
   } finally { await backend.stop(); }
 });
 
+test('model parameters: a folder with no model file (or gone) is refused before sending, and Setup says so', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    backend.coreApi.getModuleConfig = () => ({ DATABASE_DIR: '/databases' });
+    const empty = path.join(tmp, 'empty-models');
+    await fs.mkdir(empty, { recursive: true });
+    for (const [folder, text] of [[empty, /does not hold the AlphaFold 3 model file/], [path.join(tmp, 'gone'), /does not exist on the server/]]) {
+      await backend.coreApi.pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', ?)", [folder]);
+      const refused = await backend.call(1, 'POST', '/jobs', { ...jobBody('no model'), mmseqs2: false });
+      assert.strictEqual(refused.status, 503);
+      assert.match(refused.body.error, text);
+      assert.strictEqual(slurm.submissions.length, 0);
+      assert.match((await backend.call(9, 'GET', '/settings')).body.modelParams.problem, text);
+      assert.match((await backend.call(1, 'GET', '/settings')).body.modelParams.problem, text);
+    }
+    assert.deepStrictEqual(await backend.rows(), []);
+    // a plain --mmseqs2 job never needed it
+    assert.strictEqual((await backend.call(1, 'POST', '/jobs', { ...jobBody('plain'), mmseqs2: true })).status, 201);
+    // the folder put right: jobs go again
+    await backend.coreApi.pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', ?)", [MODELS]);
+    assert.strictEqual((await backend.call(1, 'POST', '/jobs', { ...jobBody('fine'), mmseqs2: false })).status, 201);
+    assert.strictEqual((await backend.call(9, 'GET', '/settings')).body.modelParams.problem, null);
+  } finally { await backend.stop(); }
+});
+
+test('model parameters: a queued job waits, with the reason, while its folder holds no model', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    await backend.call(1, 'POST', '/jobs', jobBody('first'));
+    const second = (await backend.call(1, 'POST', '/jobs', jobBody('second'))).body;
+    await backend.coreApi.pool.query('UPDATE abcfold_jobs SET abcfold_command = ? WHERE id = ?',
+      [`abcfold in.json output -a --database /databases --model_params '${MODELS}'`, second.id]);
+    const moved = path.join(tmp, 'models-moved');
+    await fs.rename(MODELS, moved);
+    try {
+      slurm.finish([...slurm.jobs.keys()][0]);
+      await backend.ticker.tick();
+      let row = (await backend.rows()).find(r => r.id === second.id);
+      assert.strictEqual(row.status, 'queued');
+      assert.match(row.failure_reason, /^Waiting to be sent to Slurm: The model parameters folder set in Setup does not exist/);
+      assert.strictEqual(slurm.submissions.length, 1);
+    } finally { await fs.rename(moved, MODELS); }
+    await backend.ticker.tick();
+    assert.strictEqual((await backend.rows()).find(r => r.id === second.id).status, 'SUBMITTED');
+  } finally { await backend.stop(); }
+});
+
 test('model parameters: only administrators and developers change it, and it must be a full path', opts, async () => {
   await resetTables();
   const backend = await startBackend(fakeSlurm());
@@ -1516,15 +1622,15 @@ test('model parameters: only administrators and developers change it, and it mus
       const res = await backend.call(9, 'PUT', '/site-settings', { modelParams: bad });
       assert.strictEqual(res.status, 400, bad);
     }
-    const saved = await backend.call(9, 'PUT', '/site-settings', { modelParams: '  /data/af3/models/  ' });
+    const saved = await backend.call(9, 'PUT', '/site-settings', { modelParams: `  ${MODELS}/  ` });
     assert.strictEqual(saved.status, 200);
-    assert.strictEqual(saved.body.modelParams.value, '/data/af3/models');
+    assert.strictEqual(saved.body.modelParams.value, MODELS);
     // an ordinary user learns only that it is set, never the folder
     const asUser = (await backend.call(1, 'GET', '/settings')).body.modelParams;
-    assert.deepStrictEqual(asUser, { set: true, source: 'setup', canEdit: false, value: null, serverValue: null });
+    assert.deepStrictEqual(asUser, { problem: null, set: true, source: 'setup', canEdit: false, value: null, serverValue: null });
     const asAdmin = (await backend.call(9, 'GET', '/settings')).body.modelParams;
     assert.strictEqual(asAdmin.canEdit, true);
-    assert.strictEqual(asAdmin.value, '/data/af3/models');
+    assert.strictEqual(asAdmin.value, MODELS);
     // empty clears it
     const cleared = await backend.call(9, 'PUT', '/site-settings', { modelParams: '' });
     assert.strictEqual(cleared.body.modelParams.set, false);

@@ -320,6 +320,8 @@ function SetupTab({ coreApi, readOnly }) {
                 remove it: AlphaFold 3 jobs are then refused.
                 {form.modelParams.source === 'server' && ' Nothing is saved here, so the folder set on the server is used.'}
               </p>
+              {!form.modelParams.set && <p className={styles.fieldError}>No folder is set: AlphaFold 3 jobs are refused until one is saved here.</p>}
+              {form.modelParams.problem && <p className={styles.fieldError}>{form.modelParams.problem}</p>}
               {folderMessage.text && <p className={folderMessage.ok ? styles.success : styles.fieldError}>{folderMessage.text}</p>}
               <button
                 type="button"
@@ -331,8 +333,10 @@ function SetupTab({ coreApi, readOnly }) {
               </button>
             </>
           ) : (
-            <p className={form.modelParams.set ? styles.hint : styles.fieldError}>
-              {form.modelParams.set
+            <p className={form.modelParams.set && !form.modelParams.problem ? styles.hint : styles.fieldError}>
+              {form.modelParams.problem
+                ? form.modelParams.problem
+                : form.modelParams.set
                 ? 'The AlphaFold 3 model parameters folder is set.'
                 : 'The AlphaFold 3 model parameters folder is not set in Setup; ask an administrator. AlphaFold 3 jobs are refused until it is.'}
             </p>

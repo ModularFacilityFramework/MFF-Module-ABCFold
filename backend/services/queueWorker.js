@@ -28,6 +28,7 @@ const { resolveRunName } = require('./runName');
 const { TERMINAL_STATES } = require('./jobStates');
 const { createStore, advanceQueue, jobsAtOnce } = require('./jobQueue');
 const { isShuttingDown } = require('./shutdown');
+const siteSettings = require('./siteSettings');
 
 // Fixed filename the Slurm module requires inside workDir before it will
 // submit a job (backend/services/slurmJobs.js's SCRIPT_FILENAME on its
@@ -142,11 +143,13 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
     jobName: job.run_name || resolveRunName(job.name, job.job_number)
   });
   if (!result.success) {
-    // Slurm not reachable / refusing this user for now (0, 403, 5xx): worth
-    // trying again later, the job keeps its place in the queue. Anything
-    // else (a 4xx about this job itself) will not get better by waiting.
-    const retryable = !result.unknown && (result.status === 0 || result.status === 403 || result.status >= 500);
-    return { success: false, status: result.status || 502, error: result.error, retryable, unknown: !!result.unknown };
+    // Slurm not answering (0), busy (408, 429) or failing (5xx): worth trying
+    // again later, the job keeps its place in the queue (for at most
+    // SEND_RETRY_MS, see sendQueuedJob). Any other 4xx is Slurm refusing this
+    // job or this person (403: not a Slurm user, no access to the Slurm
+    // module; 400: bad folder): waiting does not change that, so it is final.
+    const retryable = !result.unknown && (result.status === 0 || result.status === 408 || result.status === 429 || result.status >= 500);
+    return { success: false, status: result.status || 502, error: result.error, retryable, unknown: !!result.unknown, viaSlurm: true };
   }
 
   await conn.query(
@@ -197,6 +200,13 @@ async function refreshJobStatus(actor, conn, job) {
   return { success: true, state: result.state, result, failure };
 }
 
+// How long a job keeps being offered to Slurm while Slurm does not answer or
+// fails (about two attempts a minute from the timer): after this it is given
+// up, with the reason on the job. Kept in memory: a restart starts the count
+// again, which still ends.
+const SEND_RETRY_MS = 60 * 60 * 1000;
+const sendTrouble = new Map(); // job id -> when Slurm first failed to take it
+
 // Sends one queued job to Slurm (called by the queue, which has already made
 // sure none of the user's other jobs is running). The run parameters come
 // from the row (run_params) - the request that created the job is long gone.
@@ -231,8 +241,22 @@ async function sendQueuedJob(actor, conn, job) {
   if (!sent && needsFolder && /\balphafold3\b/.test(job.models_selected || '') && !/--model_params/.test(job.abcfold_command || '')) {
     sent = { success: false, status: 409, error: 'This job was made before the model parameters folder was set in Setup. Use Resubmit or Rerun.', retryable: false };
   }
+  // A folder that has no model (or is gone) fails the job after its searches:
+  // it waits, with the reason, until an administrator has put that right.
+  if (!sent && needsFolder && /\balphafold3\b/.test(job.models_selected || '')) {
+    const folder = /--model_params\s+'?([^'\s]+)'?/.exec(job.abcfold_command || '');
+    const { problem } = await siteSettings.checkModelFolder(folder && folder[1]);
+    if (problem) sent = { success: false, status: 503, error: problem, retryable: true };
+  }
   if (!sent) sent = await submitJobToSlurm(actor, conn, job, params);
-  if (sent.success) return { success: true };
+  if (sent.success) { sendTrouble.delete(job.id); return { success: true }; }
+  if (sent.retryable && sent.viaSlurm) {
+    const since = sendTrouble.get(job.id) || Date.now();
+    sendTrouble.set(job.id, since);
+    if (Date.now() - since >= SEND_RETRY_MS) {
+      sent = { ...sent, retryable: false, error: `Slurm has not taken the job for ${Math.round(SEND_RETRY_MS / 60000)} minutes: ${sent.error}` };
+    }
+  }
   if (sent.retryable) {
     // Stays queued, first in line; the reason is shown on the job. Only
     // written when it changed - the timer retries every tick.
@@ -240,6 +264,7 @@ async function sendQueuedJob(actor, conn, job) {
     if (job.failure_reason !== reason || job.exit_code) await recordFailure(conn, job.id, reason, null);
     return { success: false, retryable: true, error: sent.error };
   }
+  sendTrouble.delete(job.id);
   await conn.query("UPDATE abcfold_jobs SET status = 'draft', queued_at = NULL WHERE id = ?", [job.id]);
   const reason = sent.unknown
     ? 'The job may or may not be in the Slurm queue: no answer came back. Check your queue in Slurm before using '
@@ -269,5 +294,6 @@ module.exports = {
   recordFailure,
   refreshJobStatus,
   sendQueuedJob,
-  advanceForActor
+  advanceForActor,
+  SEND_RETRY_MS
 };
