@@ -103,11 +103,17 @@ function copiesLabel(job) {
 }
 
 function projectLabel(project) {
+  if (project && project.number === null) return 'A project you cannot open';
   return project ? `${project.number} — ${project.title}` : 'No project';
 }
 
 function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, canSend, canDelete, submitted, onSubmittedShown }) {
   const { api } = coreApi;
+  // Administrators and developers see every user's jobs (the server decides;
+  // this is only for the wording).
+  const auth = coreApi.useAuth ? coreApi.useAuth() : null;
+  const staff = Boolean(auth && auth.userData && coreApi.useRoles
+    && coreApi.useRoles(auth.userData).hasAnyRole(['administrator', 'developer']));
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -847,10 +853,17 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     const failureExitCode = (statusInfo && statusInfo.exitCode !== undefined && statusInfo.exitCode !== null)
       ? statusInfo.exitCode
       : selectedJob.exit_code;
+    // Administrators and developers read every user's jobs; changing one stays
+    // with its owner.
+    const others = selectedJob.mine === false;
+    const mayEdit = onEditJob && !others;
+    const maySend = canSend && !others;
+    const mayDelete = canDelete && !others;
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></h4>
+        {selectedJob.owner_name && <p className={styles.hint}>Owner: {selectedJob.owner_name}</p>}
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
         <Tip coreApi={coreApi} tab="results" tipKey="status" anchor="results" />
         <p className={styles.hint}>
@@ -874,7 +887,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
             {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="Waiting jobs" />
             <p className={styles.hint}>
               Only a few of your jobs are with Slurm at a time. This one is sent automatically, oldest first, once
-              one of them has ended, even if you have closed ABCFold or your browser. You can {onEditJob ? 'edit or cancel' : 'cancel'}{' '}
+              one of them has ended, even if you have closed ABCFold or your browser. You can {mayEdit ? 'edit or cancel' : 'cancel'}{' '}
               it until it is sent.
             </p>
             {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
@@ -939,9 +952,10 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           <p className={styles.submissionNote}>
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
             {!canSend && ' You can only read this page: running it again needs write access.'}
-            {canSend && (
+            {others && ' This is another user\'s job: you can read it, but only its owner can change it.'}
+            {maySend && (
               <>
-                {' '}{onEditJob && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
+                {' '}{mayEdit && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
                 immediately, unchanged.
                 {selection && !selection.canCreate && ` Rerun is off here${selection.reason ? ` (${selection.reason})` : ''}: ${onEditJob ? 'use Resubmit or Clone, then choose' : 'choose'} a project you can write.`}
               </>
@@ -953,12 +967,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           <Help coreApi={coreApi} page="results" anchor="again" label="Running a job again" />
           {isQueued && (
             <>
-              {onEditJob && (
+              {mayEdit && (
                 <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
                   {paramsLoading ? 'Loading...' : 'Edit'}
                 </button>
               )}
-              {canSend && (
+              {maySend && (
                 <button type="button" className={styles.dangerButton} onClick={handleCancelQueued} disabled={cancelling}>
                   {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
                 </button>
@@ -967,12 +981,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           )}
           {(isDraft || isTerminal) && (
             <>
-              {onEditJob && (
+              {mayEdit && (
                 <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
                   {paramsLoading ? 'Loading...' : 'Resubmit'}
                 </button>
               )}
-              {canSend && (
+              {maySend && (
                 <button
                   type="button"
                   className={styles.refreshButton}
@@ -995,7 +1009,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
               Go to Setup
             </button>
           )}
-          {(isDraft || isTerminal) && canDelete && (
+          {(isDraft || isTerminal) && mayDelete && (
             confirmingDelete ? (
               <>
                 <button type="button" className={styles.dangerButton} onClick={handleDelete} disabled={deleting}>
@@ -1028,11 +1042,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   if (error) return <div className={styles.errorBanner}>{error}</div>;
 
   const shownJobs = jobs.filter(j => jobBelongsToTab(j, selection));
+  const seesAll = staff;
 
   return (
     <div className={styles.list}>
       {shownJobs.length === 0 ? (
-        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs of yours in this project.'}
+        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : seesAll ? 'No jobs in this project.' : 'No jobs of yours in this project.'}
           {' '}<Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></p>
       ) : (
         <div className={styles.cardGrid}>
@@ -1052,6 +1067,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
                   {job.failure_reason.split('\n').pop()}
                 </div>
               )}
+              {job.owner_name && <div className={styles.cardMeta}>Owner: {job.owner_name}</div>}
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{job.models_selected}</div>
               {copiesLabel(job) && <div className={styles.cardMeta}>{copiesLabel(job)}</div>}

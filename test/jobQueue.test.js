@@ -164,7 +164,10 @@ async function startBackend(slurm, { background = true } = {}) {
     },
     requirePage: () => (req, res, next) => next(),
     pool,
-    listUsers: async () => [{ id: 1, email: 'u1@example.org' }, { id: 2, email: 'u2@example.org' }],
+    listUsers: async () => [
+      { id: 1, username: 'user1', email: 'u1@example.org', first_name: 'Ada', last_name: 'Lovelace' },
+      { id: 2, username: 'user2', email: 'u2@example.org', first_name: '', last_name: '' }
+    ],
     getUserWorkspacePath: async user => ({ active: true, path: path.join(tmp, 'ws', String(user.id)), reason: null }),
     callModule: (token, moduleId, method, apiPath, o) => (moduleId === 'science'
       ? Promise.resolve(slurm.science.handle(Number(token.replace('Bearer u', '')), method, apiPath, o))
@@ -1464,6 +1467,52 @@ test('diagnosis: only the owner, or an administrator, may ask about a job', opts
     assert.strictEqual((await backend.call(9, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
     assert.strictEqual((await backend.call(1, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
     assert.strictEqual((await backend.call(1, 'GET', '/jobs/99999/diagnosis')).status, 404);
+  } finally { await backend.stop(); }
+});
+
+test('administrators and developers see every user\'s jobs, with the owner\'s name; ordinary users only their own', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.science.projects.get(1).grants[9] = 'write';
+    const one = (await backend.call(1, 'POST', '/jobs', jobBody('ada-job'))).body;
+    const twoId = (await backend.call(2, 'POST', '/jobs', jobBody('other-job'))).body.id;
+    const nine = await backend.call(9, 'POST', '/jobs', jobBody('admin-job'));
+    assert.ok(nine.status < 300, JSON.stringify(nine.body));
+
+    // an ordinary user: their own jobs only, no owner fields
+    const own = await listOf(backend, 1);
+    assert.deepStrictEqual(own.map(j => j.name), ['ada-job']);
+    assert.strictEqual(own[0].owner_name, undefined);
+    assert.strictEqual((await backend.call(1, 'GET', `/jobs/${twoId}`)).status, 404);
+
+    // an administrator: everyone's, each with its owner
+    const all = await listOf(backend, 9);
+    assert.deepStrictEqual(all.map(j => j.name).sort(), ['ada-job', 'admin-job', 'other-job']);
+    const byName = name => all.find(j => j.name === name);
+    assert.strictEqual(byName('ada-job').owner_name, 'Ada Lovelace (user1)');
+    assert.strictEqual(byName('other-job').owner_name, 'user2');
+    assert.strictEqual(byName('ada-job').mine, false);
+    assert.strictEqual(byName('admin-job').mine, true);
+
+    // every read of another user's job works for them, and still not for a third user
+    const detail = await backend.call(9, 'GET', `/jobs/${one.id}`);
+    assert.strictEqual(detail.status, 200);
+    assert.strictEqual(detail.body.owner_name, 'Ada Lovelace (user1)');
+    assert.strictEqual(detail.body.mine, false);
+    for (const [method, route] of [['GET', '/status'], ['GET', '/files'], ['GET', '/msa'], ['GET', '/scores'], ['GET', '/diagnosis'], ['POST', '/download-ticket'], ['POST', '/report-ticket']]) {
+      const res = await backend.call(9, method, `/jobs/${one.id}${route}`);
+      // (a job with no report says so with a 404 of its own)
+      assert.notStrictEqual(res.body && res.body.error, 'Job not found', `administrator ${method} ${route}: ${JSON.stringify(res.body)}`);
+      assert.strictEqual((await backend.call(2, method, `/jobs/${one.id}${route}`)).body.error, 'Job not found', `user 2 ${method} ${route}`);
+    }
+    assert.strictEqual((await backend.call(9, 'GET', `/jobs/${one.id}/status`)).status, 200);
+
+    // reading is all they get: changing someone else's job stays with its owner
+    assert.strictEqual((await backend.call(9, 'DELETE', `/jobs/${one.id}`)).status, 404);
+    assert.strictEqual((await backend.call(9, 'POST', `/jobs/${one.id}/cancel`)).status, 404);
+    assert.ok((await backend.rows()).some(r => r.id === one.id));
   } finally { await backend.stop(); }
 });
 

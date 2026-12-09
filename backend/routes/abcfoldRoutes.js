@@ -22,7 +22,7 @@ const siteSettings = require('../services/siteSettings');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
 const { createStore, withOwnerLock } = require('../services/jobQueue');
-const { requestActor, refreshJobStatus, advanceForActor } = require('../services/queueWorker');
+const { requestActor, backgroundActor, refreshJobStatus, advanceForActor } = require('../services/queueWorker');
 const { projectAccess, whyCannotRun, parseProjectId, readableProjects } = require('../services/projects');
 const { queueRemoval, syncOwnerItems } = require('../services/projectItems');
 const { Readable } = require('stream');
@@ -489,19 +489,34 @@ async function whyCannotSee(coreApi, req, job) {
 }
 
 // The caller's own job, if they may see it; otherwise answers the request and
-// returns null.
+// returns null. Administrators and developers see everyone's jobs.
 async function findVisibleJob(coreApi, req, res, conn) {
-  const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  const staff = isStaff(req.user);
+  const rows = staff
+    ? await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [req.params.id])
+    : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
   if (rows.length === 0) {
     res.status(404).json({ error: 'Job not found' });
     return null;
   }
+  if (staff) return rows[0];
   const hidden = await whyCannotSee(coreApi, req, rows[0]);
   if (hidden) {
     res.status(hidden.status).json(hidden.body);
     return null;
   }
   return rows[0];
+}
+
+// Owner id -> "First Last (username)" (core's rule for naming people), for the
+// list administrators and developers get of everyone's jobs.
+async function ownerNames(coreApi) {
+  const names = new Map();
+  for (const user of await coreApi.listUsers()) {
+    const full = [user.first_name, user.last_name].filter(Boolean).join(' ');
+    names.set(user.id, full ? `${full} (${user.username})` : user.username);
+  }
+  return names;
 }
 
 // The project a create/resubmit asks to run in, checked: write access, not
@@ -527,11 +542,14 @@ function chainCopiesOf(runParams) {
 
 // A job row as the app gets it: plus its place in the user's queue
 // (1 = next to be sent), or null when it is not queued, and its copies.
+// ownerId null = whoever owns it (administrators and developers reading).
 async function jobWithQueuePosition(conn, jobId, ownerId) {
-  const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [jobId, ownerId]);
+  const rows = ownerId === null
+    ? await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [jobId])
+    : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [jobId, ownerId]);
   if (rows.length === 0) return null;
   const job = rows[0];
-  const positions = job.status === QUEUED ? await createStore(conn).queuePositions(ownerId) : null;
+  const positions = job.status === QUEUED ? await createStore(conn).queuePositions(job.owner_id) : null;
   return {
     ...job,
     queue_position: positions ? positions.get(String(job.id)) || null : null,
@@ -619,36 +637,49 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // GET /api/abcfold/jobs - the caller's own jobs, list view. Queued jobs
-  // carry queue_position (1 = next to be sent). The Results tab polls this
-  // while anything is queued or running, so this is also where the caller's
-  // queue gets moving: when something is queued, the queue is advanced right
-  // after the response (see services/jobQueue.js for why it needs a request).
+  // GET /api/abcfold/jobs - the caller's own jobs, list view; administrators
+  // and developers get everyone's, each with its owner's name. Queued jobs
+  // carry queue_position (1 = next to be sent, in the owner's own queue). The
+  // Results tab polls this while anything is queued or running, so this is
+  // also where the caller's queue gets moving: when something is queued, the
+  // queue is advanced right after the response (see services/jobQueue.js for
+  // why it needs a request).
   router.get('/jobs', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const rows = await conn.query(
-        'SELECT id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template, run_params FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC',
-        [req.user.id]
-      );
-      const positions = await createStore(conn).queuePositions(req.user.id);
-      // A job in a project is shown only while the caller can read it. The
-      // template is asked about too, for its number and title, but never hides
-      // anyone's own old jobs.
+      const staff = isStaff(req.user);
+      const columns = 'id, owner_id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template, run_params';
+      const rows = staff
+        ? await conn.query(`SELECT ${columns} FROM abcfold_jobs ORDER BY created_at DESC`)
+        : await conn.query(`SELECT ${columns} FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC`, [req.user.id]);
+      const store = createStore(conn);
+      const positions = new Map(); // owner id -> that owner's queue positions
+      for (const ownerId of new Set(rows.filter(r => r.status === QUEUED).map(r => r.owner_id))) {
+        positions.set(ownerId, await store.queuePositions(ownerId));
+      }
+      // A job in a project is shown only while the caller can read it (staff
+      // see every job). The template is asked about too, for its number and
+      // title, but never hides anyone's own old jobs.
       const seen = await readableProjects(coreApi, req.user, rows.filter(r => r.project_id).map(r => r.project_id));
       if (seen.unavailable) return res.status(503).json({ error: `Projects are not available right now: ${seen.unavailable}` });
-      const visible = rows.filter(r => !r.project_id || r.in_template || seen.projects.has(r.project_id));
+      const visible = staff ? rows : rows.filter(r => !r.project_id || r.in_template || seen.projects.has(r.project_id));
+      const owners = staff ? await ownerNames(coreApi) : null;
       res.json(visible.map(({ run_params: runParams, ...row }) => {
         const project = row.project_id ? seen.projects.get(row.project_id) : null;
         return {
           ...row,
+          ...(staff ? { owner_name: owners.get(row.owner_id) || null, mine: row.owner_id === req.user.id } : {}),
           chain_copies: chainCopiesOf(runParams),
-          project: project ? { id: row.project_id, number: project.number, title: project.title } : null,
-          queue_position: row.status === QUEUED ? positions.get(String(row.id)) || null : null
+          // (staff also see jobs in projects they cannot read: no number or title then)
+          project: project
+            ? { id: row.project_id, number: project.number, title: project.title }
+            : (staff && row.project_id ? { id: row.project_id, number: null, title: null } : null),
+          queue_position: row.status === QUEUED ? (positions.get(row.owner_id) || new Map()).get(String(row.id)) || null : null
         };
       }));
-      if (positions.size > 0) advanceUserQueueInBackground(coreApi, req);
-      if (rows.length > 0) syncItemsInBackground(coreApi, req);
+      const own = rows.filter(r => r.owner_id === req.user.id);
+      if (own.some(r => r.status === QUEUED)) advanceUserQueueInBackground(coreApi, req);
+      if (own.length > 0) syncItemsInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch jobs', message: err.message });
     } finally {
@@ -657,17 +688,24 @@ module.exports = function buildRouter(coreApi) {
   });
 
   // GET /api/abcfold/jobs/:id - full draft, ownership check baked into the
-  // WHERE clause so this never reveals whether another user's job exists.
+  // WHERE clause so this never reveals whether another user's job exists
+  // (administrators and developers may read anyone's).
   router.get('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const job = await jobWithQueuePosition(conn, req.params.id, req.user.id);
+      const staff = isStaff(req.user);
+      const job = await jobWithQueuePosition(conn, req.params.id, staff ? null : req.user.id);
       if (!job) return res.status(404).json({ error: 'Job not found' });
-      const hidden = await whyCannotSee(coreApi, req, job);
-      if (hidden) return res.status(hidden.status).json(hidden.body);
+      if (!staff) {
+        const hidden = await whyCannotSee(coreApi, req, job);
+        if (hidden) return res.status(hidden.status).json(hidden.body);
+      } else {
+        job.owner_name = (await ownerNames(coreApi)).get(job.owner_id) || null;
+        job.mine = job.owner_id === req.user.id;
+      }
       res.json(job);
       // Someone watching a queued job is the clock for their queue.
-      if (job.status === QUEUED) advanceUserQueueInBackground(coreApi, req);
+      if (job.status === QUEUED && job.owner_id === req.user.id) advanceUserQueueInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch job', message: err.message });
     } finally {
@@ -921,7 +959,10 @@ module.exports = function buildRouter(coreApi) {
       if (!job) return;
       if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
-      const refreshed = await refreshJobStatus(requestActor(coreApi, req), conn, job);
+      // Someone else's job (an administrator or developer reading it) is asked
+      // about as its owner, as the timer does.
+      const actor = job.owner_id === req.user.id ? requestActor(coreApi, req) : backgroundActor(coreApi, job.owner_id);
+      const refreshed = await refreshJobStatus(actor, conn, job);
       if (!refreshed.success) {
         return res.status(refreshed.status || 502).json({ error: 'Failed to fetch job status', message: refreshed.error });
       }

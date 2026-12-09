@@ -13,7 +13,7 @@ test('Resubmit, Edit, Clone and Go to Setup need the tab they lead to', () => {
   assert.match(tabs, /onEditJob: has\('run'\)/);
   assert.match(tabs, /onCloneJob: has\('run'\)/);
   const results = read('frontend/components/ResultsTab.js');
-  assert.strictEqual((results.match(/\{onEditJob && \(\n\s+<button[^\n]*handleResubmit/g) || []).length, 2, 'Edit and Resubmit');
+  assert.strictEqual((results.match(/\{mayEdit && \(\n\s+<button[^\n]*handleResubmit/g) || []).length, 2, 'Edit and Resubmit');
   assert.match(results, /\{onCloneJob && \(\n\s+<button[^\n]*handleClone/);
   assert.match(results, /onGoToSetup && \(/);
 });
@@ -48,9 +48,9 @@ test('buttons that change something need write access, and an older core gives i
   assert.match(read('frontend/components/SetupTab.js'), /disabled=\{saving \|\| readOnly\}/);
   assert.match(read('frontend/components/RunTab.js'), /disabled=\{submitting \|\| !workspaceActive \|\| readOnly\}/);
   const results = read('frontend/components/ResultsTab.js');
-  assert.match(results, /\{canSend && \(\s+<button[^\n]*handleCancelQueued/);
-  assert.match(results, /\{canSend && \([\s\S]{0,200}onClick=\{handleRerun\}/);
-  assert.match(results, /\(isDraft \|\| isTerminal\) && canDelete && \(/);
+  assert.match(results, /\{maySend && \(\s+<button[^\n]*handleCancelQueued/);
+  assert.match(results, /\{maySend && \([\s\S]{0,200}onClick=\{handleRerun\}/);
+  assert.match(results, /\(isDraft \|\| isTerminal\) && mayDelete && \(/);
   const databases = read('frontend/components/DatabasesTab.js');
   for (const flag of ['job.canStop', 'job.canResume', 'database.canUpdate &&', 'database.canCheck']) {
     assert.ok(databases.includes(`!readOnly && ${flag}`), flag);
