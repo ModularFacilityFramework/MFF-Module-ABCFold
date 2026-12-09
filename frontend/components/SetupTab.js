@@ -303,7 +303,7 @@ function SetupTab({ coreApi, readOnly }) {
           {form.modelParams.canEdit ? (
             <>
               <label className={styles.field}>
-                <span><Tip coreApi={coreApi} tab="setup" tipKey="model_params" anchor="setup">AlphaFold 3 model parameters folder</Tip></span>
+                <span><Tip coreApi={coreApi} tab="setup" tipKey="model_params" anchor="site">AlphaFold 3 model parameters folder</Tip></span>
                 <input
                   type="text"
                   value={folderDraft !== null ? folderDraft : (form.modelParams.value || '')}
