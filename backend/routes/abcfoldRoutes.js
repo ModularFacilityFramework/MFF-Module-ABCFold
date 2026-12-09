@@ -338,13 +338,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
   if (!Array.isArray(models) || models.length === 0) {
     return { error: { status: 400, body: { error: 'at least one model must be selected' } } };
   }
-  // AlphaFold 3 cannot run without its model parameters: refuse here, before
-  // anything is sent, so no computing time is spent on a job that fails at once.
-  // (A preview still shows the script.)
   const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
-  if (!preview && models.includes('alphafold3') && !modelParams.value) {
-    return { error: { status: 503, body: { error: siteSettings.MODEL_PARAMS_MISSING } } };
-  }
   // Copies: the job's own number is for the first protein; each protein entry
   // may also carry its own. 1-50.
   const parsedCopies = parseCopies(sentCopies);
@@ -411,6 +405,14 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
       preparedFilename, outputDir: ABCFOLD_OUTPUT_SUBDIR
     });
+    // ABCFold checks the model parameters folder unless it is given --mmseqs2,
+    // and a job using the MSA library runs without --mmseqs2 when the library
+    // had everything. Where the folder is needed and not set, refuse here,
+    // before anything is sent, so no computing time is spent on a job that
+    // fails at once. (A preview still shows the script.)
+    if (!preview && models.includes('alphafold3') && !modelParams.value && (!useMmseqs2 || msaConfig)) {
+      return { error: { status: 503, body: { error: siteSettings.MODEL_PARAMS_MISSING } } };
+    }
     sbatchScript = buildSbatchScript({
       slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi),
       preparedCommand: msaConfig

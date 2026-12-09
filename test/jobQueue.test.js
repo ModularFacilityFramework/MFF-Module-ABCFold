@@ -1278,6 +1278,10 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     const stem = job.input_json_filename.replace(/\.input\.json$/, '');
     assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.msa.json output -a`), job.sbatch_script);
     assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
+    // the folder is on every abcfold line the script can run, the library branch included
+    const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+abcfold /.test(line));
+    assert.strictEqual(abcfoldLines.length, 2);
+    for (const line of abcfoldLines) assert.match(line, /--model_params '\/models\/af3'/);
     const config = JSON.parse(await fs.readFile(path.join(job.output_dir, 'msa_config.json'), 'utf8'));
     assert.deepStrictEqual([config.library, config.search, config.prepared], [library, 'mmseqs2', `${stem}.msa.json`]);
     assert.match(await fs.readFile(path.join(job.output_dir, 'msa_library.py'), 'utf8'), /def prepare/);
@@ -1455,14 +1459,25 @@ test('model parameters: with no folder anywhere an AlphaFold 3 job is refused be
   const backend = await startBackend(slurm);
   try {
     await backend.coreApi.pool.query('DELETE FROM abcfold_site_settings');
-    backend.coreApi.getModuleConfig = () => ({});
-    const refused = await backend.call(1, 'POST', '/jobs', jobBody('no folder'));
+    backend.coreApi.getModuleConfig = () => ({ DATABASE_DIR: '/databases' });
+    // searching the local database (no --mmseqs2): ABCFold wants the folder
+    const refused = await backend.call(1, 'POST', '/jobs', { ...jobBody('no folder'), mmseqs2: false });
     assert.strictEqual(refused.status, 503);
     assert.strictEqual(refused.body.error, 'The model parameters folder is not set in Setup; ask an administrator.');
     assert.deepStrictEqual(await backend.rows(), []);
     assert.strictEqual(slurm.submissions.length, 0);
+    // so is a job using the MSA library: its script runs ABCFold without --mmseqs2 too
+    const library = path.join(tmp, 'library-needs-folder');
+    await fs.mkdir(library, { recursive: true });
+    backend.coreApi.getModuleConfig = () => ({ LIBRARY_DIR: library });
+    assert.strictEqual((await backend.call(1, 'POST', '/jobs', { ...jobBody('library'), mmseqs2: true })).status, 503);
+    // a plain --mmseqs2 job never needed it
+    backend.coreApi.getModuleConfig = () => ({});
+    const plain = await backend.call(1, 'POST', '/jobs', { ...jobBody('plain'), mmseqs2: true });
+    assert.strictEqual(plain.status, 201, JSON.stringify(plain.body));
     // a job without AlphaFold 3 does not need it
-    const other = await backend.call(1, 'POST', '/jobs', { ...jobBody('boltz only'), models: ['boltz'] });
+    backend.coreApi.getModuleConfig = () => ({ DATABASE_DIR: '/databases' });
+    const other = await backend.call(1, 'POST', '/jobs', { ...jobBody('boltz only'), models: ['boltz'], mmseqs2: false });
     assert.strictEqual(other.status, 201);
     // the preview still shows the script
     assert.strictEqual((await backend.call(1, 'POST', '/jobs/preview', jobBody('look'))).status, 200);
@@ -1476,13 +1491,19 @@ test('model parameters: a queued job made without the folder is not sent, and sa
   try {
     await backend.call(1, 'POST', '/jobs', jobBody('first'));
     const second = (await backend.call(1, 'POST', '/jobs', jobBody('second'))).body;
-    await backend.coreApi.pool.query("UPDATE abcfold_jobs SET abcfold_command = REPLACE(abcfold_command, ' --model_params ', ' --x ') WHERE id = ?", [second.id]);
+    const third = (await backend.call(1, 'POST', '/jobs', jobBody('third'))).body;
+    const setCommand = (id, command) => backend.coreApi.pool.query('UPDATE abcfold_jobs SET abcfold_command = ? WHERE id = ?', [command, id]);
+    // second: searches without --mmseqs2 and has no folder; third: plain --mmseqs2, which never needed it
+    await setCommand(second.id, 'abcfold in.json output -a --database /databases');
+    await setCommand(third.id, 'abcfold in.json output -a --mmseqs2');
     slurm.finish([...slurm.jobs.keys()][0]);
     await backend.ticker.tick();
     const row = (await backend.rows()).find(r => r.id === second.id);
     assert.strictEqual(row.status, 'draft');
     assert.match(row.failure_reason, /model parameters folder was set in Setup\. Use Resubmit or Rerun/);
     assert.strictEqual(slurm.submissions.length, 1);
+    await backend.ticker.tick();
+    assert.strictEqual((await backend.rows()).find(r => r.id === third.id).status, 'SUBMITTED');
   } finally { await backend.stop(); }
 });
 
