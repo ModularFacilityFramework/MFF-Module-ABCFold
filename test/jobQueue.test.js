@@ -247,6 +247,8 @@ async function resetTables() {
   const pool = newPool();
   await pool.query('DELETE FROM abcfold_jobs');
   await pool.query('DELETE FROM abcfold_item_removals');
+  // the site's model parameters folder, as set in Setup (most tests need it)
+  await pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', '/models/af3')");
   await pool.end();
 }
 
@@ -806,8 +808,8 @@ test('background: a core that cannot act for users yet changes nothing and does 
 test('ensureSchema: parses every column of the real schema.sql, commas inside defaults and types included', () => {
   const { parseSchema, safeToAdd } = require('../backend/services/ensureSchema'); // eslint-disable-line global-require
   const tables = parseSchema(fsSync.readFileSync(SCHEMA, 'utf8'));
-  assert.deepStrictEqual(tables.map(t => t.table), ['abcfold_settings', 'abcfold_jobs', 'abcfold_item_removals']);
-  const jobs = tables[1].columns;
+  assert.deepStrictEqual(tables.map(t => t.table), ['abcfold_settings', 'abcfold_site_settings', 'abcfold_jobs', 'abcfold_item_removals']);
+  const jobs = tables[2].columns;
   for (const name of ['id', 'owner_id', 'job_number', 'name', 'run_name', 'status', 'slurm_job_id', 'failure_reason', 'exit_code', 'queued_at', 'run_params', 'created_at']) {
     assert.ok(jobs.find(c => c.name === name), `column ${name} found`);
   }
@@ -1023,7 +1025,7 @@ test('projects: old jobs move into the Project template under a neutral title; q
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
   try {
-    const old = "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold', '#!/bin/bash', 1)";
+    const old = "INSERT INTO abcfold_jobs (owner_id, job_number, name, status, queued_at, models_selected, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built) VALUES (?, ?, ?, ?, ?, 'alphafold3', ?, 'i.json', '{}', 'abcfold i.json output -a --model_params /models/af3', '#!/bin/bash', 1)";
     const dir = n => path.join(tmp, 'ws', 'old', String(n));
     await sql(old, [1, 1, 'secret protein name', 'COMPLETED', null, dir(1)]);
     await sql(old, [1, 2, 'waiting', 'queued', new Date(), dir(2)]);
@@ -1414,5 +1416,96 @@ test('diagnosis: a job that is still queued says so', opts, async () => {
     assert.match(d.job.stage, /^queued/);
     assert.strictEqual(d.slurm, null);
     assert.strictEqual(d.logs.stderrEmpty, true);
+  } finally { await backend.stop(); }
+});
+
+// ---- the model parameters folder is a setting in Setup ------------------------
+
+const commandOf = async (backend, id) => (await backend.coreApi.pool.query('SELECT abcfold_command FROM abcfold_jobs WHERE id = ?', [id]))[0].abcfold_command;
+
+test('model parameters: every job uses the folder set in Setup', opts, async () => {
+  await resetTables();
+  const backend = await startBackend(fakeSlurm());
+  try {
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('with folder'))).body;
+    assert.match(await commandOf(backend, job.id), /--model_params '\/models\/af3'/);
+    // the Setup preview shows it too
+    const settings = (await backend.call(1, 'GET', '/settings')).body;
+    assert.match(settings.sbatchPreview, /--model_params '\/models\/af3'/);
+  } finally { await backend.stop(); }
+});
+
+test('model parameters: the older server setting is used only while Setup has none', opts, async () => {
+  await resetTables();
+  const backend = await startBackend(fakeSlurm());
+  try {
+    await backend.coreApi.pool.query('DELETE FROM abcfold_site_settings');
+    backend.coreApi.getModuleConfig = () => ({ MODEL_PARAMS: '/old/env/folder' });
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('from server'))).body;
+    assert.match(await commandOf(backend, job.id), /--model_params '\/old\/env\/folder'/);
+    await backend.coreApi.pool.query("REPLACE INTO abcfold_site_settings (setting_key, setting_value) VALUES ('model_params', '/models/af3')");
+    const next = (await backend.call(1, 'POST', '/jobs', jobBody('from setup'))).body;
+    assert.match(await commandOf(backend, next.id), /--model_params '\/models\/af3'/);
+  } finally { await backend.stop(); }
+});
+
+test('model parameters: with no folder anywhere an AlphaFold 3 job is refused before it is created or sent', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    await backend.coreApi.pool.query('DELETE FROM abcfold_site_settings');
+    backend.coreApi.getModuleConfig = () => ({});
+    const refused = await backend.call(1, 'POST', '/jobs', jobBody('no folder'));
+    assert.strictEqual(refused.status, 503);
+    assert.strictEqual(refused.body.error, 'The model parameters folder is not set in Setup; ask an administrator.');
+    assert.deepStrictEqual(await backend.rows(), []);
+    assert.strictEqual(slurm.submissions.length, 0);
+    // a job without AlphaFold 3 does not need it
+    const other = await backend.call(1, 'POST', '/jobs', { ...jobBody('boltz only'), models: ['boltz'] });
+    assert.strictEqual(other.status, 201);
+    // the preview still shows the script
+    assert.strictEqual((await backend.call(1, 'POST', '/jobs/preview', jobBody('look'))).status, 200);
+  } finally { await backend.stop(); }
+});
+
+test('model parameters: a queued job made without the folder is not sent, and says what to do', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    await backend.call(1, 'POST', '/jobs', jobBody('first'));
+    const second = (await backend.call(1, 'POST', '/jobs', jobBody('second'))).body;
+    await backend.coreApi.pool.query("UPDATE abcfold_jobs SET abcfold_command = REPLACE(abcfold_command, ' --model_params ', ' --x ') WHERE id = ?", [second.id]);
+    slurm.finish([...slurm.jobs.keys()][0]);
+    await backend.ticker.tick();
+    const row = (await backend.rows()).find(r => r.id === second.id);
+    assert.strictEqual(row.status, 'draft');
+    assert.match(row.failure_reason, /model parameters folder was set in Setup\. Use Resubmit or Rerun/);
+    assert.strictEqual(slurm.submissions.length, 1);
+  } finally { await backend.stop(); }
+});
+
+test('model parameters: only administrators and developers change it, and it must be a full path', opts, async () => {
+  await resetTables();
+  const backend = await startBackend(fakeSlurm());
+  try {
+    assert.strictEqual((await backend.call(1, 'PUT', '/site-settings', { modelParams: '/x/y' })).status, 403);
+    for (const bad of ['relative/path', 'models', '/a\nb', `/${'x'.repeat(600)}`]) {
+      const res = await backend.call(9, 'PUT', '/site-settings', { modelParams: bad });
+      assert.strictEqual(res.status, 400, bad);
+    }
+    const saved = await backend.call(9, 'PUT', '/site-settings', { modelParams: '  /data/af3/models/  ' });
+    assert.strictEqual(saved.status, 200);
+    assert.strictEqual(saved.body.modelParams.value, '/data/af3/models');
+    // an ordinary user learns only that it is set, never the folder
+    const asUser = (await backend.call(1, 'GET', '/settings')).body.modelParams;
+    assert.deepStrictEqual(asUser, { set: true, source: 'setup', canEdit: false, value: null, serverValue: null });
+    const asAdmin = (await backend.call(9, 'GET', '/settings')).body.modelParams;
+    assert.strictEqual(asAdmin.canEdit, true);
+    assert.strictEqual(asAdmin.value, '/data/af3/models');
+    // empty clears it
+    const cleared = await backend.call(9, 'PUT', '/site-settings', { modelParams: '' });
+    assert.strictEqual(cleared.body.modelParams.set, false);
   } finally { await backend.stop(); }
 });

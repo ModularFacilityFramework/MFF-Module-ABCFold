@@ -34,3 +34,10 @@ test('the script preview on the Setup tab starts closed and stays as it was left
   assert.match(setup, /usePageState\(coreApi, 'setup\.scriptOpen', false,/);
   assert.match(setup, /<details open=\{scriptOpen\}>[\s\S]*?setScriptOpen\(!scriptOpen\)[\s\S]*?className=\{styles\.scriptEditor\}[\s\S]*?<\/details>/);
 });
+
+test('the Setup tab keeps an unsaved model parameters folder as a draft and saves it without asking', () => {
+  const setup = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'SetupTab.js'), 'utf8');
+  assert.match(setup, /usePageState\(coreApi, 'setup\.modelParamsDraft', null,/);
+  assert.match(setup, /api\.put\('\/abcfold\/site-settings', \{ modelParams: value \}\)/);
+  assert.match(setup, /form\.modelParams\.canEdit \?/);
+});

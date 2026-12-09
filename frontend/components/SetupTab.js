@@ -53,6 +53,11 @@ function SetupTab({ coreApi, readOnly }) {
   );
   // True once the person has changed something that is not saved yet.
   const dirtyRef = useRef(false);
+  // The site's model parameters folder (administrators and developers): an
+  // unsaved edit is kept as a draft, like the form above.
+  const [folderDraft, setFolderDraft] = usePageState(coreApi, 'setup.modelParamsDraft', null, v => v === null || typeof v === 'string');
+  const [folderSaving, setFolderSaving] = useState(false);
+  const [folderMessage, setFolderMessage] = useState({ text: '', ok: false });
 
   useEffect(() => {
     api.get('/abcfold/settings')
@@ -134,6 +139,24 @@ function SetupTab({ coreApi, readOnly }) {
       })
       .catch(err => setError(err.response?.data?.message || err.message))
       .finally(() => setSaving(false));
+  }
+
+  function saveFolder(value) {
+    if (readOnly) return;
+    setFolderSaving(true);
+    setFolderMessage({ text: '', ok: false });
+    api.put('/abcfold/site-settings', { modelParams: value })
+      .then(res => {
+        setFolderDraft(null);
+        setForm(f => ({ ...f, modelParams: res.data.modelParams }));
+        setFolderMessage({ text: 'Saved.', ok: true });
+        // the script preview above uses the folder too
+        api.post('/abcfold/settings/preview', form)
+          .then(p => setForm(f => (f ? { ...f, sbatchPreview: p.data.sbatchPreview } : f)))
+          .catch(() => {});
+      })
+      .catch(err => setFolderMessage({ text: err.response?.data?.message || err.response?.data?.error || err.message, ok: false }))
+      .finally(() => setFolderSaving(false));
   }
 
   if (loading) return <div className={styles.loading}>Loading...</div>;
@@ -273,6 +296,49 @@ function SetupTab({ coreApi, readOnly }) {
           />
         </label>
       </div>
+
+      {form.modelParams && (
+        <>
+          <h4 className={styles.sectionTitle}>For the whole site</h4>
+          {form.modelParams.canEdit ? (
+            <>
+              <label className={styles.field}>
+                <span><Tip coreApi={coreApi} tab="setup" tipKey="model_params" anchor="setup">AlphaFold 3 model parameters folder</Tip></span>
+                <input
+                  type="text"
+                  value={folderDraft !== null ? folderDraft : (form.modelParams.value || '')}
+                  placeholder={form.modelParams.serverValue || '/full/path/to/the/folder'}
+                  disabled={readOnly}
+                  onChange={e => { setFolderDraft(e.target.value); setFolderMessage({ text: '', ok: false }); }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') { e.preventDefault(); saveFolder(folderDraft !== null ? folderDraft : (form.modelParams.value || '')); }
+                  }}
+                />
+              </label>
+              <p className={styles.hint}>
+                Used by every AlphaFold 3 job, for everyone. It must be a full path that every user can read. Leave it empty to
+                remove it: AlphaFold 3 jobs are then refused.
+                {form.modelParams.source === 'server' && ' Nothing is saved here, so the folder set on the server is used.'}
+              </p>
+              {folderMessage.text && <p className={folderMessage.ok ? styles.success : styles.fieldError}>{folderMessage.text}</p>}
+              <button
+                type="button"
+                className={styles.saveButton}
+                disabled={folderSaving || readOnly || folderDraft === null}
+                onClick={() => saveFolder(folderDraft)}
+              >
+                {folderSaving ? 'Saving...' : 'Save folder'}
+              </button>
+            </>
+          ) : (
+            <p className={form.modelParams.set ? styles.hint : styles.fieldError}>
+              {form.modelParams.set
+                ? 'The AlphaFold 3 model parameters folder is set.'
+                : 'The AlphaFold 3 model parameters folder is not set in Setup; ask an administrator. AlphaFold 3 jobs are refused until it is.'}
+            </p>
+          )}
+        </>
+      )}
 
       {error && <p className={styles.fieldError}>{error}</p>}
       {saved && <p className={styles.success}>Settings saved.</p>}

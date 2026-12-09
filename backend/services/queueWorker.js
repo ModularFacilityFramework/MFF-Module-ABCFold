@@ -224,6 +224,11 @@ async function sendQueuedJob(actor, conn, job) {
   if (!sent && !job.script_built) {
     sent = { success: false, status: 409, error: 'This job was queued before an update. Use Resubmit or Rerun.', retryable: false };
   }
+  // AlphaFold 3 without its model parameters folder fails at once: a job made
+  // while that folder was not set has no --model_params in its command.
+  if (!sent && /\balphafold3\b/.test(job.models_selected || '') && !/--model_params/.test(job.abcfold_command || '')) {
+    sent = { success: false, status: 409, error: 'This job was made before the model parameters folder was set in Setup. Use Resubmit or Rerun.', retryable: false };
+  }
   if (!sent) sent = await submitJobToSlurm(actor, conn, job, params);
   if (sent.success) return { success: true };
   if (sent.retryable) {

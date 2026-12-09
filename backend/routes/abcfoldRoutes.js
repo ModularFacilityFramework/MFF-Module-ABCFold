@@ -18,6 +18,7 @@ const { jobMsaConfig, readReport, cleanReport } = require('../services/msaLibrar
 const { adaptReportPage, LARGEST_ADAPTED_PAGE } = require('../services/reportPages');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { diagnose, isStaff } = require('../services/diagnosis');
+const siteSettings = require('../services/siteSettings');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
 const { createStore, withOwnerLock } = require('../services/jobQueue');
@@ -246,6 +247,19 @@ function normalizeSettings(body) {
   return values;
 }
 
+// The model parameters folder as the Setup page gets it. The folder itself is
+// shown only to those who may change it; everyone else learns whether it is set.
+function describeModelParams(found, user) {
+  const canEdit = isStaff(user);
+  return {
+    set: found.value !== '',
+    source: found.source,
+    canEdit,
+    value: canEdit ? found.stored : null,
+    serverValue: canEdit && found.source === 'server' ? found.value : null
+  };
+}
+
 // Shared by GET and PUT /settings - the settings row plus everything the
 // Setup tab needs to show read-only (account/email/workspace/cluster
 // resources) and a preview of the sbatch script those settings would
@@ -254,6 +268,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
   const { account, email, workspace } = await getRequestContext(coreApi, req);
   const { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage } =
     await resolveClusterResources(coreApi, req, settings, 1);
+  const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
 
   // A saved value the script cannot take must not stop the page loading: the
   // person has to be able to correct it, so the preview says what is wrong.
@@ -267,7 +282,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
       mmseqs2: !!settings.default_mmseqs2,
       databaseDir: siteConfig(coreApi).DATABASE_DIR,
       templates: !!settings.default_templates,
-      modelParamsPath: siteConfig(coreApi).MODEL_PARAMS,
+      modelParamsPath: modelParams.value,
       noServer: true
     });
     sbatchPreview = buildSbatchScript({
@@ -287,7 +302,8 @@ async function buildSettingsResponse(coreApi, req, settings) {
   return {
     ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
-    workspace, partitions, sbatchPreview
+    workspace, partitions, sbatchPreview,
+    modelParams: describeModelParams(modelParams, req.user)
   };
 }
 
@@ -306,7 +322,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
 // jobNumber: the job's per-owner J<n> number when it already exists (a create,
 // computed just before this call, or a resubmit) - only used for the
 // run-name fallback; a preview has none.
-async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
+async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview = false } = {}) {
   const {
     name, sequences, modelSeeds, models,
     mmseqs2, templates, customTemplatePath,
@@ -321,6 +337,13 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
   }
   if (!Array.isArray(models) || models.length === 0) {
     return { error: { status: 400, body: { error: 'at least one model must be selected' } } };
+  }
+  // AlphaFold 3 cannot run without its model parameters: refuse here, before
+  // anything is sent, so no computing time is spent on a job that fails at once.
+  // (A preview still shows the script.)
+  const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
+  if (!preview && models.includes('alphafold3') && !modelParams.value) {
+    return { error: { status: 503, body: { error: siteSettings.MODEL_PARAMS_MISSING } } };
   }
   // Copies: the job's own number is for the first protein; each protein entry
   // may also carry its own. 1-50.
@@ -376,7 +399,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber) {
       ligandSmiles,
       ligandCcd,
       ligandChain,
-      modelParamsPath: siteConfig(coreApi).MODEL_PARAMS,
+      modelParamsPath: modelParams.value,
       override: !!override,
       noVisuals: !!noVisuals,
       noServer: noServer !== undefined ? !!noServer : true
@@ -557,6 +580,25 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
+  // PUT /api/abcfold/site-settings - the settings of the whole site; only
+  // administrators and developers. { modelParams: "<folder>" } ("" clears it).
+  router.put('/site-settings', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
+    if (!isStaff(req.user)) return res.status(403).json({ error: 'Only administrators and developers can change this.' });
+    let folder;
+    try {
+      folder = siteSettings.checkModelParams((req.body || {}).modelParams);
+    } catch (err) {
+      if (!(err instanceof fields.JobFieldError)) throw err;
+      return res.status(400).json({ error: err.message, message: err.message });
+    }
+    try {
+      await siteSettings.saveModelParams(coreApi.pool, folder, req.user.id);
+      res.json({ modelParams: describeModelParams(await siteSettings.modelParams(coreApi, coreApi.pool), req.user) });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to save the site setting', message: err.message });
+    }
+  });
+
   // POST /api/abcfold/settings/preview - regenerates the sbatch preview from
   // whatever's currently in the Setup tab's form, without saving anything.
   // Lets the preview update live as the user edits fields, instead of only
@@ -633,7 +675,7 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/preview', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body);
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, undefined, { preview: true });
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
       res.json({
         inputJson: JSON.stringify(artifacts.af3Input, null, 2),
