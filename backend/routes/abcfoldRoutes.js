@@ -17,6 +17,7 @@ const fields = require('../services/jobFields');
 const { jobMsaConfig, readReport, cleanReport } = require('../services/msaLibrary');
 const { adaptReportPage, LARGEST_ADAPTED_PAGE } = require('../services/reportPages');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
+const { diagnose, isStaff } = require('../services/diagnosis');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
 const { createStore, withOwnerLock } = require('../services/jobQueue');
@@ -881,6 +882,37 @@ module.exports = function buildRouter(coreApi) {
       if (TERMINAL_STATES.includes(refreshed.state)) advanceUserQueueInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to fetch job status', message: err.message });
+    } finally {
+      conn.release();
+    }
+  });
+
+  // GET /api/abcfold/jobs/:id/diagnosis - everything needed to say why a job
+  // went wrong, read-only (services/diagnosis.js): its settings, state, exit
+  // code, what Slurm says and the end of slurm.err / slurm.out. For the
+  // caller's own jobs; administrators and developers may ask about anyone's.
+  // Meant for another module (the local AI) calling with the asking user's
+  // own token, so what it may see is what that user may see. Changes nothing:
+  // Slurm is asked but the job's saved state is left as it is.
+  router.get('/jobs/:id/diagnosis', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
+    const conn = await coreApi.pool.getConnection();
+    try {
+      const staff = isStaff(req.user);
+      const rows = staff
+        ? await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [req.params.id])
+        : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      if (rows.length === 0) return res.status(404).json({ error: 'Job not found' });
+      const job = rows[0];
+      if (!staff) {
+        const hidden = await whyCannotSee(coreApi, req, job);
+        if (hidden) return res.status(hidden.status).json(hidden.body);
+      }
+      const slurm = job.slurm_job_id
+        ? await slurmClient.getJobStatus(requestActor(coreApi, req).slurm, job.slurm_job_id)
+        : null;
+      res.json(await diagnose(job, slurm));
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to diagnose job', message: err.message });
     } finally {
       conn.release();
     }

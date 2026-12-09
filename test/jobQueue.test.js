@@ -152,7 +152,7 @@ async function startBackend(slurm, { background = true } = {}) {
     authenticateToken: (req, res, next) => {
       const m = /^Bearer u(\d+)$/.exec(req.headers.authorization || '');
       if (!m) return res.status(401).json({ error: 'no token' });
-      req.user = { id: Number(m[1]), username: `user${m[1]}` };
+      req.user = { id: Number(m[1]), username: `user${m[1]}`, roles: Number(m[1]) === 9 ? ['administrator'] : [] };
       next();
     },
     requirePage: () => (req, res, next) => next(),
@@ -1351,5 +1351,68 @@ test('shutting down: core\'s handler waits for the pass under way, then no timer
     await handlers[0]({ reason: 'test' });
     assert.strictEqual(byName(await backend.rows(), 'second').status, 'SUBMITTED');
     await pass;
+  } finally { await backend.stop(); }
+});
+
+test('diagnosis: a failed job shows its settings, state and log tails, without server paths, and changes nothing', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('broken'))).body;
+    const [row] = await backend.coreApi.pool.query('SELECT output_dir FROM abcfold_jobs WHERE id = ?', [job.id]);
+    await fs.mkdir(row.output_dir, { recursive: true });
+    await fs.writeFile(path.join(row.output_dir, 'slurm.err'), `INFO start\nERROR - Model parameters directory not found: None\nlooked in ${row.output_dir}/output\n`);
+    await fs.writeFile(path.join(row.output_dir, 'slurm.out'), 'SUBMIT\nPENDING\nRUNNING\n');
+    slurm.finish(job.slurm_job_id, 'FAILED', '1:0');
+
+    const res = await backend.call(1, 'GET', `/jobs/${job.id}/diagnosis`);
+    assert.strictEqual(res.status, 200);
+    const d = res.body;
+    assert.strictEqual(d.job.name, 'broken');
+    assert.strictEqual(d.slurm.state, 'FAILED');
+    assert.strictEqual(d.slurm.exitCode, '1:0');
+    assert.match(d.logs.stderr, /Model parameters directory not found: None/);
+    assert.match(d.logs.stderr, /looked in <job folder>\/output/);
+    assert.match(d.logs.stdout, /RUNNING/);
+    assert.ok(Array.isArray(d.settings.models) && d.settings.models.length > 0);
+    assert.ok(d.settings.sequences.length > 0);
+    assert.match(d.command, /^abcfold /);
+    // nothing of this server's folders, and no script, in the answer
+    const text = JSON.stringify(d);
+    assert.ok(!text.includes(tmp), 'no server path');
+    assert.ok(!text.includes('#!/bin/bash'), 'no script');
+    // read-only: the saved state was not touched by asking
+    const [after] = await backend.coreApi.pool.query('SELECT status, failure_reason, exit_code FROM abcfold_jobs WHERE id = ?', [job.id]);
+    assert.strictEqual(after.status, 'SUBMITTED');
+    assert.strictEqual(after.failure_reason, null);
+  } finally { await backend.stop(); }
+});
+
+test('diagnosis: only the owner, or an administrator, may ask about a job', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('mine'))).body;
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/diagnosis`)).status, 404);
+    assert.strictEqual((await backend.call(9, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
+    assert.strictEqual((await backend.call(1, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
+    assert.strictEqual((await backend.call(1, 'GET', '/jobs/99999/diagnosis')).status, 404);
+  } finally { await backend.stop(); }
+});
+
+test('diagnosis: a job that is still queued says so', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    await backend.call(1, 'POST', '/jobs', jobBody('first'));
+    const second = (await backend.call(1, 'POST', '/jobs', jobBody('second'))).body;
+    const d = (await backend.call(1, 'GET', `/jobs/${second.id}/diagnosis`)).body;
+    assert.strictEqual(d.job.status, 'queued');
+    assert.match(d.job.stage, /^queued/);
+    assert.strictEqual(d.slurm, null);
+    assert.strictEqual(d.logs.stderrEmpty, true);
   } finally { await backend.stop(); }
 });
