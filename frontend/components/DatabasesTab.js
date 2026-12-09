@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { usePageState } from '../usePageState';
 import { Help, Tip } from '../help';
 import { formatDateTime } from '../dates';
+import { DATABASE_COLUMNS, historyColumns } from '../databaseColumns';
 import {
   STATUS, JOB_STATE, formatBytes, formatDay, progressOf, progressLine, isBusy, jobCards
 } from '../databaseText';
@@ -16,32 +17,13 @@ const BASE = '/abcfold';
 
 const said = err => err.response?.data?.error || err.response?.data?.message || err.message;
 
-const DATABASE_COLUMNS = {
-  name: row => row.name,
-  usedBy: row => (row.usedBy || []).join(', '),
-  size: { value: row => row.bytes, type: 'number' },
-  files: { value: row => row.files, type: 'number' },
-  release: { value: row => row.release, type: 'text' },
-  dataDate: { value: row => row.dataDate, type: 'date' },
-  updatedAt: { value: row => row.updatedAt, type: 'date' },
-  status: row => (STATUS[row.status] || STATUS.unknown).label
-};
-
 const chip = entry => <span className={`${styles.chip} ${styles[entry.tone]}`}>{entry.label}</span>;
 
 function History({ coreApi, jobs, names }) {
   const { SortHeader } = coreApi.ui;
   const dateTime = value => formatDateTime(coreApi, value);
   const name = job => names[job.databaseId] || job.databaseId;
-  const table = coreApi.useSortedRows(jobs, {
-    database: name,
-    action: job => job.kind,
-    started: { value: job => job.startedAt, type: 'date' },
-    ended: { value: job => job.endedAt, type: 'date' },
-    by: job => job.startedBy,
-    state: job => (JOB_STATE[job.state] || {}).label,
-    result: job => job.result
-  }, { rememberAs: 'abcfold.databases.history' });
+  const table = coreApi.useSortedRows(jobs, historyColumns(name), { rememberAs: 'abcfold.databases.history' });
   const head = [['database', 'Database'], ['action', 'Action'], ['started', 'Started'], ['ended', 'Ended'],
     ['by', 'By'], ['state', 'State'], ['result', 'Result']];
   if (!jobs.length) return <p className={styles.muted}>Nothing has been run yet.</p>;

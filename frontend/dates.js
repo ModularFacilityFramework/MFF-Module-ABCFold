@@ -32,3 +32,14 @@ export function formatDateTime(coreApi, value) {
   const two = n => String(n).padStart(2, '0');
   return `${two(date.getDate())}/${two(date.getMonth() + 1)}/${date.getFullYear()} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
+
+// What a date column hands to core's sorter (useSortedRows, type 'date'): the
+// raw moment, never the dd/MM/yyyy text. A number is turned into epoch
+// milliseconds first (formatDateTime above explains why: a Slurm or
+// AlphaPulldown time may be seconds), text stays as written (ISO), and
+// anything unusable is null, which core puts last.
+export function sortableDate(value) {
+  const when = readable(value);
+  if (typeof when === 'string' && Number.isNaN(Date.parse(when))) return null;
+  return when;
+}
