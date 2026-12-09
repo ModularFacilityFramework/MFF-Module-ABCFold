@@ -1330,6 +1330,8 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     const stem = job.input_json_filename.replace(/\.input\.json$/, '');
     assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.msa.json output -a`), job.sbatch_script);
     assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
+    // ABCFold makes output/ itself and refuses one that exists
+    assert.ok(!/mkdir/.test(job.sbatch_script), job.sbatch_script);
     // the folder is on every abcfold line the script can run, the library branch included
     const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+abcfold /.test(line));
     assert.strictEqual(abcfoldLines.length, 2);
@@ -1485,6 +1487,7 @@ test('model parameters: every job uses the folder set in Setup', opts, async () 
   try {
     const job = (await backend.call(1, 'POST', '/jobs', jobBody('with folder'))).body;
     assert.match(await commandOf(backend, job.id), inModels());
+    assert.ok(!/mkdir/.test((await backend.rows())[0].sbatch_script));
     // the Setup preview shows it too
     const settings = (await backend.call(1, 'GET', '/settings')).body;
     assert.match(settings.sbatchPreview, inModels());

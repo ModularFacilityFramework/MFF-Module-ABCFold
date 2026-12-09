@@ -77,8 +77,9 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, ou
     '',
     'set -euo pipefail',
     '',
-    `mkdir -p "${outputDir}"`,
-    '',
+    // No mkdir of the output folder: ABCFold makes it itself and stops with
+    // "Directory output already exists" when it is there already (seen on a
+    // real run, 2026-12).
     ...activationLines,
     '',
     // GPU/framework setup: MIG slices need CUDA_VISIBLE_DEVICES set to the MIG
