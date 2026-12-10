@@ -263,6 +263,21 @@ def templates_since(folder):
     return max(times) if times else None
 
 
+def is_seqres(name):
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SEQRES_PATTERNS)
+
+
+def pdb_unchanged(recorded, folder):
+    """Do the PDB sequence files here now (name and size) match the ones the
+    set was made with? Then its templates are current, whatever the files'
+    dates say: moving the folder or deleting the mmCIF archive (the .tar,
+    never read by a search) must not make every template old. False when the
+    set did not record them."""
+    before = sorted((d['name'], d['bytes']) for d in recorded if is_seqres(d['name']))
+    now_here = sorted((d['name'], d['bytes']) for d in database_files(folder) if is_seqres(d['name']))
+    return bool(before) and before == now_here
+
+
 def has_database(folder, name, size):
     """Is there a database file of this name and size here now?"""
     for sub in ('', 'pdb_seqres'):
@@ -337,7 +352,7 @@ class FeatureSet:
         if not sequences or not all(has_database(folder, d['name'], d['bytes']) for d in sequences):
             return False
         # local template searches go out of date when the PDB files change
-        self.templates_since = templates_since(folder)
+        self.templates_since = None if pdb_unchanged(self.databases, folder) else templates_since(folder)
         theirs, mine = self.software.get('alphafold3'), versions.get('alphafold3')
         return not (theirs and mine and theirs != mine)
 

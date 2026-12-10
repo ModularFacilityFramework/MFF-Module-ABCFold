@@ -330,6 +330,32 @@ test('a PDB update does not stop the MSA being reused; old templates are not han
   }
 });
 
+test('moving the database folder and deleting the mmCIF archive leave the library valid, templates included', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const set = await pulldownSet(world);
+    // made in the old folder, with the PDB sequence file and the mmCIF archive recorded
+    const info = JSON.parse(await fs.readFile(path.join(set, 'set.json'), 'utf8'));
+    info.environment.databases.push({ name: 'pdb_seqres.txt', bytes: 8, modified: '2026-01-05' }, { name: 'pdb_2022_09_28_mmcif_files.tar', bytes: 6, modified: '2026-01-05' });
+    await fs.writeFile(path.join(set, 'set.json'), JSON.stringify(info));
+    // the feature file is older than the files in the new folder (a copy gets new dates)
+    const earlier = new Date(Date.now() - 86400000);
+    await fs.utimes(path.join(set, 'P1_af3_input.json.xz'), earlier, earlier);
+    // the new folder: same sequence database and PDB sequence file, no .tar
+    await fs.mkdir(path.join(world.databases, 'pdb_seqres'));
+    await fs.writeFile(path.join(world.databases, 'pdb_seqres', 'pdb_seqres.txt'), 'x'.repeat(8));
+    await fs.mkdir(path.join(world.databases, 'pdb_mmcif', 'mmcif_files'), { recursive: true });
+    const wanting = await job(world, 'wanting', [LONG], { search: 'database', templates: true });
+    assert.strictEqual(wanting.run('prepare').status, 0);
+    const [chain] = (await wanting.read('msa_sources.json')).chains;
+    assert.strictEqual(chain.source, 'library');
+    assert.strictEqual((await wanting.read('in.msa.json')).sequences[0].protein.templates.length, 1);
+    assert.notStrictEqual(chain.templatesRedone, true);
+  } finally {
+    await world.done();
+  }
+});
+
 test('a stored MSA without current templates gets them redone alone', noPython, async () => {
   const world = await makeWorld();
   try {
