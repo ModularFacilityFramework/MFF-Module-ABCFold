@@ -702,7 +702,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   // The buttons sit inside a clickable card: their clicks and keys stay theirs.
   function cardActions(job) {
     const offerResubmit = canSend && needsResubmit(job.status);
-    const offerDelete = canDelete && (job.status === 'draft' || TERMINAL_STATES.includes(job.status));
+    // a job with Slurm cannot be removed: nothing here can stop it
+    const offerDelete = canDelete && (job.status === 'draft' || job.status === 'queued' || TERMINAL_STATES.includes(job.status));
     if (!offerResubmit && !offerDelete) return null;
     const busy = cardBusy !== null;
     const blocked = Boolean(selection && !selection.canCreate);

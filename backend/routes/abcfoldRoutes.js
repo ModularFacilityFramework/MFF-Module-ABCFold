@@ -956,23 +956,29 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       const ownerId = await actableOwner(conn, req);
-      const jobRows = ownerId === null ? []
-        : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
-      if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = jobRows[0];
-      if (job.slurm_job_id && !TERMINAL_STATES.includes(job.status)) {
-        return res.status(409).json({ error: 'Job is still in progress' });
-      }
+      if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
+      // under the owner's queue lock: a queued job cannot be sent while it is removed
+      const removed = await withOwnerLock(createStore(conn), ownerId, 10, async () => {
+        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
+        if (jobRows.length === 0) return { status: 404, body: { error: 'Job not found' } };
+        const job = jobRows[0];
+        if (job.slurm_job_id && !TERMINAL_STATES.includes(job.status)) {
+          return { status: 409, body: { error: 'Job is still in progress' } };
+        }
 
-      try {
-        await removeJobFolder(job.output_dir);
-      } catch (fsErr) {
-        return res.status(502).json({ error: 'Failed to delete job folder', message: fsErr.message });
-      }
-      // Its project item goes too (kept as a pending removal until Science
-      // has done it).
-      await queueRemoval(conn, job);
-      await conn.query('DELETE FROM abcfold_jobs WHERE id = ?', [job.id]);
+        try {
+          await removeJobFolder(job.output_dir);
+        } catch (fsErr) {
+          return { status: 502, body: { error: 'Failed to delete job folder', message: fsErr.message } };
+        }
+        // Its project item goes too (kept as a pending removal until Science
+        // has done it).
+        await queueRemoval(conn, job);
+        await conn.query('DELETE FROM abcfold_jobs WHERE id = ?', [job.id]);
+        return {};
+      });
+      if (!removed.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
+      if (removed.value.status) return res.status(removed.value.status).json(removed.value.body);
       res.status(200).json({ success: true });
       syncItemsInBackground(coreApi, req);
     } catch (err) {

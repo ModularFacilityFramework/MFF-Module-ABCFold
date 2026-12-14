@@ -1534,6 +1534,11 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
     }
     assert.strictEqual((await backend.call(9, 'DELETE', `/jobs/${waiting.id}`)).status, 200);
     assert.strictEqual(await rows(waiting.id), undefined);
+    // a job still waiting in the queue can be deleted straight away
+    const queued = (await backend.call(1, 'POST', '/jobs', jobBody('queued-job'))).body;
+    assert.strictEqual(queued.status, 'queued');
+    assert.strictEqual((await backend.call(9, 'DELETE', `/jobs/${queued.id}`)).status, 200);
+    assert.strictEqual(await rows(queued.id), undefined);
     // an owner who may no longer write in the project is not made to run there
     slurm.finish((await rows(one.id)).slurm_job_id);
     await backend.call(9, 'GET', `/jobs/${one.id}/status`);
