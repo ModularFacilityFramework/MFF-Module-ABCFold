@@ -508,6 +508,29 @@ test('local databases, templates and several engines: stored MSAs are reused, te
   }
 });
 
+test('a set says which AlphaFold 3 made it, asked from the environment that runs it', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const runner = path.join(world.dir, 'micromamba');
+    await fs.writeFile(runner, '#!/bin/sh\n[ "$1 $2 $3 $4" = "run -n pulldown python" ] && echo 3.0.4\n', { mode: 0o755 });
+    const j = await job(world, 'versioned', [OTHER]);
+    assert.strictEqual(j.run('prepare', { MAMBA_EXE: runner }).status, 0);
+    const key = (await j.read('msa_sources.json')).chains[0].writtenTo;
+    const set = JSON.parse(await fs.readFile(path.join(world.library, 'features', key, 'set.json'), 'utf8'));
+    assert.strictEqual(set.environment.software.alphafold3, '3.0.4');
+    // a set made by another AlphaFold 3 is not used for a local database search
+    await pulldownSet(world);
+    const file = path.join(world.library, 'features', 'UP1_2026_04_all_v1_0123abcd', 'set.json');
+    const other = JSON.parse(await fs.readFile(file, 'utf8'));
+    other.environment.software.alphafold3 = '3.0.0';
+    await fs.writeFile(file, JSON.stringify(other));
+    const again = await job(world, 'other-version', [LONG], { search: 'database' });
+    assert.strictEqual(again.run('prepare', { MAMBA_EXE: runner }).status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
 test('unsound library files are passed over', noPython, async () => {
   const world = await makeWorld();
   try {

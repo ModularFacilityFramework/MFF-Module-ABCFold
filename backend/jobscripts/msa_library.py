@@ -301,7 +301,23 @@ def msa_fingerprint(search, databases, versions):
     return sha256(json.dumps(value, separators=(',', ':'), ensure_ascii=False))
 
 
-def software_versions():
+def alphafold3_version(environment):
+    """The version in the environment that runs AlphaFold 3, when that is not
+    this one. None when it cannot be told."""
+    runner = os.environ.get('MAMBA_EXE') or os.environ.get('CONDA_EXE')
+    if not (runner and environment):
+        return None
+    try:
+        found = subprocess.run(
+            [runner, 'run', '-n', environment, 'python', '-c',
+             'from importlib import metadata; print(metadata.version("alphafold3"))'],
+            capture_output=True, text=True, check=True, timeout=300).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found if re.fullmatch(r'[0-9][0-9A-Za-z.+-]{0,39}', found) else None
+
+
+def software_versions(environment=None):
     versions = {'python': '%d.%d.%d' % sys.version_info[:3]}
     try:
         from importlib import metadata
@@ -312,6 +328,11 @@ def software_versions():
             versions[package] = metadata.version(package)
         except Exception:
             pass
+    # AlphaPulldown only reuses a set that says which AlphaFold 3 made it
+    if 'alphafold3' not in versions:
+        found = alphafold3_version(environment)
+        if found:
+            versions['alphafold3'] = found
     return versions
 
 
@@ -668,7 +689,7 @@ def mmseqs_search(config, chains):
 def prepare(config_path):
     config, data, chains = load_job(config_path)
     search, templates = config['search'], bool(config.get('templates'))
-    versions = software_versions()
+    versions = software_versions(config.get('templateEnv'))
     ours = database_files(config.get('databases'))
     report = {'schema': 1, 'search': search, 'templates': templates, 'used': False, 'note': None,
               'checkedAt': now(), 'software': versions, 'databases': ours, 'chains': []}
@@ -810,7 +831,7 @@ def harvest(config_path):
     for record, chain in zip(report['chains'], chains):
         if record['source'] == 'computed' and not record.get('writtenTo'):
             wanted[chain['sequence']] = record
-    versions = software_versions()
+    versions = software_versions(config.get('templateEnv'))
     ours = database_files(config.get('databases'))
     pattern = os.path.join(glob.escape(config['outputDir']), 'alphafold3_*', '*_data.json')
     for path in sorted(glob.glob(pattern)):
