@@ -8,19 +8,7 @@ import styles from '../styles/RunTab.module.css';
 import { usePageState } from '../usePageState';
 import { Help, Tip } from '../help';
 import { MAX_COPIES, COPIES_MESSAGE, copiesNumber } from '../copies';
-
-// No RoseTTAFold3 entry - confirmed against the real, installed abcfold
-// CLI's own --help (v1.1.2, "Tool to run & compare AlphaFold3, Boltz,
-// Chai-1, OpenFold3 and Protenix") that it isn't a supported model at
-// all; selecting it produced a guaranteed job failure ("unrecognized
-// arguments: -r"). See abcfoldCommandBuilder.js's own comment.
-const MODEL_LABELS = {
-  alphafold3: 'AlphaFold3',
-  boltz: 'Boltz',
-  chai1: 'Chai-1',
-  openfold3: 'OpenFold3',
-  protenix: 'Protenix'
-};
+import { MODEL_LABELS } from '../models';
 
 let nextEntryKey = 1;
 // How an entry is called on screen: the name the user gave it, else its place.

@@ -463,46 +463,65 @@ test('templates asked for with another engine: the library stays out of it', noP
   }
 });
 
-test('local databases: a stored chain is reused and only the missing one is left for the search', noPython, async () => {
+// a stand-in for micromamba running AlphaPulldown's feature program
+async function featureRunner(world) {
+  const runner = path.join(world.dir, 'micromamba');
+  await fs.writeFile(runner, `#!/usr/bin/env python3
+import json, lzma, os, sys
+args = sys.argv[1:]
+assert args[:2] == ['run', '-n'], args
+if args[3] == 'python' and args[4] == '-c':
+    print('3.0.4'); sys.exit(0)
+assert args[2:4] == ['pulldown', 'create_individual_features.py'], args
+flag = dict(a.lstrip('-').split('=', 1) for a in args[4:])
+assert flag['data_pipeline'] == 'alphafold3' and flag['pdb_seqres_database_path'].endswith('pdb_seqres/pdb_seqres.txt'), flag
+name, sequence = open(flag['fasta_paths']).read().lstrip('>').split()
+open(os.environ['CALLS'], 'a').write(sequence + '\\n')
+protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': '>query\\n%s\\n' % sequence,
+           'pairedMsa': '>query\\n%s\\n' % sequence, 'templates': []}
+with lzma.open(os.path.join(flag['output_dir'], name + '_af3_input.json.xz'), 'wt') as handle:
+    json.dump({'dialect': 'alphafold3', 'version': 2, 'name': name, 'sequences': [{'protein': protein}]}, handle)
+`, { mode: 0o755 });
+  const calls = path.join(world.dir, 'calls');
+  await fs.writeFile(calls, '');
+  return { env: { MAMBA_EXE: runner, CALLS: calls }, calls: async () => (await fs.readFile(calls, 'utf8')).split('\n').filter(Boolean) };
+}
+
+test('local databases: a stored chain is reused and only the missing one is computed, once, and stored', noPython, async () => {
   const world = await makeWorld();
   try {
     await pulldownSet(world);
-    const first = await job(world, 'mixed', [LONG, OTHER], { search: 'database', partial: true });
-    const result = first.run('prepare');
-    assert.strictEqual(result.status, 3, result.stdout + result.stderr);
-    const [stored, missing] = (await first.read('in.msa.json')).sequences.map(s => s.protein);
-    assert.strictEqual(stored.unpairedMsa, a3m(LONG));
-    assert.strictEqual(typeof stored.pairedMsa, 'string');
-    // untouched: AlphaFold 3 searches exactly the chain that has no MSA
-    assert.deepStrictEqual(Object.keys(missing).sort(), ['id', 'sequence']);
-    assert.deepStrictEqual(sources(await first.read('msa_sources.json')), ['library', 'computed']);
-    // what the search computed goes into the store, and the next job needs none
-    const out = path.join(first.folder, 'output', 'alphafold3_mixed');
-    await fs.mkdir(out, { recursive: true });
-    await fs.writeFile(path.join(out, 'mixed_data.json'), JSON.stringify(featureFile(OTHER, { templates: [] })));
-    assert.strictEqual(first.run('harvest').status, 0);
-    const chains = (await first.read('msa_sources.json')).chains;
-    assert.strictEqual(chains[0].writtenTo, undefined);
-    assert.match(chains[1].writtenTo, /^abcfold_af3db_/);
-    const second = await job(world, 'again', [LONG, OTHER], { search: 'database', partial: true });
-    assert.strictEqual(second.run('prepare').status, 0);
+    const tool = await featureRunner(world);
+    // the missing protein is in the job twice
+    const first = await job(world, 'mixed', [LONG, OTHER, OTHER], { search: 'database' });
+    const result = first.run('prepare', tool.env);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const proteins = (await first.read('in.msa.json')).sequences.map(s => s.protein);
+    assert.deepStrictEqual(proteins.map(p => typeof p.unpairedMsa + typeof p.pairedMsa), ['stringstring', 'stringstring', 'stringstring']);
+    assert.strictEqual(proteins[0].unpairedMsa, a3m(LONG));
+    assert.deepStrictEqual(await tool.calls(), [OTHER]);
+    const report = await first.read('msa_sources.json');
+    assert.deepStrictEqual(sources(report), ['library', 'computed', 'computed']);
+    assert.match(report.chains[1].writtenTo, /^abcfold_af3db_[0-9a-f]{8}$/);
+    const second = await job(world, 'again', [LONG, OTHER], { search: 'database' });
+    assert.strictEqual(second.run('prepare', tool.env).status, 0);
     assert.deepStrictEqual(sources(await second.read('msa_sources.json')), ['library', 'library']);
+    assert.deepStrictEqual(await tool.calls(), [OTHER]);
   } finally {
     await world.done();
   }
 });
 
-test('local databases, templates and several engines: stored MSAs are reused, templates searched as usual', noPython, async () => {
+test('local databases, templates and several engines: the stored MSAs and templates are supplied', noPython, async () => {
   const world = await makeWorld();
   try {
     await pulldownSet(world);
-    const j = await job(world, 'two', [LONG], { search: 'database', templates: true, models: ['alphafold3', 'boltz'], partial: true });
+    const j = await job(world, 'two', [LONG], { search: 'database', templates: true, models: ['alphafold3', 'boltz'] });
     const result = j.run('prepare');
-    assert.strictEqual(result.status, 3, result.stdout + result.stderr);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     const protein = (await j.read('in.msa.json')).sequences[0].protein;
     assert.strictEqual(protein.unpairedMsa, a3m(LONG));
-    assert.ok(!('templates' in protein));
-    assert.deepStrictEqual(sources(await j.read('msa_sources.json')), ['library']);
+    assert.strictEqual(protein.templates.length, 1);
   } finally {
     await world.done();
   }
@@ -642,27 +661,7 @@ test('the job script asks the library first and searches only without it', () =>
   });
   assert.ok(!build(undefined).includes('msa_library'));
   const script = build(prepared);
-  const lookUp = 'python3 msa_library.py prepare msa_config.json || found=$?\ncase $found in\n';
-  assert.ok(script.includes(`${lookUp}  0) ${prepared} || status=$? ;;\n  *) ${searching} || status=$? ;;\nesac\n`), script);
-  // local databases: exit 3 runs the search itself on the prepared input
-  const local = { inputJsonFilename: 'a.json', outputDir: 'output', models: ['alphafold3'], mmseqs2: false, databaseDir: '/db' };
-  const rest = buildAbcfoldCommand({ ...local, inputJsonFilename: 'a.msa.json' });
-  const partial = buildSbatchScript({
-    slug: 'a', settings: { env_name: 'abcfold', env_manager: 'conda' }, abcfoldCommand: buildAbcfoldCommand(local),
-    preparedCommand: prepared, partialCommand: rest, outputDir: 'output',
-    resources: { partition: 'gpu', gres: 'gpu:1', cpusPerTask: 8, mem: '64G', time: '1:00:00' }
-  });
-  assert.ok(partial.includes(`  3) ${rest} || status=$? ;;\n`), partial);
-  assert.match(rest, /^abcfold a\.msa\.json output -a --database/);
-  // bash takes the right branch for each exit code
-  for (const [code, expected] of [[0, 'prepared'], [3, 'partial'], [1, 'full']]) {
-    const block = partial.slice(partial.indexOf('status=0'), partial.indexOf('esac') + 4)
-      .replace('python3 msa_library.py prepare msa_config.json', `(exit ${code})`)
-      .replace(`${prepared} || status=$?`, 'echo prepared').replace(`${rest} || status=$?`, 'echo partial')
-      .replace(`${buildAbcfoldCommand(local)} || status=$?`, 'echo full');
-    const run = spawnSync('bash', ['-c', `set -euo pipefail\n${block}`], { encoding: 'utf8' });
-    assert.strictEqual(run.stdout.trim(), expected, run.stderr);
-  }
+  assert.ok(script.includes(`if python3 msa_library.py prepare msa_config.json; then\n  ${prepared} || status=$?\nelse\n  ${searching} || status=$?\nfi\n`), script);
   assert.match(script, /msa_library\.py harvest msa_config\.json \|\| echo/);
   assert.match(script, /exit \$status\n$/);
 });

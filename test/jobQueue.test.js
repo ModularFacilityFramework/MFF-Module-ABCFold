@@ -1336,12 +1336,12 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     assert.strictEqual(made.status, 201, JSON.stringify(made.body));
     const job = (await backend.call(1, 'GET', `/jobs/${made.body.id}`)).body;
     const stem = job.input_json_filename.replace(/\.input\.json$/, '');
-    assert.ok(job.sbatch_script.includes(`  0) abcfold ${stem}.msa.json output -a`), job.sbatch_script);
-    assert.ok(job.sbatch_script.includes(`  *) abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
+    assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.msa.json output -a`), job.sbatch_script);
+    assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
     // ABCFold makes output/ itself and refuses one that exists
     assert.ok(!/mkdir/.test(job.sbatch_script), job.sbatch_script);
     // the folder is on every abcfold line the script can run, the library branch included
-    const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+(\S+\)\s+)?abcfold /.test(line));
+    const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+abcfold /.test(line));
     assert.strictEqual(abcfoldLines.length, 2);
     for (const line of abcfoldLines) assert.match(line, inModels());
     const config = JSON.parse(await fs.readFile(path.join(job.output_dir, 'msa_config.json'), 'utf8'));
@@ -1509,10 +1509,38 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
     }
     assert.strictEqual((await backend.call(9, 'GET', `/jobs/${one.id}/status`)).status, 200);
 
-    // reading is all they get: changing someone else's job stays with its owner
-    assert.strictEqual((await backend.call(9, 'DELETE', `/jobs/${one.id}`)).status, 404);
-    assert.strictEqual((await backend.call(9, 'POST', `/jobs/${one.id}/cancel`)).status, 404);
-    assert.ok((await backend.rows()).some(r => r.id === one.id));
+    // and they change it too: the job stays its owner's, built in their workspace
+    const rows = async id => (await backend.rows()).find(r => r.id === id);
+    slurm.finish((await rows(one.id)).slurm_job_id);
+    await backend.call(9, 'GET', `/jobs/${one.id}/status`);
+    const again = await backend.call(9, 'POST', `/jobs/${one.id}/submit`, jobBody('ada-job'));
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.strictEqual(again.body.owner_id, 1);
+    assert.strictEqual(again.body.owner_name, 'Ada Lovelace (user1)');
+    assert.strictEqual(again.body.mine, false);
+    assert.ok(again.body.output_dir.startsWith(path.join(tmp, 'ws', '1') + path.sep), again.body.output_dir);
+    // the script carries the owner's address, not the administrator's
+    const script = (await backend.call(9, 'GET', `/jobs/${one.id}`)).body.sbatch_script;
+    assert.match(script, /--mail-user=u1@example\.org/);
+    // a job waiting in the owner's queue: staff can take it out, then delete it
+    const waiting = (await backend.call(1, 'POST', '/jobs', jobBody('waiting-job'))).body;
+    assert.strictEqual(waiting.status, 'queued');
+    const cancelled = await backend.call(9, 'POST', `/jobs/${waiting.id}/cancel`);
+    assert.strictEqual(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.strictEqual(cancelled.body.status, 'CANCELLED');
+    // a third user still cannot touch any of them
+    for (const [method, route] of [['POST', '/submit'], ['POST', '/cancel'], ['DELETE', '']]) {
+      assert.strictEqual((await backend.call(2, method, `/jobs/${waiting.id}${route}`, jobBody('x'))).status, 404, `${method} ${route}`);
+    }
+    assert.strictEqual((await backend.call(9, 'DELETE', `/jobs/${waiting.id}`)).status, 200);
+    assert.strictEqual(await rows(waiting.id), undefined);
+    // an owner who may no longer write in the project is not made to run there
+    slurm.finish((await rows(one.id)).slurm_job_id);
+    await backend.call(9, 'GET', `/jobs/${one.id}/status`);
+    slurm.science.projects.get(1).grants[1] = 'read';
+    const refused = await backend.call(9, 'POST', `/jobs/${one.id}/submit`, jobBody('ada-job'));
+    assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+    assert.match(refused.body.error, /owner/);
   } finally { await backend.stop(); }
 });
 

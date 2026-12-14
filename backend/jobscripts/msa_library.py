@@ -7,10 +7,10 @@ user:
   msa_library.py prepare msa_config.json
       Looks every protein chain up in the library before anything is searched.
       Exit 0: a prepared input JSON holds the MSA of every chain, so abcfold
-      is run on it without a search. Exit 3 (local database search only): the
-      prepared input holds the MSAs the library has, and abcfold is run on it
-      with its search, which computes only what is missing. Any other exit:
-      abcfold searches as usual.
+      is run on it without a search. For a local database search with
+      AlphaFold 3, the chains the library does not have are computed here
+      first, with AlphaPulldown's own feature program, and added to the
+      library. Any other exit: abcfold searches as usual.
   msa_library.py harvest msa_config.json
       After the run: puts newly computed MSAs into the library.
 
@@ -629,14 +629,26 @@ def provided_msas(given, sequence):
     return {'unpairedMsa': unpaired, 'pairedMsa': '', 'templates': []}
 
 
-def redo_templates(config, number, sequence, msas, max_date):
-    """The template search alone, for a stored MSA: no MSA is searched. Runs
-    redo_templates.py in the environment that holds AlphaPulldown. The job's
-    own copy of the file is used; nothing in the library is changed here."""
+def feature_program(config, program, folder, name, sequence, max_date, more=()):
+    """Runs AlphaPulldown's feature program (or ABCFold's variant of it) for one
+    protein, in the environment that holds AlphaPulldown."""
     runner = os.environ.get('MAMBA_EXE') or os.environ.get('CONDA_EXE')
     environment, databases = config.get('templateEnv'), config.get('databases')
     if not (runner and environment and databases):
-        raise OSError('no way to run the template search here')
+        raise OSError('no way to run the feature program here')
+    fasta = os.path.join(folder, name + '.fasta')
+    with open(fasta, 'w', encoding='utf-8') as handle:
+        handle.write('>%s\n%s\n' % (name, sequence))
+    subprocess.run([runner, 'run', '-n', environment] + program + [
+        '--data_pipeline=alphafold3', '--fasta_paths=' + fasta, '--output_dir=' + folder,
+        '--data_dir=' + databases, '--max_template_date=' + max_date, '--compress_features=True', '--seq_index=1',
+        '--pdb_seqres_database_path=' + os.path.join(databases, 'pdb_seqres', 'pdb_seqres.txt')] + list(more),
+        check=True)
+
+
+def redo_templates(config, number, sequence, msas, max_date):
+    """The template search alone, for a stored MSA: no MSA is searched. The
+    job's own copy of the file is used; nothing in the library is changed here."""
     folder = os.path.abspath('templates_redo')
     os.makedirs(folder, exist_ok=True)
     name = 'redo_%d' % number
@@ -649,18 +661,28 @@ def redo_templates(config, number, sequence, msas, max_date):
     # the program searches everything from scratch when the file is not there
     with open(path, 'wb') as handle:
         handle.write(before)
-    fasta = os.path.join(folder, name + '.fasta')
-    with open(fasta, 'w', encoding='utf-8') as handle:
-        handle.write('>%s\n%s\n' % (name, sequence))
-    subprocess.run([
-        runner, 'run', '-n', environment, 'python', 'redo_templates.py', '--data_pipeline=alphafold3',
-        '--fasta_paths=' + fasta, '--output_dir=' + folder, '--data_dir=' + databases,
-        '--max_template_date=' + max_date, '--compress_features=True', '--seq_index=1',
-        '--pdb_seqres_database_path=' + os.path.join(databases, 'pdb_seqres', 'pdb_seqres.txt'),
-        '--skip_existing=True', '--keep_msas=True'], check=True, timeout=TEMPLATE_SECONDS)
+    feature_program(config, ['python', 'redo_templates.py'], folder, name, sequence, max_date,
+                    ['--skip_existing=True', '--keep_msas=True'])
     if read_bytes(path, MAX_COMPRESSED) == before:
         raise ValueError('the template search left the file unchanged')
     return msas_of(protein_of(read_xz_json(path)), sequence)['templates']
+
+
+def compute_features(config, number, sequence):
+    """The MSAs and templates of one protein from the local databases, as
+    AlphaPulldown computes them."""
+    folder = os.path.abspath('msa_computed')
+    os.makedirs(folder, exist_ok=True)
+    name = 'chain_%d' % number
+    path = os.path.join(folder, name + SUFFIX)
+    # a file from an earlier attempt must not pass for this one's result
+    if os.path.lexists(path):
+        os.remove(path)
+    feature_program(config, ['create_individual_features.py'], folder, name, sequence, DEFAULT_TEMPLATE_DATE)
+    msas = msas_of(protein_of(read_xz_json(path)), sequence)
+    if not msas['unpairedMsa']:
+        raise ValueError('the search gave no MSA')
+    return msas
 
 
 def mmseqs_search(config, chains):
@@ -709,15 +731,12 @@ def prepare(config_path):
     if not chains:
         return search_as_usual('No protein chain to look up.')
     provided = config.get('provided') or {}
-    # A local database search (AlphaFold 3's own) skips a chain that already
-    # has its MSAs, so it can be left to compute the rest.
-    partial = search == 'database' and bool(config.get('partial'))
-    # Only AlphaFold 3 takes templates from the input file. With other engines
-    # the stored MSAs are still used and the templates are searched as usual.
-    msas_only = templates and set(config.get('models') or []) != {'alphafold3'}
-    if msas_only and not partial:
+    # A local database search with AlphaFold 3: the other engines are given
+    # what AlphaFold 3 was given, so MSAs and templates can all be supplied.
+    computes = search == 'database' and 'alphafold3' in (config.get('models') or [])
+    # Otherwise only AlphaFold 3 takes templates from the input file.
+    if templates and not computes and set(config.get('models') or []) != {'alphafold3'}:
         return search_as_usual('With templates, the library is only used for AlphaFold 3 alone.')
-    need_templates = templates and not msas_only
 
     sets = []
     library = config.get('library')
@@ -735,12 +754,12 @@ def prepare(config_path):
                 continue
             except (OSError, ValueError, KeyError, lzma.LZMAError, TypeError, AttributeError, EOFError) as err:
                 say('the MSA given for chain %s is not used: %s' % (chain['ids'][0], err))
-        hit = look_up(sets, chain['sequence'], need_templates) if sets else None
+        hit = look_up(sets, chain['sequence'], templates) if sets else None
         if hit:
             results[position] = (hit['msas'], hit_record(chain, hit))
             continue
         # a stored MSA without current templates: search for those alone
-        hit = look_up(sets, chain['sequence'], False) if sets and need_templates and search == 'database' else None
+        hit = look_up(sets, chain['sequence'], False) if sets and templates and search == 'database' else None
         if hit:
             max_date = str(hit['set'].max_template_date or '')
             if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', max_date):
@@ -751,10 +770,6 @@ def prepare(config_path):
             except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, lzma.LZMAError,
                     subprocess.SubprocessError) as err:
                 say('templates for chain %s could not be redone: %s' % (chain['ids'][0], err))
-                if partial:
-                    # no templates in the file: AlphaFold 3 searches those alone
-                    results[position] = (dict(hit['msas'], templates=None), hit_record(chain, hit))
-                    continue
             else:
                 record = dict(hit_record(chain, hit), templatesRedone=True, maxTemplateDate=max_date)
                 if hit['source'] == 'library':
@@ -767,9 +782,35 @@ def prepare(config_path):
                 continue
         missing.append(position)
 
-    if missing and search != 'mmseqs2' and not (partial and results):
+    if missing and computes:
+        # the same protein twice in one job is computed once
+        done = {}
+        for position in missing:
+            chain = chains[position]
+            sequence = chain['sequence']
+            record = chain_record(chain, 'computed', computedWith='database', computedAt=now())
+            say('chain %s: not in the library, searching the local databases' % chain['ids'][0])
+            try:
+                if sequence not in done:
+                    msas = compute_features(config, position, sequence)
+                    key = None
+                    if library:
+                        try:
+                            key = write_back(library, 'database', sequence, msas, True, ours, versions,
+                                             templates_since(config.get('databases')))
+                        except OSError as err:
+                            say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
+                    done[sequence] = (msas, key)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, lzma.LZMAError,
+                    subprocess.SubprocessError) as err:
+                return search_as_usual('The separate database search failed (%s); searching as usual.' % err)
+            msas, key = done[sequence]
+            if key:
+                record['writtenTo'] = key
+            results[position] = (msas, record)
+    elif missing and search != 'mmseqs2':
         return search_as_usual('Searching the local databases.')
-    if missing and search == 'mmseqs2':
+    elif missing:
         try:
             searched = mmseqs_search(config, [chains[p] for p in missing])
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as err:
@@ -784,35 +825,22 @@ def prepare(config_path):
                     say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
             results[position] = (msas, record)
 
-    searched_by_job = msas_only
-    searches = 'alphafold3' in (config.get('models') or [])
     for position, chain in enumerate(chains):
-        if position not in results:
-            # left as it is for the job's own search
-            searched_by_job = True
-            record = chain_record(chain, 'computed', computedWith=search) if searches else chain_record(chain, 'none')
-        else:
-            msas, record = results[position]
-            chain['protein'].update({
-                # the MSA's first row has to be the sequence exactly
-                'sequence': chain['sequence'],
-                'unpairedMsa': msas['unpairedMsa'],
-                'pairedMsa': msas['pairedMsa'],
-            })
-            if msas_only or msas['templates'] is None:
-                searched_by_job = True
-                chain['protein'].pop('templates', None)
-            else:
-                chain['protein']['templates'] = msas['templates'] if templates else []
+        msas, record = results[position]
+        chain['protein'].update({
+            # the MSA's first row has to be the sequence exactly
+            'sequence': chain['sequence'],
+            'unpairedMsa': msas['unpairedMsa'],
+            'pairedMsa': msas['pairedMsa'],
+            'templates': msas['templates'] if templates else [],
+        })
         report['chains'].append(record)
         say('chain %s: %s' % (chain['ids'][0], record['source']))
     with open(config['prepared'], 'w', encoding='utf-8') as handle:
         json.dump(data, handle)
     report['used'] = True
-    if searched_by_job and searches:
-        report['note'] = 'Stored MSAs are reused; only what is missing is searched in the local databases.'
     save_report(config, report)
-    return 3 if searched_by_job else 0
+    return 0
 
 
 def harvest(config_path):
@@ -825,7 +853,7 @@ def harvest(config_path):
             report = json.load(handle)
     except (OSError, ValueError):
         return 0
-    if not library:
+    if not library or report.get('used'):
         return 0
     wanted = {}
     for record, chain in zip(report['chains'], chains):

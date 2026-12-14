@@ -52,12 +52,13 @@ test('the Run tab calls the entry box a name, does not require it, and never sen
   assert.match(run, /function entryName\(/);
 });
 
-test('administrators and developers get the owner shown on every job, "No jobs in this project.", and no change buttons on other people\'s jobs', () => {
+test('administrators and developers get the owner shown on every job, "No jobs in this project.", and the same buttons on other people\'s jobs', () => {
   assert.match(results, /'No jobs in this project\.'/);
   assert.match(results, /'No jobs of yours in this project\.'/);
   assert.match(results, /hasAnyRole\(\['administrator', 'developer'\]\)/);
   assert.match(results, /Owner: \{job\.owner_name\}/);
   assert.match(results, /Owner: \{selectedJob\.owner_name\}/);
-  assert.match(results, /const others = selectedJob\.mine === false;/);
-  assert.match(results, /const mayDelete = canDelete && !others;/);
+  // staff may change every job: nothing is withheld because it is another's
+  assert.doesNotMatch(results, /!others/);
+  assert.match(results, /const mayDelete = canDelete;/);
 });

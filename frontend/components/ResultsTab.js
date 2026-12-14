@@ -23,6 +23,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { usePageState } from '../usePageState';
 import { jobBelongsToTab, viewAfterSubmit } from '../projectView';
 import { formatDateTime } from '../dates';
+import { modelNames } from '../models';
 import LogViewer from './LogViewer';
 import MsaSources from './MsaSources';
 import { Help, Tip } from '../help';
@@ -56,6 +57,19 @@ const STATUS_COLORS = {
 // module directly in this architecture) - keep both lists in sync if this
 // ever changes.
 const TERMINAL_STATES = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'NODE_FAIL', 'OUT_OF_MEMORY', 'PREEMPTED', 'DEADLINE', 'BOOT_FAIL'];
+
+// A job's own inputs as they were sent: from its job.json, else (a job whose
+// folder was never written, or is gone) from the copy kept with the job.
+function keptParams(job) {
+  try {
+    return job && job.run_params ? { status: 'found', params: JSON.parse(job.run_params) } : { status: 'not_found' };
+  } catch (parseErr) {
+    return { status: 'not_found' };
+  }
+}
+
+// Finished badly (or never reached Slurm): what Resubmit on a card is for.
+const needsResubmit = status => status === 'draft' || (TERMINAL_STATES.includes(status) && status !== 'COMPLETED');
 
 // The detail view's large blocks. All start closed; which are open is
 // remembered per user.
@@ -109,8 +123,8 @@ function projectLabel(project) {
 
 function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, canSend, canDelete, submitted, onSubmittedShown }) {
   const { api } = coreApi;
-  // Administrators and developers see every user's jobs (the server decides;
-  // this is only for the wording).
+  // Administrators and developers see and may change every user's jobs (the
+  // server decides; this is only for the wording).
   const auth = coreApi.useAuth ? coreApi.useAuth() : null;
   const staff = Boolean(auth && auth.userData && coreApi.useRoles
     && coreApi.useRoles(auth.userData).hasAnyRole(['administrator', 'developer']));
@@ -533,16 +547,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   // silence. A genuine failure (network error, 500, anything that isn't
   // "this file doesn't exist") still rejects, so it surfaces through
   // paramsError below instead of being mistaken for "nothing to restore".
-  function loadJobParams(id) {
+  function loadJobParams(id, job = selectedJob) {
     // A queued job has not been written to disk yet (that happens when it is
     // sent), so there is no job.json - its parameters are on the row itself.
-    if (selectedJob && selectedJob.id === id && selectedJob.status === 'queued' && selectedJob.run_params) {
-      try {
-        return Promise.resolve({ status: 'found', params: JSON.parse(selectedJob.run_params) });
-      } catch (parseErr) {
-        return Promise.resolve({ status: 'not_found' });
-      }
-    }
+    const kept = job && job.id === id ? job : null;
+    if (kept && kept.status === 'queued' && kept.run_params) return Promise.resolve(keptParams(kept));
     return api.get(`/abcfold/jobs/${id}/download`, { params: { file: 'job.json' }, responseType: 'text' })
       .then(res => {
         try {
@@ -552,7 +561,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         }
       })
       .catch(err => {
-        if (err.response?.status === 404) return { status: 'not_found' };
+        if (err.response?.status === 404) return keptParams(kept);
         throw err;
       });
   }
@@ -651,6 +660,77 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         if (err.response?.status === 409) refreshStatus(id);
       })
       .finally(() => setDeleting(false));
+  }
+
+  // Resubmit and Delete on a card, without opening the job. One job at a time;
+  // what went wrong is said on its card. The list's own "failed" reason and
+  // state are re-read afterwards, from the server.
+  const [cardBusy, setCardBusy] = useState(null);
+  const [cardConfirm, setCardConfirm] = useState(null);
+  const [cardError, setCardError] = useState(null);
+
+  function reloadCards() {
+    return api.get('/abcfold/jobs')
+      .then(res => { setJobs(res.data); refreshJobsNeedingStatus(res.data); })
+      .catch(() => {});
+  }
+
+  function cardAction(id, run) {
+    setCardBusy(id);
+    setCardError(null);
+    run()
+      .catch(err => setCardError({ id, text: err.response?.data?.message || err.response?.data?.error || err.message }))
+      .then(reloadCards)
+      .finally(() => { setCardBusy(null); setCardConfirm(null); });
+  }
+
+  // The same inputs again; the server builds the script anew, so it uses the
+  // folders and settings as they are now.
+  function resubmitCard(job) {
+    cardAction(job.id, () => api.get(`/abcfold/jobs/${job.id}`)
+      .then(res => loadJobParams(job.id, res.data))
+      .then(result => {
+        if (result.status !== 'found') throw new Error('No saved inputs for this job: open it and use Resubmit.');
+        return api.post(`/abcfold/jobs/${job.id}/submit`, { ...result.params, projectId: (selection && selection.projectId) || undefined });
+      }));
+  }
+
+  function deleteCard(job) {
+    cardAction(job.id, () => api.delete(`/abcfold/jobs/${job.id}`));
+  }
+
+  // The buttons sit inside a clickable card: their clicks and keys stay theirs.
+  function cardActions(job) {
+    const offerResubmit = canSend && needsResubmit(job.status);
+    const offerDelete = canDelete && (job.status === 'draft' || TERMINAL_STATES.includes(job.status));
+    if (!offerResubmit && !offerDelete) return null;
+    const busy = cardBusy !== null;
+    const blocked = Boolean(selection && !selection.canCreate);
+    return (
+      <div className={styles.cardActions} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+        {offerResubmit && (
+          <button
+            type="button"
+            className={styles.refreshButton}
+            onClick={() => resubmitCard(job)}
+            disabled={busy || blocked}
+            title={blocked ? selection.reason || undefined : undefined}
+          >
+            {cardBusy === job.id && cardConfirm !== job.id ? 'Resubmitting...' : 'Resubmit'}
+          </button>
+        )}
+        {offerDelete && (cardConfirm === job.id ? (
+          <>
+            <button type="button" className={styles.dangerButton} onClick={() => deleteCard(job)} disabled={busy}>
+              {cardBusy === job.id ? 'Deleting...' : `Delete J${job.job_number} permanently`}
+            </button>
+            <button type="button" className={styles.refreshButton} onClick={() => setCardConfirm(null)} disabled={busy}>Keep it</button>
+          </>
+        ) : (
+          <button type="button" className={styles.refreshButton} onClick={() => setCardConfirm(job.id)} disabled={busy}>Delete</button>
+        ))}
+      </div>
+    );
   }
 
   function downloadFile(filename) {
@@ -853,12 +933,9 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     const failureExitCode = (statusInfo && statusInfo.exitCode !== undefined && statusInfo.exitCode !== null)
       ? statusInfo.exitCode
       : selectedJob.exit_code;
-    // Administrators and developers read every user's jobs; changing one stays
-    // with its owner.
-    const others = selectedJob.mine === false;
-    const mayEdit = onEditJob && !others;
-    const maySend = canSend && !others;
-    const mayDelete = canDelete && !others;
+    const mayEdit = onEditJob;
+    const maySend = canSend;
+    const mayDelete = canDelete;
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
@@ -952,7 +1029,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           <p className={styles.submissionNote}>
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
             {!canSend && ' You can only read this page: running it again needs write access.'}
-            {others && ' This is another user\'s job: you can read it, but only its owner can change it.'}
+            {selectedJob.mine === false && ' This is another user\'s job: resubmitting runs it again as theirs.'}
             {maySend && (
               <>
                 {' '}{mayEdit && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
@@ -1069,9 +1146,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
               )}
               {job.owner_name && <div className={styles.cardMeta}>Owner: {job.owner_name}</div>}
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
-              <div className={styles.cardMeta}>{job.models_selected}</div>
+              <div className={styles.cardMeta}>{modelNames(job.models_selected)}</div>
               {copiesLabel(job) && <div className={styles.cardMeta}>{copiesLabel(job)}</div>}
               <div className={styles.cardMeta}>{formatDateTime(coreApi, job.created_at)}</div>
+              {cardError && cardError.id === job.id && <div className={styles.cardFailure} role="alert">{cardError.text}</div>}
+              {cardActions(job)}
             </div>
           ))}
         </div>

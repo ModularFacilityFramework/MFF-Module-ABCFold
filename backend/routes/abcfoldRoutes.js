@@ -163,12 +163,16 @@ function isSafeRelativePath(p) {
 // or a filesystem error) means this module has nowhere to write job output,
 // so job creation and submission are both refused - see POST /jobs and
 // /jobs/:id/submit below.
-async function getRequestContext(coreApi, req) {
+async function getRequestContext(coreApi, req, ownerId = req.user.id) {
   const account = req.user.username;
   const users = await coreApi.listUsers();
-  const currentUser = users.find(u => u.id === req.user.id);
+  const currentUser = users.find(u => u.id === ownerId);
   const email = currentUser ? currentUser.email : undefined;
-  const workspace = await coreApi.getUserWorkspacePath(req.user);
+  // an administrator or developer resubmitting another person's job builds it
+  // in that person's workspace
+  const workspace = ownerId === req.user.id
+    ? await coreApi.getUserWorkspacePath(req.user)
+    : await backgroundActor(coreApi, ownerId).getWorkspace();
 
   return { account, email, workspace };
 }
@@ -324,7 +328,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
 // jobNumber: the job's per-owner J<n> number when it already exists (a create,
 // computed just before this call, or a resubmit) - only used for the
 // run-name fallback; a preview has none.
-async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview = false } = {}) {
+async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview = false, ownerId = req.user.id } = {}) {
   const {
     name, sequences, modelSeeds, models,
     mmseqs2, templates, customTemplatePath,
@@ -354,12 +358,12 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
   const copies = firstProtein(sequences) ? perEntry.counts[sequences.indexOf(firstProtein(sequences))] : 1;
   const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
 
-  const { email, workspace } = await getRequestContext(coreApi, req);
+  const { email, workspace } = await getRequestContext(coreApi, req, ownerId);
   if (!workspace.active) {
     return { error: { status: 503, body: { error: 'Workspace storage is not available for this user.' } } };
   }
 
-  const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [req.user.id]);
+  const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [ownerId]);
   const settings = settingsRows[0] || DEFAULT_SETTINGS;
   const { partition, gres } = await resolveClusterResources(coreApi, req, settings, requestedGpuCount);
 
@@ -407,10 +411,6 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
       preparedFilename, outputDir: ABCFOLD_OUTPUT_SUBDIR
     });
-    // The same search, on the input that already holds the stored MSAs.
-    const partialCommand = msaConfig && msaConfig.partial
-      ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename })
-      : undefined;
     // ABCFold checks the model parameters folder unless it is given --mmseqs2,
     // and a job using the MSA library runs without --mmseqs2 when the library
     // had everything. Where the folder is needed and not set, refuse here,
@@ -429,7 +429,6 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       preparedCommand: msaConfig
         ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
         : undefined,
-      partialCommand,
       resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
     });
   } catch (err) {
@@ -527,10 +526,27 @@ async function ownerNames(coreApi) {
 
 // The project a create/resubmit asks to run in, checked: write access, not
 // archived. Returns { projectId } or { status, body }.
-async function checkRunProject(coreApi, req, requested) {
+// Whose job this request may change: its owner's own, or anyone's for an
+// administrator or developer. null = no such job for this person.
+async function actableOwner(conn, req) {
+  const rows = await conn.query('SELECT owner_id FROM abcfold_jobs WHERE id = ?', [req.params.id]);
+  if (rows.length === 0) return null;
+  return rows[0].owner_id === req.user.id || isStaff(req.user) ? rows[0].owner_id : null;
+}
+
+// What staff are told besides: whose job it is.
+async function markOwner(coreApi, req, job) {
+  if (job && isStaff(req.user)) {
+    job.owner_name = (await ownerNames(coreApi)).get(job.owner_id) || null;
+    job.mine = job.owner_id === req.user.id;
+  }
+  return job;
+}
+
+async function checkRunProject(coreApi, userOrId, requested) {
   const projectId = parseProjectId(requested);
   if (!projectId) return { status: 400, body: { error: 'Choose a project to run this job in' } };
-  const refusal = whyCannotRun(await projectAccess(coreApi, req.user, projectId));
+  const refusal = whyCannotRun(await projectAccess(coreApi, userOrId, projectId));
   if (refusal) return { status: refusal.status, body: { error: refusal.message } };
   return { projectId };
 }
@@ -755,7 +771,7 @@ module.exports = function buildRouter(coreApi) {
     const conn = await coreApi.pool.getConnection();
     try {
       // Every job runs in a project the caller can write.
-      const target = await checkRunProject(coreApi, req, req.body && req.body.projectId);
+      const target = await checkRunProject(coreApi, req.user, req.body && req.body.projectId);
       if (!target.projectId) return res.status(target.status).json(target.body);
 
       // Per-owner sequential number (1, 2, 3, ...), not the row's own global
@@ -832,8 +848,11 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/:id/submit', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const changed = await withOwnerLock(createStore(conn), req.user.id, 10, async () => {
-        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      const ownerId = await actableOwner(conn, req);
+      if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
+      const own = ownerId === req.user.id;
+      const changed = await withOwnerLock(createStore(conn), ownerId, 10, async () => {
+        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
         if (jobRows.length === 0) return { status: 404, body: { error: 'Job not found' } };
         const existingJob = jobRows[0];
         if (existingJob.slurm_job_id && !TERMINAL_STATES.includes(existingJob.status)) {
@@ -844,11 +863,15 @@ module.exports = function buildRouter(coreApi) {
         // from before projects sits in the template, which nobody can write,
         // so it needs a project chosen.
         const requested = (req.body && req.body.projectId) || (existingJob.in_template ? null : existingJob.project_id);
-        const target = await checkRunProject(coreApi, req, requested);
-        if (!target.projectId) return { status: target.status, body: target.body };
+        // the job runs as its owner, so it is the owner who must be able to run it there
+        const target = await checkRunProject(coreApi, own ? req.user : ownerId, requested);
+        if (!target.projectId) {
+          if (!own && target.status === 403) return { status: 403, body: { error: "The job's owner cannot run jobs in this project." } };
+          return { status: target.status, body: target.body };
+        }
         const moves = existingJob.project_id !== target.projectId || !!existingJob.in_template;
 
-        const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number);
+        const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number, { ownerId });
         if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
         const { name, runName, models, copies, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
 
@@ -871,8 +894,9 @@ module.exports = function buildRouter(coreApi) {
       if (!changed.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
       if (changed.value.status) return res.status(changed.value.status).json(changed.value.body);
 
-      await advanceUserQueue(coreApi, req, conn);
-      const job = await jobWithQueuePosition(conn, changed.value.id, req.user.id);
+      if (own) await advanceUserQueue(coreApi, req, conn);
+      else await advanceForActor(backgroundActor(coreApi, ownerId), conn);
+      const job = await markOwner(coreApi, req, await jobWithQueuePosition(conn, changed.value.id, ownerId));
       syncItemsInBackground(coreApi, req);
       if (job.status === 'draft') {
         return res.status(502).json({ error: 'Failed to submit job', message: job.failure_reason, job });
@@ -895,8 +919,10 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/:id/cancel', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const cancelled = await withOwnerLock(createStore(conn), req.user.id, 10, async () => {
-        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      const ownerId = await actableOwner(conn, req);
+      if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
+      const cancelled = await withOwnerLock(createStore(conn), ownerId, 10, async () => {
+        const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
         if (jobRows.length === 0) return { status: 404, body: { error: 'Job not found' } };
         if (jobRows[0].status !== QUEUED) {
           return { status: 409, body: { error: 'Only a queued job can be cancelled here - this one is not waiting any more' } };
@@ -909,7 +935,7 @@ module.exports = function buildRouter(coreApi) {
       });
       if (!cancelled.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
       if (cancelled.value.status) return res.status(cancelled.value.status).json(cancelled.value.body);
-      res.json(await jobWithQueuePosition(conn, cancelled.value.id, req.user.id));
+      res.json(await markOwner(coreApi, req, await jobWithQueuePosition(conn, cancelled.value.id, ownerId)));
       syncItemsInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to cancel job', message: err.message });
@@ -929,7 +955,9 @@ module.exports = function buildRouter(coreApi) {
   router.delete('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+      const ownerId = await actableOwner(conn, req);
+      const jobRows = ownerId === null ? []
+        : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
       if (jobRows.length === 0) return res.status(404).json({ error: 'Job not found' });
       const job = jobRows[0];
       if (job.slurm_job_id && !TERMINAL_STATES.includes(job.status)) {
