@@ -22,7 +22,7 @@ const NTASKS = 1;
 
 // preparedCommand: set for a job that uses the shared MSA library - the same
 // abcfold command on the prepared input, without a search.
-function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, outputDir, email, resources, site = {} }) {
+function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, partialCommand, outputDir, email, resources, site = {} }) {
   // Checked here, so no caller can write a script with an unchecked value.
   const envName = fields.envName(settings.env_name);
   const mailType = fields.mailType(settings.slurm_mail_type);
@@ -101,7 +101,7 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, ou
     '',
     '# Input JSON referenced by relative filename - place it alongside this',
     '# script before submitting (see file header comment).',
-    ...(preparedCommand ? withMsaLibrary(abcfoldCommand, preparedCommand) : [abcfoldCommand]),
+    ...(preparedCommand ? withMsaLibrary(abcfoldCommand, preparedCommand, partialCommand) : [abcfoldCommand]),
     ''
   );
 
@@ -158,15 +158,19 @@ function activation(manager, envName, site) {
 // The shared MSA library is asked before anything is searched; what a run
 // computed is put into it afterwards, also when a later step of the run failed.
 // A problem with the library never stops the job: it searches as usual.
-function withMsaLibrary(abcfoldCommand, preparedCommand) {
+// partialCommand (local database search only): the search, run on the prepared
+// input, so that only the chains without a stored MSA are searched.
+function withMsaLibrary(abcfoldCommand, preparedCommand, partialCommand) {
   return [
     '# Shared MSA library: look up first, search only what it does not have.',
     'status=0',
-    'if python3 msa_library.py prepare msa_config.json; then',
-    `  ${preparedCommand} || status=$?`,
-    'else',
-    `  ${abcfoldCommand} || status=$?`,
-    'fi',
+    'found=0',
+    'python3 msa_library.py prepare msa_config.json || found=$?',
+    'case $found in',
+    `  0) ${preparedCommand} || status=$? ;;`,
+    ...(partialCommand ? [`  3) ${partialCommand} || status=$? ;;`] : []),
+    `  *) ${abcfoldCommand} || status=$? ;;`,
+    'esac',
     'python3 msa_library.py harvest msa_config.json || echo "MSA library: nothing was written to it"',
     'exit $status'
   ];

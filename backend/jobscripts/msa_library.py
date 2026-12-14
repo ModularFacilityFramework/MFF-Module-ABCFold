@@ -7,8 +7,10 @@ user:
   msa_library.py prepare msa_config.json
       Looks every protein chain up in the library before anything is searched.
       Exit 0: a prepared input JSON holds the MSA of every chain, so abcfold
-      is run on it without a search. Any other exit: abcfold searches as
-      usual.
+      is run on it without a search. Exit 3 (local database search only): the
+      prepared input holds the MSAs the library has, and abcfold is run on it
+      with its search, which computes only what is missing. Any other exit:
+      abcfold searches as usual.
   msa_library.py harvest msa_config.json
       After the run: puts newly computed MSAs into the library.
 
@@ -686,9 +688,15 @@ def prepare(config_path):
     if not chains:
         return search_as_usual('No protein chain to look up.')
     provided = config.get('provided') or {}
-    # Only AlphaFold 3 takes templates from the input file.
-    if templates and set(config.get('models') or []) != {'alphafold3'}:
+    # A local database search (AlphaFold 3's own) skips a chain that already
+    # has its MSAs, so it can be left to compute the rest.
+    partial = search == 'database' and bool(config.get('partial'))
+    # Only AlphaFold 3 takes templates from the input file. With other engines
+    # the stored MSAs are still used and the templates are searched as usual.
+    msas_only = templates and set(config.get('models') or []) != {'alphafold3'}
+    if msas_only and not partial:
         return search_as_usual('With templates, the library is only used for AlphaFold 3 alone.')
+    need_templates = templates and not msas_only
 
     sets = []
     library = config.get('library')
@@ -706,12 +714,12 @@ def prepare(config_path):
                 continue
             except (OSError, ValueError, KeyError, lzma.LZMAError, TypeError, AttributeError, EOFError) as err:
                 say('the MSA given for chain %s is not used: %s' % (chain['ids'][0], err))
-        hit = look_up(sets, chain['sequence'], templates) if sets else None
+        hit = look_up(sets, chain['sequence'], need_templates) if sets else None
         if hit:
             results[position] = (hit['msas'], hit_record(chain, hit))
             continue
         # a stored MSA without current templates: search for those alone
-        hit = look_up(sets, chain['sequence'], False) if sets and templates and search == 'database' else None
+        hit = look_up(sets, chain['sequence'], False) if sets and need_templates and search == 'database' else None
         if hit:
             max_date = str(hit['set'].max_template_date or '')
             if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', max_date):
@@ -722,6 +730,10 @@ def prepare(config_path):
             except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, lzma.LZMAError,
                     subprocess.SubprocessError) as err:
                 say('templates for chain %s could not be redone: %s' % (chain['ids'][0], err))
+                if partial:
+                    # no templates in the file: AlphaFold 3 searches those alone
+                    results[position] = (dict(hit['msas'], templates=None), hit_record(chain, hit))
+                    continue
             else:
                 record = dict(hit_record(chain, hit), templatesRedone=True, maxTemplateDate=max_date)
                 if hit['source'] == 'library':
@@ -734,11 +746,9 @@ def prepare(config_path):
                 continue
         missing.append(position)
 
-    if missing and search != 'mmseqs2':
-        found_some = ' MSAs the library did have for some chains cannot be combined with a local database search.' \
-            if results else ''
-        return search_as_usual('Searching the local databases.' + found_some)
-    if missing:
+    if missing and search != 'mmseqs2' and not (partial and results):
+        return search_as_usual('Searching the local databases.')
+    if missing and search == 'mmseqs2':
         try:
             searched = mmseqs_search(config, [chains[p] for p in missing])
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as err:
@@ -753,22 +763,35 @@ def prepare(config_path):
                     say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
             results[position] = (msas, record)
 
+    searched_by_job = msas_only
+    searches = 'alphafold3' in (config.get('models') or [])
     for position, chain in enumerate(chains):
-        msas, record = results[position]
-        chain['protein'].update({
-            # the MSA's first row has to be the sequence exactly
-            'sequence': chain['sequence'],
-            'unpairedMsa': msas['unpairedMsa'],
-            'pairedMsa': msas['pairedMsa'],
-            'templates': msas['templates'] if templates else [],
-        })
+        if position not in results:
+            # left as it is for the job's own search
+            searched_by_job = True
+            record = chain_record(chain, 'computed', computedWith=search) if searches else chain_record(chain, 'none')
+        else:
+            msas, record = results[position]
+            chain['protein'].update({
+                # the MSA's first row has to be the sequence exactly
+                'sequence': chain['sequence'],
+                'unpairedMsa': msas['unpairedMsa'],
+                'pairedMsa': msas['pairedMsa'],
+            })
+            if msas_only or msas['templates'] is None:
+                searched_by_job = True
+                chain['protein'].pop('templates', None)
+            else:
+                chain['protein']['templates'] = msas['templates'] if templates else []
         report['chains'].append(record)
         say('chain %s: %s' % (chain['ids'][0], record['source']))
     with open(config['prepared'], 'w', encoding='utf-8') as handle:
         json.dump(data, handle)
     report['used'] = True
+    if searched_by_job and searches:
+        report['note'] = 'Stored MSAs are reused; only what is missing is searched in the local databases.'
     save_report(config, report)
-    return 0
+    return 3 if searched_by_job else 0
 
 
 def harvest(config_path):
@@ -781,7 +804,7 @@ def harvest(config_path):
             report = json.load(handle)
     except (OSError, ValueError):
         return 0
-    if not library or report.get('used'):
+    if not library:
         return 0
     wanted = {}
     for record, chain in zip(report['chains'], chains):

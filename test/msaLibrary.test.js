@@ -67,7 +67,7 @@ async function pulldownSet(world, { name = 'UP1_2026_04_all_v1_0123abcd', bytes 
 }
 
 // A job folder as ABCFold writes it, and the helper run in it.
-async function job(world, name, sequences, { search = 'mmseqs2', templates = false, models = ['alphafold3'], provided = {}, mmseqs } = {}) {
+async function job(world, name, sequences, { search = 'mmseqs2', templates = false, models = ['alphafold3'], provided = {}, mmseqs, partial = false } = {}) {
   const folder = path.join(world.dir, name);
   await fs.mkdir(folder);
   await fs.writeFile(path.join(folder, 'in.json'), JSON.stringify({
@@ -76,7 +76,7 @@ async function job(world, name, sequences, { search = 'mmseqs2', templates = fal
   }));
   await fs.writeFile(path.join(folder, 'msa_config.json'), JSON.stringify({
     schema: 1, input: 'in.json', prepared: 'in.msa.json', report: 'msa_sources.json', outputDir: 'output',
-    library: world.library, databases: world.databases, search, templates, models, provided, templateEnv: 'pulldown'
+    library: world.library, databases: world.databases, search, templates, models, provided, templateEnv: 'pulldown', partial
   }));
   // a stand-in for abcfold's mmseqs2msa; none = the tool fails
   const tool = path.join(folder, 'mmseqs2msa');
@@ -463,6 +463,51 @@ test('templates asked for with another engine: the library stays out of it', noP
   }
 });
 
+test('local databases: a stored chain is reused and only the missing one is left for the search', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    await pulldownSet(world);
+    const first = await job(world, 'mixed', [LONG, OTHER], { search: 'database', partial: true });
+    const result = first.run('prepare');
+    assert.strictEqual(result.status, 3, result.stdout + result.stderr);
+    const [stored, missing] = (await first.read('in.msa.json')).sequences.map(s => s.protein);
+    assert.strictEqual(stored.unpairedMsa, a3m(LONG));
+    assert.strictEqual(typeof stored.pairedMsa, 'string');
+    // untouched: AlphaFold 3 searches exactly the chain that has no MSA
+    assert.deepStrictEqual(Object.keys(missing).sort(), ['id', 'sequence']);
+    assert.deepStrictEqual(sources(await first.read('msa_sources.json')), ['library', 'computed']);
+    // what the search computed goes into the store, and the next job needs none
+    const out = path.join(first.folder, 'output', 'alphafold3_mixed');
+    await fs.mkdir(out, { recursive: true });
+    await fs.writeFile(path.join(out, 'mixed_data.json'), JSON.stringify(featureFile(OTHER, { templates: [] })));
+    assert.strictEqual(first.run('harvest').status, 0);
+    const chains = (await first.read('msa_sources.json')).chains;
+    assert.strictEqual(chains[0].writtenTo, undefined);
+    assert.match(chains[1].writtenTo, /^abcfold_af3db_/);
+    const second = await job(world, 'again', [LONG, OTHER], { search: 'database', partial: true });
+    assert.strictEqual(second.run('prepare').status, 0);
+    assert.deepStrictEqual(sources(await second.read('msa_sources.json')), ['library', 'library']);
+  } finally {
+    await world.done();
+  }
+});
+
+test('local databases, templates and several engines: stored MSAs are reused, templates searched as usual', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    await pulldownSet(world);
+    const j = await job(world, 'two', [LONG], { search: 'database', templates: true, models: ['alphafold3', 'boltz'], partial: true });
+    const result = j.run('prepare');
+    assert.strictEqual(result.status, 3, result.stdout + result.stderr);
+    const protein = (await j.read('in.msa.json')).sequences[0].protein;
+    assert.strictEqual(protein.unpairedMsa, a3m(LONG));
+    assert.ok(!('templates' in protein));
+    assert.deepStrictEqual(sources(await j.read('msa_sources.json')), ['library']);
+  } finally {
+    await world.done();
+  }
+});
+
 test('unsound library files are passed over', noPython, async () => {
   const world = await makeWorld();
   try {
@@ -574,7 +619,27 @@ test('the job script asks the library first and searches only without it', () =>
   });
   assert.ok(!build(undefined).includes('msa_library'));
   const script = build(prepared);
-  assert.ok(script.includes(`if python3 msa_library.py prepare msa_config.json; then\n  ${prepared} || status=$?\nelse\n  ${searching} || status=$?\nfi\n`), script);
+  const lookUp = 'python3 msa_library.py prepare msa_config.json || found=$?\ncase $found in\n';
+  assert.ok(script.includes(`${lookUp}  0) ${prepared} || status=$? ;;\n  *) ${searching} || status=$? ;;\nesac\n`), script);
+  // local databases: exit 3 runs the search itself on the prepared input
+  const local = { inputJsonFilename: 'a.json', outputDir: 'output', models: ['alphafold3'], mmseqs2: false, databaseDir: '/db' };
+  const rest = buildAbcfoldCommand({ ...local, inputJsonFilename: 'a.msa.json' });
+  const partial = buildSbatchScript({
+    slug: 'a', settings: { env_name: 'abcfold', env_manager: 'conda' }, abcfoldCommand: buildAbcfoldCommand(local),
+    preparedCommand: prepared, partialCommand: rest, outputDir: 'output',
+    resources: { partition: 'gpu', gres: 'gpu:1', cpusPerTask: 8, mem: '64G', time: '1:00:00' }
+  });
+  assert.ok(partial.includes(`  3) ${rest} || status=$? ;;\n`), partial);
+  assert.match(rest, /^abcfold a\.msa\.json output -a --database/);
+  // bash takes the right branch for each exit code
+  for (const [code, expected] of [[0, 'prepared'], [3, 'partial'], [1, 'full']]) {
+    const block = partial.slice(partial.indexOf('status=0'), partial.indexOf('esac') + 4)
+      .replace('python3 msa_library.py prepare msa_config.json', `(exit ${code})`)
+      .replace(`${prepared} || status=$?`, 'echo prepared').replace(`${rest} || status=$?`, 'echo partial')
+      .replace(`${buildAbcfoldCommand(local)} || status=$?`, 'echo full');
+    const run = spawnSync('bash', ['-c', `set -euo pipefail\n${block}`], { encoding: 'utf8' });
+    assert.strictEqual(run.stdout.trim(), expected, run.stderr);
+  }
   assert.match(script, /msa_library\.py harvest msa_config\.json \|\| echo/);
   assert.match(script, /exit \$status\n$/);
 });

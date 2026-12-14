@@ -1336,12 +1336,12 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     assert.strictEqual(made.status, 201, JSON.stringify(made.body));
     const job = (await backend.call(1, 'GET', `/jobs/${made.body.id}`)).body;
     const stem = job.input_json_filename.replace(/\.input\.json$/, '');
-    assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.msa.json output -a`), job.sbatch_script);
-    assert.ok(job.sbatch_script.includes(`  abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
+    assert.ok(job.sbatch_script.includes(`  0) abcfold ${stem}.msa.json output -a`), job.sbatch_script);
+    assert.ok(job.sbatch_script.includes(`  *) abcfold ${stem}.input.json output -a --mmseqs2`), job.sbatch_script);
     // ABCFold makes output/ itself and refuses one that exists
     assert.ok(!/mkdir/.test(job.sbatch_script), job.sbatch_script);
     // the folder is on every abcfold line the script can run, the library branch included
-    const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+abcfold /.test(line));
+    const abcfoldLines = job.sbatch_script.split('\n').filter(line => /^\s+(\S+\)\s+)?abcfold /.test(line));
     assert.strictEqual(abcfoldLines.length, 2);
     for (const line of abcfoldLines) assert.match(line, inModels());
     const config = JSON.parse(await fs.readFile(path.join(job.output_dir, 'msa_config.json'), 'utf8'));

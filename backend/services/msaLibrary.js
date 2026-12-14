@@ -81,6 +81,8 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates
     library,
     databases: absolute(site.DATABASE_DIR),
     search: mmseqs2 ? 'mmseqs2' : 'database',
+    // the job script can run a local database search for the missing chains only
+    partial: !mmseqs2,
     templates: !!templates,
     templateEnv: ENV_NAME.test(site.TEMPLATE_ENV || '') ? site.TEMPLATE_ENV : DEFAULT_TEMPLATE_ENV,
     models,

@@ -406,6 +406,10 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
       preparedFilename, outputDir: ABCFOLD_OUTPUT_SUBDIR
     });
+    // The same search, on the input that already holds the stored MSAs.
+    const partialCommand = msaConfig && msaConfig.partial
+      ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename })
+      : undefined;
     // ABCFold checks the model parameters folder unless it is given --mmseqs2,
     // and a job using the MSA library runs without --mmseqs2 when the library
     // had everything. Where the folder is needed and not set, refuse here,
@@ -424,6 +428,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       preparedCommand: msaConfig
         ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
         : undefined,
+      partialCommand,
       resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
     });
   } catch (err) {
