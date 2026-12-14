@@ -15,14 +15,22 @@
 // caller (backend/routes/abcfoldRoutes.js's resolveClusterResources())
 // before this function ever runs - this file just writes out whatever it's
 // handed.
+const path = require('path');
 const fields = require('./jobFields');
 
 const NODES = 1;
 const NTASKS = 1;
 
+// An export line for each setting that holds a full path; the others are left out.
+function sitePaths(values) {
+  return Object.entries(values)
+    .filter(([, value]) => typeof value === 'string' && path.isAbsolute(value) && !/[\0-\x1f]/.test(value)) // eslint-disable-line no-control-regex
+    .map(([name, value]) => `export ${name}=${fields.sitePath(value, name)}`);
+}
+
 // preparedCommand: set for a job that uses the shared MSA library - the same
 // abcfold command on the prepared input, without a search.
-function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, partialCommand, outputDir, email, resources, site = {} }) {
+function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, partialCommand, outputDir, email, resources, site = {}, modelParams }) {
   // Checked here, so no caller can write a script with an unchecked value.
   const envName = fields.envName(settings.env_name);
   const mailType = fields.mailType(settings.slurm_mail_type);
@@ -98,6 +106,9 @@ function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, pa
     '',
     'export LAYERNORM_TYPE=torch',
     'export XLA_FLAGS="--xla_disable_hlo_passes=custom-kernel-fusion-rewriter"',
+    // Where this site's databases and model are, for an ABCFold installation
+    // that takes them from the environment when it starts AlphaFold 3.
+    ...sitePaths({ ABCFOLD_DB_DIR: site.DATABASE_DIR, ABCFOLD_MODEL_DIR: modelParams }),
     '',
     '# Input JSON referenced by relative filename - place it alongside this',
     '# script before submitting (see file header comment).',

@@ -644,6 +644,17 @@ test('the job script asks the library first and searches only without it', () =>
   assert.match(script, /exit \$status\n$/);
 });
 
+test('the job script exports the site\'s database and model folders, and nothing when they are not set', () => {
+  const build = (site, modelParams) => buildSbatchScript({
+    slug: 'a', settings: { env_name: 'abcfold', env_manager: 'conda' }, abcfoldCommand: 'abcfold a.json output -a',
+    outputDir: 'output', site, modelParams, resources: { partition: 'gpu', gres: 'gpu:1', cpusPerTask: 8, mem: '64G', time: '1:00:00' }
+  });
+  const script = build({ DATABASE_DIR: '/site/data bases' }, '/site/models');
+  assert.ok(script.includes("export ABCFOLD_DB_DIR='/site/data bases'\nexport ABCFOLD_MODEL_DIR='/site/models'\n"), script);
+  assert.ok(script.indexOf('export ABCFOLD_DB_DIR') < script.indexOf('\nabcfold a.json'));
+  for (const bad of [build({}, ''), build({ DATABASE_DIR: 'relative' }, undefined)]) assert.ok(!/ABCFOLD_(DB|MODEL)_DIR/.test(bad), bad);
+});
+
 test('only known fields of a job\'s report are kept', async () => {
   assert.strictEqual(cleanReport({}), null);
   const report = cleanReport({

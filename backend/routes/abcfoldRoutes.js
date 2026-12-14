@@ -293,6 +293,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
       outputDir: ABCFOLD_OUTPUT_SUBDIR,
       email,
       site: siteConfig(coreApi),
+      modelParams: modelParams.value,
       resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
     });
   } catch (err) {
@@ -424,7 +425,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       if (problem) return { error: { status: 503, body: { error: problem } } };
     }
     sbatchScript = buildSbatchScript({
-      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi),
+      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi), modelParams: modelParams.value,
       preparedCommand: msaConfig
         ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
         : undefined,
