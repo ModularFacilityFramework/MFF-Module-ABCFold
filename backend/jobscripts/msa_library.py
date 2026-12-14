@@ -17,17 +17,24 @@ user:
 Both keep msa_sources.json up to date: where each chain's MSA came from.
 
 One store, shared with the AlphaPulldown module: both read and write it.
+  <library>/features/msa-store.json                   which folder that is, and
+                                                      for which databases
+  <library>/features/msa_v1_<hash>/environment.json, index/, .locks/, files
+Local database searches go there when its databases and AlphaFold 3 are this
+site's. MMseqs2 results never do. Older and other sets are still read:
   <library>/features/<set>/set.json
   <library>/features/<set>/environment.json           when set.json has none yet
   <library>/features/<set>/<name>_af3_input.json.xz   one protein each
   <library>/features/<set>/index/<sha256 of the sequence>.json
   <library>/features/<set>/.locks/<name>.lock
-ABCFold's computed proteins go in sets named abcfold_*.
+Without a usable store, and for MMseqs2, ABCFold's proteins go in sets named
+abcfold_*.
 
 Other users' jobs write into the library, so everything read from it is data
 of unknown quality: size limits, no links, parsed and checked, never run.
 A file is only ever added, complete, and never replaced.
 """
+import contextlib
 import datetime
 import fcntl
 import fnmatch
@@ -57,6 +64,8 @@ SEQUENCE_PATTERNS = (
 DATABASE_PATTERNS = SEQUENCE_PATTERNS + ('pdb_*_mmcif_files.tar',)
 SEQRES_PATTERNS = ('pdb_seqres*.txt', 'pdb_seqres*.fasta')  # also looked for in pdb_seqres/
 DEFAULT_TEMPLATE_DATE = '2021-09-30'   # AlphaFold 3's own default
+STORE_POINTER = 'msa-store.json'
+STORE_FOLDER = r'msa_v1_[0-9A-Za-z_-]{1,80}'
 TEMPLATE_SECONDS = 1800
 LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
 TOKEN = re.compile(r'[a-z]*[^a-z]')
@@ -423,10 +432,11 @@ class FeatureSet:
                 if entry:
                     yield entry
 
-    def load(self, entry):
-        """The MSAs of an indexed file, or None (missing, busy or unsound)."""
+    def load(self, entry, held=False):
+        """The MSAs of an indexed file, or None (missing, busy or unsound).
+        held: this job holds the protein's lock itself."""
         name = entry['file']
-        if self.locked(name[:-len(SUFFIX)]):
+        if not held and self.locked(name[:-len(SUFFIX)]):
             return None
         try:
             return msas_of(protein_of(read_xz_json(os.path.join(self.path, name))), entry['sequence'])
@@ -434,9 +444,63 @@ class FeatureSet:
             say('%s/%s is not used: %s' % (self.key, name, err))
             return None
 
+def sequence_files(listed):
+    return sorted((d['name'], d['bytes']) for d in listed
+                  if isinstance(d, dict) and isinstance(d.get('name'), str) and type(d.get('bytes')) is int
+                  and is_sequence_database(d['name']))
+
+
+def shared_store(library, databases, versions):
+    """The one store named by features/msa-store.json, when it was made with
+    this site's sequence databases and AlphaFold 3; else None. Its MSAs are
+    used whatever the date of their templates."""
+    features = os.path.join(library, 'features')
+    try:
+        pointer = read_json(os.path.join(features, STORE_POINTER), MAX_SET_JSON)
+        folder, listed = pointer['dir'], pointer['databases']
+        if not re.fullmatch(STORE_FOLDER, folder) or not isinstance(listed, list):
+            return None
+        path = os.path.join(features, folder)
+        environment = read_json(os.path.join(path, 'environment.json'), MAX_SET_JSON)
+        theirs = environment['software']['alphafold3']
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    mine = sequence_files(database_files(databases))
+    if not is_real_dir(path) or not mine or sequence_files(listed) != mine:
+        return None
+    if not theirs or theirs != versions.get('alphafold3'):
+        return None
+    store = FeatureSet(path, {'environment': environment})
+    store.databases = [d for d in listed if sequence_files([d])]
+    return store
+
+
+@contextlib.contextmanager
+def building(store, sequence):
+    """Holds the protein's lock in the store while it is searched, so two jobs
+    do not compute it at once. Waits for whoever has it."""
+    fd = None
+    try:
+        folder = os.path.join(store.path, '.locks')
+        make_dir(folder)
+        path = os.path.join(folder, 'seq_%s.lock' % sha256(sequence)[:16])
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o664)
+        except PermissionError:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as err:
+        say('no lock for this protein: %s' % err)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def feature_sets(library, search, databases, versions):
-    """The usable sets: local-database results first, and among those
-    AlphaPulldown's before ABCFold's own."""
+    """The usable sets: the shared store first, then local-database results,
+    among those AlphaPulldown's before ABCFold's own."""
     root = os.path.join(library, 'features')
     try:
         names = sorted(os.listdir(root))
@@ -453,7 +517,8 @@ def feature_sets(library, search, databases, versions):
             continue
         if found.usable(search, databases, versions):
             usable.append(found)
-    return sorted(usable, key=lambda s: (s.search == 'mmseqs2', s.key.startswith('abcfold_'), s.key))
+    store = shared_store(library, databases, versions)
+    return ([store] if store else []) + sorted(usable, key=lambda s: (s.search == 'mmseqs2', s.key.startswith('abcfold_'), s.key))
 
 
 def look_up(sets, sequence, need_templates):
@@ -546,6 +611,31 @@ def write_index(set_path, sequence, extra):
     write_new(folder, entry['sha256'] + '.json', json.dumps(entry).encode('utf-8'))
 
 
+def protein_file(sequence, msas):
+    """(name, compressed AlphaFold 3 input) of one computed protein."""
+    name = 'seq_' + sha256(sequence)[:16]
+    protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': msas['unpairedMsa'],
+               'pairedMsa': msas['pairedMsa'], 'templates': msas['templates']}
+    content = {'dialect': 'alphafold3', 'version': 2, 'name': name, 'sequences': [{'protein': protein}],
+               'modelSeeds': [42]}
+    return name, lzma.compress(json.dumps(content).encode('utf-8'), preset=3)
+
+
+def keep_computed(library, databases, sequence, msas, templates_searched, ours, versions):
+    """Puts what a local database search computed into the shared store, or
+    into ABCFold's own set when there is no usable store. Returns where."""
+    store = shared_store(library, databases, versions)
+    if not store:
+        return write_back(library, 'database', sequence, msas, templates_searched, ours, versions,
+                          templates_since(databases))
+    name, data = protein_file(sequence, msas)
+    # the file first: the index record is what makes it findable
+    write_new(store.path, name + SUFFIX, data)
+    write_index(store.path, sequence, {'file': name + SUFFIX, 'search': 'database', 'computedAt': now(),
+                                       'templates': bool(templates_searched)})
+    return store.key
+
+
 def write_back(library, search, sequence, msas, templates_searched, ours, versions, pdb_changed=None):
     """Adds one protein to ABCFold's own set for this kind of search and these
     databases. Nothing about the user or the job is stored. Returns the key."""
@@ -568,12 +658,8 @@ def write_back(library, search, sequence, msas, templates_searched, ours, versio
         'environment': {'schema': 1, 'capturedAt': now(), 'software': versions, 'databases': databases,
                         'msaFingerprint': msa_fingerprint(search, databases, versions), 'msaFingerprintRule': 2},
     }, indent=2).encode('utf-8'))
-    name = 'seq_' + sha256(sequence)[:16]
-    protein = {'id': 'A', 'sequence': sequence, 'modifications': [], 'unpairedMsa': msas['unpairedMsa'],
-               'pairedMsa': msas['pairedMsa'], 'templates': msas['templates']}
-    content = {'dialect': 'alphafold3', 'version': 2, 'name': name, 'sequences': [{'protein': protein}],
-               'modelSeeds': [42]}
-    write_new(path, name + SUFFIX, lzma.compress(json.dumps(content).encode('utf-8'), preset=3))
+    name, data = protein_file(sequence, msas)
+    write_new(path, name + SUFFIX, data)
     write_index(path, sequence, {'file': name + SUFFIX, 'search': search, 'computedAt': now(),
                                  'templates': bool(templates_searched)})
     return key
@@ -708,6 +794,28 @@ def mmseqs_search(config, chains):
     return [by_sequence[chain['sequence']] for chain in chains]
 
 
+def computed_or_waited_for(config, store, position, chain, ours, versions):
+    """(msas, record) of a chain the library did not have: searched here, unless
+    another job stored it while this one waited for the protein's lock."""
+    sequence, library = chain['sequence'], config.get('library')
+    with building(store, sequence) if store else contextlib.nullcontext():
+        if store:
+            entry = store.entry(sha256(sequence))
+            if entry and (not config.get('templates') or has_templates(store, entry)):
+                msas = store.load(entry, held=True)
+                if msas:
+                    return msas, hit_record(chain, {'source': 'library', 'set': store, 'entry': entry})
+        record = chain_record(chain, 'computed', computedWith='database', computedAt=now())
+        say('chain %s: not in the library, searching the local databases' % chain['ids'][0])
+        msas = compute_features(config, position, sequence)
+        if library:
+            try:
+                record['writtenTo'] = keep_computed(library, config.get('databases'), sequence, msas, True, ours, versions)
+            except OSError as err:
+                say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
+        return msas, record
+
+
 def prepare(config_path):
     config, data, chains = load_job(config_path)
     search, templates = config['search'], bool(config.get('templates'))
@@ -785,29 +893,18 @@ def prepare(config_path):
     if missing and computes:
         # the same protein twice in one job is computed once
         done = {}
+        store = shared_store(library, config.get('databases'), versions) if library else None
         for position in missing:
             chain = chains[position]
             sequence = chain['sequence']
-            record = chain_record(chain, 'computed', computedWith='database', computedAt=now())
-            say('chain %s: not in the library, searching the local databases' % chain['ids'][0])
             try:
                 if sequence not in done:
-                    msas = compute_features(config, position, sequence)
-                    key = None
-                    if library:
-                        try:
-                            key = write_back(library, 'database', sequence, msas, True, ours, versions,
-                                             templates_since(config.get('databases')))
-                        except OSError as err:
-                            say('chain %s was not written to the library: %s' % (chain['ids'][0], err))
-                    done[sequence] = (msas, key)
+                    done[sequence] = computed_or_waited_for(config, store, position, chain, ours, versions)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, lzma.LZMAError,
                     subprocess.SubprocessError) as err:
                 return search_as_usual('The separate database search failed (%s); searching as usual.' % err)
-            msas, key = done[sequence]
-            if key:
-                record['writtenTo'] = key
-            results[position] = (msas, record)
+            msas, record = done[sequence]
+            results[position] = (msas, dict(record, ids=chain['ids']))
     elif missing and search != 'mmseqs2':
         return search_as_usual('Searching the local databases.')
     elif missing:
@@ -880,8 +977,12 @@ def harvest(config_path):
                 if not msas['unpairedMsa']:
                     continue
                 searched_templates = report.get('templates') or bool(msas['templates'])
-                record['writtenTo'] = write_back(library, config['search'], sequence, msas, searched_templates, ours,
-                                                 versions, templates_since(config.get('databases')))
+                if config['search'] == 'database':
+                    record['writtenTo'] = keep_computed(library, config.get('databases'), sequence, msas,
+                                                        searched_templates, ours, versions)
+                else:
+                    record['writtenTo'] = write_back(library, config['search'], sequence, msas, searched_templates, ours,
+                                                     versions)
                 record['computedAt'] = now()
                 del wanted[sequence]
             except (OSError, ValueError, TypeError) as err:

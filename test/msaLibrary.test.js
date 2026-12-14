@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const { buildAbcfoldCommand } = require('../backend/services/abcfoldCommandBuilder');
 const { buildSbatchScript } = require('../backend/services/sbatchTemplateBuilder');
 const { jobMsaConfig, jobFilesFor, cleanReport, readReport, sequenceKey } = require('../backend/services/msaLibrary');
@@ -545,6 +545,108 @@ test('a set says which AlphaFold 3 made it, asked from the environment that runs
     await fs.writeFile(file, JSON.stringify(other));
     const again = await job(world, 'other-version', [LONG], { search: 'database' });
     assert.strictEqual(again.run('prepare', { MAMBA_EXE: runner }).status, 1);
+  } finally {
+    await world.done();
+  }
+});
+
+// The one store as AlphaPulldown's backend makes it.
+async function oneStore(world, { bytes = 100, version = '3.0.4' } = {}) {
+  const features = path.join(world.library, 'features');
+  const store = path.join(features, 'msa_v1_0123abcd');
+  await fs.mkdir(path.join(store, 'index'), { recursive: true });
+  const databases = [{ name: 'uniref90_2022_05.fa', bytes }];
+  await fs.writeFile(path.join(features, 'msa-store.json'), JSON.stringify({ dir: 'msa_v1_0123abcd', databases }));
+  await fs.writeFile(path.join(store, 'environment.json'), JSON.stringify({ software: { alphafold3: version }, databases }));
+  return store;
+}
+
+async function storeEntry(store, sequence, templates = true) {
+  const file = `P9_af3_input.json.xz`;
+  await xz(path.join(store, file), featureFile(sequence));
+  await fs.writeFile(path.join(store, 'index', `${sequenceKey(sequence)}.json`),
+    JSON.stringify({ sha256: sequenceKey(sequence), length: sequence.length, sequence, file, templates, search: 'database' }));
+}
+
+const absent = file => fs.stat(file).then(() => false, () => true);
+
+test('one store: a stored MSA is reused whatever its template date, and what is computed goes into it', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const store = await oneStore(world);
+    await storeEntry(store, LONG);
+    // PDB files newer than the stored file
+    await fs.mkdir(path.join(world.databases, 'pdb_mmcif', 'mmcif_files'), { recursive: true });
+    const later = new Date(Date.now() + 86400000);
+    await fs.utimes(path.join(world.databases, 'pdb_mmcif', 'mmcif_files'), later, later);
+    const tool = await featureRunner(world);
+    const first = await job(world, 'one', [LONG, OTHER], { search: 'database', templates: true });
+    const result = first.run('prepare', tool.env);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    assert.deepStrictEqual(await tool.calls(), [OTHER]);
+    const chains = (await first.read('msa_sources.json')).chains;
+    assert.deepStrictEqual(chains.map(c => [c.source, c.set || c.writtenTo]),
+      [['library', 'msa_v1_0123abcd'], ['computed', 'msa_v1_0123abcd']]);
+    const digest = sequenceKey(OTHER);
+    const record = JSON.parse(await fs.readFile(path.join(store, 'index', `${digest}.json`), 'utf8'));
+    assert.deepStrictEqual([record.file, record.search, record.templates, record.sha256, record.length, record.sequence],
+      [`seq_${digest.slice(0, 16)}_af3_input.json.xz`, 'database', true, digest, OTHER.length, OTHER]);
+    assert.ok(!(await absent(path.join(store, record.file))));
+    assert.ok(!(await absent(path.join(store, '.locks', `seq_${digest.slice(0, 16)}.lock`))));
+    assert.deepStrictEqual((await fs.readdir(path.join(world.library, 'features'))).sort(), ['msa-store.json', 'msa_v1_0123abcd']);
+    const second = await job(world, 'two', [OTHER], { search: 'database' });
+    assert.strictEqual(second.run('prepare', tool.env).status, 0);
+    assert.deepStrictEqual(await tool.calls(), [OTHER]);
+    // an MMseqs2 result never goes into the store
+    const third = await job(world, 'three', [LONG.slice(1) + 'K']);
+    assert.strictEqual(third.run('prepare', tool.env).status, 0);
+    assert.match((await third.read('msa_sources.json')).chains[0].writtenTo, /^abcfold_mmseqs2_/);
+  } finally {
+    await world.done();
+  }
+});
+
+test('one store: not used with other databases or another AlphaFold 3', noPython, async () => {
+  for (const other of [{ bytes: 101 }, { version: '3.0.0' }]) {
+    const world = await makeWorld();
+    try {
+      const store = await oneStore(world, other);
+      await storeEntry(store, LONG);
+      const tool = await featureRunner(world);
+      const j = await job(world, 'one', [LONG], { search: 'database' });
+      assert.strictEqual(j.run('prepare', tool.env).status, 0);
+      assert.deepStrictEqual(await tool.calls(), [LONG], JSON.stringify(other));
+      assert.match((await j.read('msa_sources.json')).chains[0].writtenTo, /^abcfold_af3db_/);
+      assert.ok(await absent(path.join(store, '.locks')));
+    } finally {
+      await world.done();
+    }
+  }
+});
+
+test('one store: a protein another job is computing is waited for, not computed again', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const store = await oneStore(world);
+    await storeEntry(store, OTHER);
+    await fs.mkdir(path.join(store, '.locks'));
+    // the other job: holds the lock on the file it is writing, then lets go
+    const lock = path.join(store, '.locks', 'P9.lock');
+    const own = path.join(store, '.locks', `seq_${sequenceKey(OTHER).slice(0, 16)}.lock`);
+    const holder = spawn('python3', ['-c', `import fcntl, sys, time
+handles = [open(p, 'a') for p in sys.argv[1:]]
+for h in handles:
+    fcntl.flock(h, fcntl.LOCK_EX)
+print('held', flush=True)
+time.sleep(2)
+`, lock, own]);
+    await new Promise(resolve => holder.stdout.once('data', resolve));
+    const tool = await featureRunner(world);
+    const j = await job(world, 'waits', [OTHER], { search: 'database' });
+    const result = j.run('prepare', tool.env);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    assert.deepStrictEqual(await tool.calls(), []);
+    assert.deepStrictEqual(sources(await j.read('msa_sources.json')), ['library']);
   } finally {
     await world.done();
   }
