@@ -135,7 +135,10 @@ async function removeJobFolder(jobDir) {
     if (err.code === 'ENOENT') return;
     // A job can leave folders that only its owner may empty.
     if (['EACCES', 'EPERM', 'ENOTEMPTY'].includes(err.code)) {
-      err.message = `The folder module-ABCFold/${path.basename(path.resolve(jobDir))} in your workspace could not be removed completely: `
+      const name = path.basename(path.resolve(jobDir));
+      // a member's job sits in the project owner's storage (jobStorage.js)
+      const where = name.startsWith('project-') ? "the project owner's storage" : 'your workspace';
+      err.message = `The folder module-ABCFold/${name} in ${where} could not be removed completely: `
         + 'some of what the job wrote there can only be removed by you. Remove it, then try again.';
       throw err;
     }

@@ -878,7 +878,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           <p className={styles.fieldError}>
             {unreadable === 1 ? 'One file or folder' : `${unreadable} files or folders`} of this job cannot be read by the
             server, so {unreadable === 1 ? 'it is' : 'they are'} not listed or included in Download all. You can still open{' '}
-            {unreadable === 1 ? 'it' : 'them'} in your workspace.
+            {unreadable === 1 ? 'it' : 'them'} in the job folder.
           </p>
         )}
         <div className={styles.downloadAllRow}>
