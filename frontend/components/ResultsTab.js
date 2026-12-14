@@ -948,7 +948,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
-        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></h4>
+        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <Help coreApi={coreApi} page="results" anchor="results" label="Jobs" /></h4>
         {selectedJob.owner_name && <p className={styles.hint}>Owner: {selectedJob.owner_name}</p>}
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
         <Tip coreApi={coreApi} tab="results" tipKey="status" anchor="results" />
@@ -1141,7 +1141,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     <div className={styles.list}>
       {shownJobs.length === 0 ? (
         <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs in this project.'}
-          {' '}<Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></p>
+          {' '}<Help coreApi={coreApi} page="results" anchor="results" label="Jobs" /></p>
       ) : (
         <div className={styles.cardGrid}>
           {shownJobs.map(job => (
