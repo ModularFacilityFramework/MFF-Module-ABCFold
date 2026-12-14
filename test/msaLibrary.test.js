@@ -555,9 +555,12 @@ async function oneStore(world, { bytes = 100, version = '3.0.4' } = {}) {
   const features = path.join(world.library, 'features');
   const store = path.join(features, 'msa_v1_0123abcd');
   await fs.mkdir(path.join(store, 'index'), { recursive: true });
-  const databases = [{ name: 'uniref90_2022_05.fa', bytes }];
-  await fs.writeFile(path.join(features, 'msa-store.json'), JSON.stringify({ dir: 'msa_v1_0123abcd', databases }));
-  await fs.writeFile(path.join(store, 'environment.json'), JSON.stringify({ software: { alphafold3: version }, databases }));
+  // the pointer lists [name, bytes] pairs, environment.json objects
+  await fs.writeFile(path.join(features, 'msa-store.json'),
+    JSON.stringify({ dir: 'msa_v1_0123abcd', databases: [['uniref90_2022_05.fa', bytes]] }));
+  await fs.writeFile(path.join(store, 'environment.json'), JSON.stringify({
+    software: { alphafold3: version, alphapulldown: '2.1.0' }, databases: [{ name: 'uniref90_2022_05.fa', bytes }]
+  }));
   return store;
 }
 
@@ -601,6 +604,23 @@ test('one store: a stored MSA is reused whatever its template date, and what is 
     const third = await job(world, 'three', [LONG.slice(1) + 'K']);
     assert.strictEqual(third.run('prepare', tool.env).status, 0);
     assert.match((await third.read('msa_sources.json')).chains[0].writtenTo, /^abcfold_mmseqs2_/);
+  } finally {
+    await world.done();
+  }
+});
+
+test('one store: an uncompressed stored file is read too', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const store = await oneStore(world);
+    await fs.writeFile(path.join(store, 'P9_af3_input.json'), JSON.stringify(featureFile(LONG)));
+    await fs.writeFile(path.join(store, 'index', `${sequenceKey(LONG)}.json`), JSON.stringify(
+      { sha256: sequenceKey(LONG), length: LONG.length, sequence: LONG, file: 'P9_af3_input.json', templates: true, search: 'database' }));
+    const tool = await featureRunner(world);
+    const j = await job(world, 'plain', [LONG], { search: 'database' });
+    assert.strictEqual(j.run('prepare', tool.env).status, 0);
+    assert.deepStrictEqual(await tool.calls(), []);
+    assert.deepStrictEqual(sources(await j.read('msa_sources.json')), ['library']);
   } finally {
     await world.done();
   }

@@ -50,6 +50,7 @@ import subprocess
 import sys
 
 SUFFIX = '_af3_input.json.xz'
+PLAIN_SUFFIX = '_af3_input.json'     # AlphaPulldown may store one uncompressed
 MIN_FRAGMENT = 30                      # shorter pieces match by chance
 MAX_SET_JSON = 1 << 20
 MAX_INDEX_ENTRY = 4 << 20
@@ -410,7 +411,7 @@ class FeatureSet:
             sequence, name = entry['sequence'], entry['file']
             # hidden names are files still being written
             if sha256(sequence) != digest or name != os.path.basename(name) or name.startswith('.') \
-                    or not name.endswith(SUFFIX):
+                    or not name.endswith((SUFFIX, PLAIN_SUFFIX)):
                 return None
             return entry
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -436,10 +437,13 @@ class FeatureSet:
         """The MSAs of an indexed file, or None (missing, busy or unsound).
         held: this job holds the protein's lock itself."""
         name = entry['file']
-        if not held and self.locked(name[:-len(SUFFIX)]):
+        packed = name.endswith(SUFFIX)
+        if not held and self.locked(name[:-len(SUFFIX if packed else PLAIN_SUFFIX)]):
             return None
         try:
-            return msas_of(protein_of(read_xz_json(os.path.join(self.path, name))), entry['sequence'])
+            path = os.path.join(self.path, name)
+            content = read_xz_json(path) if packed else read_json(path, MAX_TEXT)
+            return msas_of(protein_of(content), entry['sequence'])
         except (OSError, ValueError, lzma.LZMAError, TypeError, AttributeError, EOFError) as err:
             say('%s/%s is not used: %s' % (self.key, name, err))
             return None
@@ -466,12 +470,16 @@ def shared_store(library, databases, versions):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     mine = sequence_files(database_files(databases))
-    if not is_real_dir(path) or not mine or sequence_files(listed) != mine:
+    # the pointer lists [name, bytes] pairs
+    pointed = sorted((pair[0], pair[1]) for pair in listed
+                     if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+                     and type(pair[1]) is int and is_sequence_database(pair[0]))
+    if not is_real_dir(path) or not mine or pointed != mine:
         return None
     if not theirs or theirs != versions.get('alphafold3'):
         return None
     store = FeatureSet(path, {'environment': environment})
-    store.databases = [d for d in listed if sequence_files([d])]
+    store.databases = [{'name': name, 'bytes': size} for name, size in pointed]
     return store
 
 
