@@ -1549,6 +1549,83 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
   } finally { await backend.stop(); }
 });
 
+// core v0.1.355: the project owner's folder, for someone who may write there
+const ownerStorage = (slurm, coreApi, owners, state = {}) => {
+  coreApi.getProjectWorkspace = async (userOrId, projectId) => {
+    const userId = typeof userOrId === 'object' ? userOrId.id : userOrId;
+    const ownerId = owners[projectId];
+    const no = reason => ({ active: false, path: null, reason, owner_id: ownerId, owner_label: 'Ada Lovelace', can_write: reason !== 'no_access' });
+    if (state.reason) return no(state.reason);
+    if (!slurm.science.access(userId, projectId).can_write) return no('no_access');
+    return { active: true, path: path.join(tmp, 'ws', String(ownerId)), reason: null, owner_id: ownerId, owner_label: 'Ada Lovelace', can_write: true };
+  };
+};
+
+test('a job in a project is written to the project owner\'s folder; a member needs no storage', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.science.projects.get(1).grants[2] = 'write';
+    ownerStorage(slurm, backend.coreApi, { 1: 1 });
+    // the member has no storage of their own
+    const own = backend.coreApi.getUserWorkspacePath;
+    backend.coreApi.getUserWorkspacePath = async user => (user.id === 2 ? { active: false, path: null, reason: 'forbidden' } : own(user));
+    assert.strictEqual((await backend.call(2, 'GET', '/settings')).body.projectStorage, true);
+
+    const made = await backend.call(2, 'POST', '/jobs', jobBody('member-job'));
+    assert.strictEqual(made.status, 201, JSON.stringify(made.body));
+    assert.strictEqual(made.body.output_dir, path.join(tmp, 'ws', '1', 'module-ABCFold', 'project-1-U2-J1'));
+    await fs.access(path.join(made.body.output_dir, 'submit.sh'));
+    assert.strictEqual(slurm.submissions[slurm.submissions.length - 1].projectId, 1);
+
+    // the owner's own job keeps the plain folder
+    const mine = await backend.call(1, 'POST', '/jobs', jobBody('owner-job'));
+    assert.strictEqual(mine.body.output_dir, path.join(tmp, 'ws', '1', 'module-ABCFold', 'J1'));
+
+    // a custom template is a file of one's own: none without storage
+    const custom = await backend.call(2, 'POST', '/jobs', { ...jobBody('custom'), templates: true, customTemplatePath: 'x.cif' });
+    assert.strictEqual(custom.status, 400, JSON.stringify(custom.body));
+  } finally { await backend.stop(); }
+});
+
+test('project storage: the owner without storage, or core unable to say, is told plainly; no owner sent keeps one\'s own folder', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const state = { reason: 'forbidden' };
+    ownerStorage(slurm, backend.coreApi, { 1: 1 }, state);
+    const refused = await backend.call(1, 'POST', '/jobs', jobBody('a'));
+    assert.strictEqual(refused.status, 503, JSON.stringify(refused.body));
+    assert.match(refused.body.error, /project owner \(Ada Lovelace\) has no storage/);
+    state.reason = 'unavailable';
+    assert.strictEqual((await backend.call(1, 'POST', '/jobs', jobBody('b'))).status, 503);
+    state.reason = 'no_owner';
+    const made = await backend.call(1, 'POST', '/jobs', jobBody('c'));
+    assert.strictEqual(made.status, 201, JSON.stringify(made.body));
+    assert.strictEqual(made.body.output_dir, path.join(tmp, 'ws', '1', 'module-ABCFold', 'J1'));
+  } finally { await backend.stop(); }
+});
+
+test('a job made before is moved to the project owner\'s folder when it is resubmitted', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.science.projects.get(1).grants[2] = 'write';
+    const before = (await backend.call(2, 'POST', '/jobs', jobBody('old'))).body;
+    assert.strictEqual(before.output_dir, path.join(tmp, 'ws', '2', 'module-ABCFold', 'J1'));
+    slurm.finish(before.slurm_job_id);
+    await backend.call(2, 'GET', `/jobs/${before.id}/status`);
+    ownerStorage(slurm, backend.coreApi, { 1: 1 });
+    const again = await backend.call(2, 'POST', `/jobs/${before.id}/submit`, jobBody('old'));
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.strictEqual(again.body.output_dir, path.join(tmp, 'ws', '1', 'module-ABCFold', 'project-1-U2-J1'));
+    await assert.rejects(fs.access(before.output_dir));
+  } finally { await backend.stop(); }
+});
+
 test('diagnosis: a job that is still queued says so', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();

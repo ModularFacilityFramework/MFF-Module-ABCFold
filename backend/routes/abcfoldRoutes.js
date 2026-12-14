@@ -23,6 +23,7 @@ const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
 const { createStore, withOwnerLock } = require('../services/jobQueue');
 const { requestActor, backgroundActor, refreshJobStatus, advanceForActor } = require('../services/queueWorker');
+const { jobStorage, jobFolder } = require('../services/jobStorage');
 const { projectAccess, whyCannotRun, parseProjectId, readableProjects } = require('../services/projects');
 const { queueRemoval, syncOwnerItems } = require('../services/projectItems');
 const { Readable } = require('stream');
@@ -271,6 +272,8 @@ async function describeModelParams(found, user) {
 // currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
   const { account, email, workspace } = await getRequestContext(coreApi, req);
+  // jobs go to the project owner's folder, so no storage of one's own is needed
+  const projectStorage = typeof coreApi.getProjectWorkspace === 'function';
   const { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage } =
     await resolveClusterResources(coreApi, req, settings, 1);
   const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
@@ -308,7 +311,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
   return {
     ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
-    workspace, partitions, sbatchPreview,
+    workspace, projectStorage, partitions, sbatchPreview,
     modelParams: await describeModelParams(modelParams, req.user)
   };
 }
@@ -328,7 +331,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
 // jobNumber: the job's per-owner J<n> number when it already exists (a create,
 // computed just before this call, or a resubmit) - only used for the
 // run-name fallback; a preview has none.
-async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview = false, ownerId = req.user.id } = {}) {
+async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview = false, ownerId = req.user.id, projectId } = {}) {
   const {
     name, sequences, modelSeeds, models,
     mmseqs2, templates, customTemplatePath,
@@ -358,9 +361,16 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
   const copies = firstProtein(sequences) ? perEntry.counts[sequences.indexOf(firstProtein(sequences))] : 1;
   const requestedGpuCount = Number.isInteger(gpuCount) && gpuCount > 0 ? gpuCount : 1;
 
+  // workspace: the person's own folder, where a custom template or a given MSA
+  // may be. storage: where the job itself is written - the project owner's.
   const { email, workspace } = await getRequestContext(coreApi, req, ownerId);
-  if (!workspace.active) {
-    return { error: { status: 503, body: { error: 'Workspace storage is not available for this user.' } } };
+  const storage = await jobStorage(coreApi, ownerId === req.user.id ? req.user : ownerId, projectId, async () => workspace);
+  if (!storage.active) {
+    return { error: { status: storage.status, body: { error: storage.error } } };
+  }
+  const ownFolder = workspace.active ? workspace.path : null;
+  if (customTemplatePath && !ownFolder) {
+    return { error: { status: 400, body: { error: 'A custom template is a file in your own workspace, and you have no storage.' } } };
   }
 
   const settingsRows = await conn.query('SELECT * FROM abcfold_settings WHERE owner_id = ?', [ownerId]);
@@ -395,7 +405,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       mmseqs2: useMmseqs2,
       databaseDir: siteConfig(coreApi).DATABASE_DIR,
       templates: useTemplates,
-      customTemplatePath: customTemplatePath ? await fields.workspaceFile(workspace.path, customTemplatePath) : undefined,
+      customTemplatePath: customTemplatePath ? await fields.workspaceFile(ownFolder, customTemplatePath) : undefined,
       ligandSmiles,
       ligandCcd,
       ligandChain,
@@ -407,7 +417,9 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
     abcfoldCommand = buildAbcfoldCommand(commandOptions);
     const preparedFilename = `${slug}.msa.json`;
     msaConfig = await jobMsaConfig({
-      site: siteConfig(coreApi), workspacePath: workspace.path, sequences, mmseqs2: useMmseqs2,
+      site: siteConfig(coreApi), workspacePath: ownFolder, sequences, mmseqs2: useMmseqs2,
+      // AlphaPulldown keeps its own features beside ABCFold's jobs in a project
+      moduleFolder: req.delegatedFrom === 'alphapulldown' ? `${storage.path}/module-AlphaPulldown` : null,
       templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
       preparedFilename, outputDir: ABCFOLD_OUTPUT_SUBDIR
     });
@@ -437,7 +449,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
   }
 
   return {
-    error: null, name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript,
+    error: null, name, runName, models, copies, storage, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript,
     msaConfig: msaConfig ? JSON.stringify(msaConfig, null, 2) : null
   };
 }
@@ -743,7 +755,8 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/preview', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, undefined, { preview: true });
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, undefined,
+        { preview: true, projectId: parseProjectId(req.body && req.body.projectId) });
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
       res.json({
         inputJson: JSON.stringify(artifacts.af3Input, null, 2),
@@ -787,16 +800,16 @@ module.exports = function buildRouter(coreApi) {
       );
       const jobNumber = numberRows[0].nextNumber;
 
-      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, jobNumber);
+      const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, jobNumber, { projectId: target.projectId });
       if (artifacts.error) return res.status(artifacts.error.status).json(artifacts.error.body);
-      const { name, runName, models, copies, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
+      const { name, runName, models, copies, storage, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
 
       // workDir: the real, absolute directory this job's submit.sh + input
       // JSON get written into (see submitJobToSlurm()), and what gets
       // handed to the Slurm module as workDir - it must already exist with
       // those files in place before that module will touch it
       // (docs/MFF-Module-SLURM_slurm-config.md).
-      const workDir = `${workspace.path}/module-ABCFold/J${jobNumber}`.replace(/\/+/g, '/');
+      const workDir = jobFolder(storage, req.user.id, jobNumber, target.projectId);
 
       const result = await conn.query(
         `INSERT INTO abcfold_jobs
@@ -871,23 +884,34 @@ module.exports = function buildRouter(coreApi) {
         }
         const moves = existingJob.project_id !== target.projectId || !!existingJob.in_template;
 
-        const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number, { ownerId });
+        const artifacts = await buildJobArtifacts(coreApi, req, conn, req.body, existingJob.job_number,
+          { ownerId, projectId: target.projectId });
         if (artifacts.error) return { status: artifacts.error.status, body: artifacts.error.body };
-        const { name, runName, models, copies, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
+        const { name, runName, models, copies, storage, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript, msaConfig } = artifacts;
 
         // A queued job being edited keeps its place; anything else joins the
         // back of the line now.
         const keepPlace = existingJob.status === QUEUED && existingJob.queued_at ? existingJob.queued_at : null;
+        // the job's folder follows its project; the old one is emptied, as a
+        // resubmit would empty it anyway
+        const workDir = jobFolder(storage, ownerId, existingJob.job_number, target.projectId);
+        if (workDir !== existingJob.output_dir) {
+          try {
+            await removeJobFolder(existingJob.output_dir);
+          } catch (fsErr) {
+            return { status: 502, body: { error: 'Failed to submit job', message: fsErr.message } };
+          }
+        }
         if (moves) await queueRemoval(conn, existingJob);
         await conn.query(
           `UPDATE abcfold_jobs
             SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
                 models_selected = ?, homo_copies = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
                 input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?, script_built = 1,
-                msa_config = ?, msa_sources = NULL
+                msa_config = ?, msa_sources = NULL, output_dir = ?
            WHERE id = ?`,
           [target.projectId, name, runName, keepPlace, models.join(','), copies, JSON.stringify(extractRunParams(req.body)),
-            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig, existingJob.id]
+            inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig, workDir, existingJob.id]
         );
         return { id: existingJob.id };
       });

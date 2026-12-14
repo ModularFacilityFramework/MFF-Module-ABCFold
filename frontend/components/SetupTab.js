@@ -201,7 +201,7 @@ function SetupTab({ coreApi, readOnly }) {
         </p>
       )}
 
-      {!workspace.active && (
+      {!workspace.active && !form.projectStorage && (
         <p className={styles.errorBanner}>
           Your workspace storage isn&apos;t available ({workspace.reason || 'unknown reason'}) — you
           can&apos;t create or submit ABCFold jobs until this is resolved. Contact an administrator.

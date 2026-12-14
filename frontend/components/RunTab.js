@@ -161,7 +161,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         setMmseqs2(!!s.default_mmseqs2);
         setTemplates(!!s.default_templates);
       }
-      if (s.workspace && !s.workspace.active) {
+      // with projectStorage, jobs are written to the project owner's folder
+      if (s.workspace && !s.workspace.active && !s.projectStorage) {
         setWorkspaceActive(false);
         setSettingsWarning('Your workspace storage isn’t available, so ABCFold jobs can’t be created — check the Setup tab.');
       }

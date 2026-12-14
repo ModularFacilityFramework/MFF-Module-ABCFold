@@ -22,6 +22,7 @@ const moduleCall = require('./moduleCall');
 const { projectAccess, whyCannotRun } = require('./projects');
 const { describeFailure } = require('./failureReason');
 const { createJobFolder, removeJobFolder } = require('./jobFiles');
+const { jobStorage, jobFolder } = require('./jobStorage');
 const { jobFilesFor, recordReport } = require('./msaLibrary');
 const { isInputJsonName, BAD_INPUT_NAME } = require('./inputName');
 const { resolveRunName } = require('./runName');
@@ -65,6 +66,8 @@ function requestActor(coreApi, req) {
     slurm: slurmClient.asCaller(coreApi, req.headers.authorization),
     science: moduleCall.asCaller(coreApi, req.headers.authorization, 'science'),
     getWorkspace: () => coreApi.getUserWorkspacePath(req.user),
+    // where a job in this project is written (see jobStorage.js)
+    storage(projectId) { return jobStorage(coreApi, req.user, projectId, this.getWorkspace); },
     projectAccess: projectId => projectAccess(coreApi, req.user, projectId),
     readOnly: () => onlyReads(coreApi, req.user),
     shuttingDown: () => isShuttingDown(coreApi)
@@ -84,6 +87,7 @@ function backgroundActor(coreApi, userId) {
     projectAccess: projectId => projectAccess(coreApi, userId, projectId),
     readOnly: () => onlyReads(coreApi, userId),
     shuttingDown: () => isShuttingDown(coreApi),
+    storage(projectId) { return jobStorage(coreApi, userId, projectId, this.getWorkspace); },
     getWorkspace: async () => {
       if (typeof coreApi.getUserWorkspacePathForUserId !== 'function') {
         return { active: false, path: null, reason: 'forbidden' };
@@ -103,16 +107,16 @@ function backgroundActor(coreApi, userId) {
 // workDir must already exist with those files in place before it's called, so
 // that's this module's job, not core's or the Slurm module's.
 async function submitJobToSlurm(actor, conn, job, runParams) {
-  const workspace = await actor.getWorkspace();
-  if (!workspace.active) {
+  const storage = await actor.storage(job.project_id);
+  if (!storage.active) {
     // 'forbidden' = core refused to act for this person right now (account
     // disabled, access to abcfold removed): not the job's fault, so it waits
     // instead of being thrown away. Any other reason is storage being
     // unavailable, as before.
-    if (workspace.reason === 'forbidden') {
+    if (storage.reason === 'forbidden') {
       return { success: false, status: 403, error: 'This account cannot use ABCFold right now.', retryable: true };
     }
-    return { success: false, status: 503, error: 'Workspace storage is not available for this user.', retryable: false };
+    return { success: false, status: storage.status, error: storage.error, retryable: storage.retryable };
   }
 
   // checked again here: the name is also read back from rows saved earlier
@@ -120,7 +124,15 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
     return { success: false, status: 400, error: BAD_INPUT_NAME, retryable: false };
   }
 
+  // a job queued before the project's folder was used moves there now
+  const workDir = job.project_id ? jobFolder(storage, job.owner_id, job.job_number, job.project_id) : job.output_dir;
+
   try {
+    if (workDir !== job.output_dir) {
+      await removeJobFolder(job.output_dir);
+      await conn.query('UPDATE abcfold_jobs SET output_dir = ? WHERE id = ?', [workDir, job.id]);
+      job.output_dir = workDir;
+    }
     // A resubmit reuses this same job's workDir - wipe it clean first, so
     // nothing an earlier attempt left behind (old slurm.out/err, the
     // abcfold CLI's own output/ subfolder, an old job.json) survives into
@@ -140,6 +152,7 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
 
   const result = await slurmClient.submitJob(actor.slurm, {
     workDir: job.output_dir,
+    projectId: job.project_id,
     jobName: job.run_name || resolveRunName(job.name, job.job_number)
   });
   if (!result.success) {

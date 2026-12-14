@@ -87,10 +87,11 @@ async function listGpuPartitions(call) {
 // sbatch), so that its own answer is the one normally received.
 const SUBMIT_TIMEOUT_MS = 120 * 1000;
 
-async function submitJob(call, { workDir, jobName }, { timeoutMs = SUBMIT_TIMEOUT_MS } = {}) {
+async function submitJob(call, { workDir, jobName, projectId }, { timeoutMs = SUBMIT_TIMEOUT_MS } = {}) {
   const started = Date.now();
   const r = await call('POST', '/external/jobs', {
-    body: { workDir, jobName },
+    // projectId: the folder is the project owner's, not the submitter's
+    body: { workDir, jobName, ...(projectId ? { projectId } : {}) },
     timeoutMs
   });
   if (!r.ok) {

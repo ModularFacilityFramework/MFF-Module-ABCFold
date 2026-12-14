@@ -66,11 +66,11 @@ async function givenMsas(sequences, roots) {
 
 // What a job needs to use the library: the content of its msa_config.json, or
 // null when it has nothing to do with the library.
-async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates, models, customTemplate, inputJsonFilename, preparedFilename, outputDir }) {
+async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates, models, customTemplate, inputJsonFilename, preparedFilename, outputDir, moduleFolder = null }) {
   // A custom template only takes effect through abcfold's own search.
   if (customTemplate) return null;
   const library = absolute(site.LIBRARY_DIR);
-  const provided = await givenMsas(sequences, [workspacePath, library]);
+  const provided = await givenMsas(sequences, [workspacePath, library, moduleFolder]);
   if (!library && Object.keys(provided).length === 0) return null;
   return {
     schema: 1,
