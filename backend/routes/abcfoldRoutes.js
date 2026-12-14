@@ -505,19 +505,25 @@ async function whyCannotSee(coreApi, req, job) {
   return null;
 }
 
-// The caller's own job, if they may see it; otherwise answers the request and
-// returns null. Administrators and developers see everyone's jobs.
-async function findVisibleJob(coreApi, req, res, conn) {
-  const staff = isStaff(req.user);
-  const rows = staff
-    ? await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [req.params.id])
-    : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-  if (rows.length === 0) {
-    res.status(404).json({ error: 'Job not found' });
-    return null;
+// May the caller read this job? Returns null when yes, else { status, body }.
+// Their own as far as they may see it, anyone's for administrators and
+// developers, and every job in a project they can read (the user's rule):
+// results are shared with the project. Old jobs without a project, or moved
+// into the template, stay their owner's.
+async function whyCannotRead(coreApi, req, job) {
+  if (!job) return { status: 404, body: { error: 'Job not found' } };
+  if (isStaff(req.user)) return null;
+  if (job.owner_id !== req.user.id && (!job.project_id || job.in_template)) {
+    return { status: 404, body: { error: 'Job not found' } };
   }
-  if (staff) return rows[0];
-  const hidden = await whyCannotSee(coreApi, req, rows[0]);
+  return whyCannotSee(coreApi, req, job);
+}
+
+// The job, if the caller may read it; otherwise answers the request and
+// returns null. Its files are read from the folder recorded on it.
+async function findVisibleJob(coreApi, req, res, conn) {
+  const rows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [req.params.id]);
+  const hidden = await whyCannotRead(coreApi, req, rows[0]);
   if (hidden) {
     res.status(hidden.status).json(hidden.body);
     return null;
@@ -525,8 +531,8 @@ async function findVisibleJob(coreApi, req, res, conn) {
   return rows[0];
 }
 
-// Owner id -> "First Last (username)" (core's rule for naming people), for the
-// list administrators and developers get of everyone's jobs.
+// Owner id -> "First Last (username)" (core's rule for naming people), to say
+// whose a job is.
 async function ownerNames(coreApi) {
   const names = new Map();
   for (const user of await coreApi.listUsers()) {
@@ -546,9 +552,9 @@ async function actableOwner(conn, req) {
   return rows[0].owner_id === req.user.id || isStaff(req.user) ? rows[0].owner_id : null;
 }
 
-// What staff are told besides: whose job it is.
+// Whose job it is: told to staff, and to anyone reading somebody else's.
 async function markOwner(coreApi, req, job) {
-  if (job && isStaff(req.user)) {
+  if (job && (isStaff(req.user) || job.owner_id !== req.user.id)) {
     job.owner_name = (await ownerNames(coreApi)).get(job.owner_id) || null;
     job.mine = job.owner_id === req.user.id;
   }
@@ -683,26 +689,28 @@ module.exports = function buildRouter(coreApi) {
     try {
       const staff = isStaff(req.user);
       const columns = 'id, owner_id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template, run_params';
-      const rows = staff
-        ? await conn.query(`SELECT ${columns} FROM abcfold_jobs ORDER BY created_at DESC`)
-        : await conn.query(`SELECT ${columns} FROM abcfold_jobs WHERE owner_id = ? ORDER BY created_at DESC`, [req.user.id]);
+      const rows = await conn.query(`SELECT ${columns} FROM abcfold_jobs ORDER BY created_at DESC`);
       const store = createStore(conn);
       const positions = new Map(); // owner id -> that owner's queue positions
       for (const ownerId of new Set(rows.filter(r => r.status === QUEUED).map(r => r.owner_id))) {
         positions.set(ownerId, await store.queuePositions(ownerId));
       }
-      // A job in a project is shown only while the caller can read it (staff
-      // see every job). The template is asked about too, for its number and
-      // title, but never hides anyone's own old jobs.
+      // A job in a project is shown to everyone who can read that project, its
+      // own maker included only while they can (staff see every job). The
+      // template is asked about too, for its number and title, but never hides
+      // anyone's own old jobs, nor shows them to others.
       const seen = await readableProjects(coreApi, req.user, rows.filter(r => r.project_id).map(r => r.project_id));
       if (seen.unavailable) return res.status(503).json({ error: `Projects are not available right now: ${seen.unavailable}` });
-      const visible = staff ? rows : rows.filter(r => !r.project_id || r.in_template || seen.projects.has(r.project_id));
-      const owners = staff ? await ownerNames(coreApi) : null;
+      const visible = staff ? rows : rows.filter(r => (r.owner_id === req.user.id
+        ? !r.project_id || r.in_template || seen.projects.has(r.project_id)
+        : r.project_id && !r.in_template && seen.projects.has(r.project_id)));
+      const theirs = r => staff || r.owner_id !== req.user.id;
+      const owners = visible.some(theirs) ? await ownerNames(coreApi) : null;
       res.json(visible.map(({ run_params: runParams, ...row }) => {
         const project = row.project_id ? seen.projects.get(row.project_id) : null;
         return {
           ...row,
-          ...(staff ? { owner_name: owners.get(row.owner_id) || null, mine: row.owner_id === req.user.id } : {}),
+          ...(theirs(row) ? { owner_name: owners.get(row.owner_id) || null, mine: row.owner_id === req.user.id } : {}),
           chain_copies: chainCopiesOf(runParams),
           // (staff also see jobs in projects they cannot read: no number or title then)
           project: project
@@ -727,16 +735,10 @@ module.exports = function buildRouter(coreApi) {
   router.get('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const staff = isStaff(req.user);
-      const job = await jobWithQueuePosition(conn, req.params.id, staff ? null : req.user.id);
-      if (!job) return res.status(404).json({ error: 'Job not found' });
-      if (!staff) {
-        const hidden = await whyCannotSee(coreApi, req, job);
-        if (hidden) return res.status(hidden.status).json(hidden.body);
-      } else {
-        job.owner_name = (await ownerNames(coreApi)).get(job.owner_id) || null;
-        job.mine = job.owner_id === req.user.id;
-      }
+      const job = await jobWithQueuePosition(conn, req.params.id, null);
+      const hidden = await whyCannotRead(coreApi, req, job);
+      if (hidden) return res.status(hidden.status).json(hidden.body);
+      await markOwner(coreApi, req, job);
       res.json(job);
       // Someone watching a queued job is the clock for their queue.
       if (job.status === QUEUED && job.owner_id === req.user.id) advanceUserQueueInBackground(coreApi, req);
@@ -1023,8 +1025,7 @@ module.exports = function buildRouter(coreApi) {
       if (!job) return;
       if (!job.slurm_job_id) return res.status(400).json({ error: 'Job has not been submitted yet' });
 
-      // Someone else's job (an administrator or developer reading it) is asked
-      // about as its owner, as the timer does.
+      // Someone else's job is asked about as its owner, as the timer does.
       const actor = job.owner_id === req.user.id ? requestActor(coreApi, req) : backgroundActor(coreApi, job.owner_id);
       const refreshed = await refreshJobStatus(actor, conn, job);
       if (!refreshed.success) {
@@ -1052,18 +1053,12 @@ module.exports = function buildRouter(coreApi) {
   router.get('/jobs/:id/diagnosis', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const staff = isStaff(req.user);
-      const rows = staff
-        ? await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [req.params.id])
-        : await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
-      if (rows.length === 0) return res.status(404).json({ error: 'Job not found' });
-      const job = rows[0];
-      if (!staff) {
-        const hidden = await whyCannotSee(coreApi, req, job);
-        if (hidden) return res.status(hidden.status).json(hidden.body);
-      }
+      const job = await findVisibleJob(coreApi, req, res, conn);
+      if (!job) return;
+      // someone else's job is asked about as its owner
+      const actor = job.owner_id === req.user.id ? requestActor(coreApi, req) : backgroundActor(coreApi, job.owner_id);
       const slurm = job.slurm_job_id
-        ? await slurmClient.getJobStatus(requestActor(coreApi, req).slurm, job.slurm_job_id)
+        ? await slurmClient.getJobStatus(actor.slurm, job.slurm_job_id)
         : null;
       res.json(await diagnose(job, slurm));
     } catch (err) {

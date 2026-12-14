@@ -415,8 +415,8 @@ test('users do not block each other', opts, async () => {
     assert.strictEqual(u1.body.status, 'SUBMITTED');
     assert.strictEqual(u2.body.status, 'SUBMITTED', 'user 2 is not held up by user 1\'s running job');
     assert.strictEqual(slurm.submissions.length, 2);
-    // user 2 cannot see or touch user 1's queue
-    assert.strictEqual((await listOf(backend, 2)).length, 1);
+    // user 2 sees user 1's jobs in the project they share, and cannot touch them
+    assert.deepStrictEqual((await listOf(backend, 2)).map(j => [j.name, j.mine]).sort(), [['u1-a', false], ['u1-b', false], ['u2-a', undefined]]);
     const u1b = (await listOf(backend, 1)).find(j => j.name === 'u1-b');
     assert.strictEqual((await backend.call(2, 'POST', `/jobs/${u1b.id}/cancel`)).status, 404);
     assert.strictEqual((await backend.call(2, 'POST', `/jobs/${u1b.id}/submit`, jobBody('hijack'))).status, 404);
@@ -1357,7 +1357,7 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     assert.deepStrictEqual([seen.usesLibrary, seen.report.chains[0].source, seen.report.chains[0].extra], [true, 'library', undefined]);
     await fs.rm(path.join(job.output_dir, 'msa_sources.json'));
     assert.strictEqual((await backend.call(1, 'GET', `/jobs/${job.id}/msa`)).body.report.chains[0].set, 'UP1', 'the stored copy');
-    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/msa`)).status, 404, 'another user\'s job');
+    assert.strictEqual((await backend.call(3, 'GET', `/jobs/${job.id}/msa`)).status, 404, 'not in the project');
 
     // running it again starts a fresh record
     const again = await backend.call(1, 'POST', `/jobs/${job.id}/submit`, { ...jobBody('shared'), mmseqs2: true });
@@ -1457,20 +1457,21 @@ test('diagnosis: a failed job shows its settings, state and log tails, without s
   } finally { await backend.stop(); }
 });
 
-test('diagnosis: only the owner, or an administrator, may ask about a job', opts, async () => {
+test('diagnosis: the owner, the project\'s readers and administrators may ask about a job', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
   try {
     const job = (await backend.call(1, 'POST', '/jobs', jobBody('mine'))).body;
-    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/diagnosis`)).status, 404);
+    assert.strictEqual((await backend.call(3, 'GET', `/jobs/${job.id}/diagnosis`)).status, 404);
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
     assert.strictEqual((await backend.call(9, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
     assert.strictEqual((await backend.call(1, 'GET', `/jobs/${job.id}/diagnosis`)).status, 200);
     assert.strictEqual((await backend.call(1, 'GET', '/jobs/99999/diagnosis')).status, 404);
   } finally { await backend.stop(); }
 });
 
-test('administrators and developers see every user\'s jobs, with the owner\'s name; ordinary users only their own', opts, async () => {
+test('administrators and developers see every user\'s jobs, with the owner\'s name; someone outside the project none', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
@@ -1481,11 +1482,9 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
     const nine = await backend.call(9, 'POST', '/jobs', jobBody('admin-job'));
     assert.ok(nine.status < 300, JSON.stringify(nine.body));
 
-    // an ordinary user: their own jobs only, no owner fields
-    const own = await listOf(backend, 1);
-    assert.deepStrictEqual(own.map(j => j.name), ['ada-job']);
-    assert.strictEqual(own[0].owner_name, undefined);
-    assert.strictEqual((await backend.call(1, 'GET', `/jobs/${twoId}`)).status, 404);
+    // someone who is in no project: nothing of anybody else's
+    assert.deepStrictEqual(await listOf(backend, 3), []);
+    assert.strictEqual((await backend.call(3, 'GET', `/jobs/${twoId}`)).status, 404);
 
     // an administrator: everyone's, each with its owner
     const all = await listOf(backend, 9);
@@ -1496,7 +1495,7 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
     assert.strictEqual(byName('ada-job').mine, false);
     assert.strictEqual(byName('admin-job').mine, true);
 
-    // every read of another user's job works for them, and still not for a third user
+    // every read of another user's job works for them, and not for an outsider
     const detail = await backend.call(9, 'GET', `/jobs/${one.id}`);
     assert.strictEqual(detail.status, 200);
     assert.strictEqual(detail.body.owner_name, 'Ada Lovelace (user1)');
@@ -1505,7 +1504,7 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
       const res = await backend.call(9, method, `/jobs/${one.id}${route}`);
       // (a job with no report says so with a 404 of its own)
       assert.notStrictEqual(res.body && res.body.error, 'Job not found', `administrator ${method} ${route}: ${JSON.stringify(res.body)}`);
-      assert.strictEqual((await backend.call(2, method, `/jobs/${one.id}${route}`)).body.error, 'Job not found', `user 2 ${method} ${route}`);
+      assert.strictEqual((await backend.call(3, method, `/jobs/${one.id}${route}`)).body.error, 'Job not found', `user 3 ${method} ${route}`);
     }
     assert.strictEqual((await backend.call(9, 'GET', `/jobs/${one.id}/status`)).status, 200);
 
@@ -1623,6 +1622,45 @@ test('a job made before is moved to the project owner\'s folder when it is resub
     assert.strictEqual(again.status, 200, JSON.stringify(again.body));
     assert.strictEqual(again.body.output_dir, path.join(tmp, 'ws', '1', 'module-ABCFold', 'project-1-U2-J1'));
     await assert.rejects(fs.access(before.output_dir));
+  } finally { await backend.stop(); }
+});
+
+test('everyone who can read a project sees its jobs and results, read members included, and changes none', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    slurm.science.projects.get(1).grants[2] = 'read';
+    const job = (await backend.call(1, 'POST', '/jobs', jobBody('shared'))).body;
+    await fs.mkdir(path.join(job.output_dir, 'output'), { recursive: true });
+    await fs.writeFile(path.join(job.output_dir, 'output', 'model.cif'), 'data_model');
+
+    const seen = await listOf(backend, 2);
+    assert.deepStrictEqual(seen.map(j => [j.name, j.owner_name, j.mine]), [['shared', 'Ada Lovelace (user1)', false]]);
+    const detail = await backend.call(2, 'GET', `/jobs/${job.id}`);
+    assert.deepStrictEqual([detail.status, detail.body.mine], [200, false]);
+    // the files come from the folder recorded on the job, not the reader's own
+    const files = await backend.call(2, 'GET', `/jobs/${job.id}/files`);
+    assert.ok(files.body.includes('output/model.cif'), JSON.stringify(files.body));
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/download?file=output/model.cif`)).status, 200);
+    for (const route of ['/status', '/msa', '/scores', '/diagnosis']) {
+      assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}${route}`)).status, 200, route);
+    }
+    assert.strictEqual((await backend.call(2, 'POST', `/jobs/${job.id}/download-ticket`)).status, 200);
+    assert.strictEqual((await backend.call(2, 'POST', `/jobs/${job.id}/report-ticket`)).body.error, 'No report for this job');
+    for (const [method, route] of [['POST', '/submit'], ['POST', '/cancel'], ['DELETE', '']]) {
+      assert.strictEqual((await backend.call(2, method, `/jobs/${job.id}${route}`, jobBody('x'))).status, 404, `${method} ${route}`);
+    }
+
+    // a job with no project is its maker's alone
+    await backend.coreApi.pool.query('UPDATE abcfold_jobs SET project_id = NULL WHERE id = ?', [job.id]);
+    assert.deepStrictEqual(await listOf(backend, 2), []);
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}`)).status, 404);
+    // and no longer a member, no longer seen
+    await backend.coreApi.pool.query('UPDATE abcfold_jobs SET project_id = 1 WHERE id = ?', [job.id]);
+    delete slurm.science.projects.get(1).grants[2];
+    assert.deepStrictEqual(await listOf(backend, 2), []);
+    assert.strictEqual((await backend.call(2, 'GET', `/jobs/${job.id}/files`)).status, 404);
   } finally { await backend.stop(); }
 });
 

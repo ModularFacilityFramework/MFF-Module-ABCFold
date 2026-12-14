@@ -699,11 +699,17 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     cardAction(job.id, () => api.delete(`/abcfold/jobs/${job.id}`));
   }
 
+  // Changing a job is its maker's, or an administrator's or developer's; the
+  // rest of the project reads it.
+  function mayChange(job) {
+    return staff || job.mine !== false;
+  }
+
   // The buttons sit inside a clickable card: their clicks and keys stay theirs.
   function cardActions(job) {
-    const offerResubmit = canSend && needsResubmit(job.status);
+    const offerResubmit = mayChange(job) && canSend && needsResubmit(job.status);
     // a job with Slurm cannot be removed: nothing here can stop it
-    const offerDelete = canDelete && (job.status === 'draft' || job.status === 'queued' || TERMINAL_STATES.includes(job.status));
+    const offerDelete = mayChange(job) && canDelete && (job.status === 'draft' || job.status === 'queued' || TERMINAL_STATES.includes(job.status));
     if (!offerResubmit && !offerDelete) return null;
     const busy = cardBusy !== null;
     const blocked = Boolean(selection && !selection.canCreate);
@@ -934,9 +940,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     const failureExitCode = (statusInfo && statusInfo.exitCode !== undefined && statusInfo.exitCode !== null)
       ? statusInfo.exitCode
       : selectedJob.exit_code;
-    const mayEdit = onEditJob;
-    const maySend = canSend;
-    const mayDelete = canDelete;
+    // someone else's job in a shared project is for reading (and cloning)
+    const changeable = mayChange(selectedJob);
+    const mayEdit = changeable && onEditJob;
+    const maySend = changeable && canSend;
+    const mayDelete = changeable && canDelete;
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
@@ -959,15 +967,21 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           <div className={styles.queueBox}>
             <strong>
               <Tip coreApi={coreApi} tab="results" tipKey="queue_position" anchor="queue">
-                Queued{selectedJob.queue_position ? ` — place ${selectedJob.queue_position} in your queue` : ''}
+                Queued{selectedJob.queue_position
+                  ? ` — place ${selectedJob.queue_position} in ${selectedJob.mine === false ? 'its owner\'s' : 'your'} queue`
+                  : ''}
               </Tip>
             </strong>
             {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="Waiting jobs" />
-            <p className={styles.hint}>
-              Only a few of your jobs are with Slurm at a time. This one is sent automatically, oldest first, once
-              one of them has ended, even if you have closed ABCFold or your browser. You can {mayEdit ? 'edit or cancel' : 'cancel'}{' '}
-              it until it is sent.
-            </p>
+            {!changeable ? (
+              <p className={styles.hint}>It is sent automatically when its owner&apos;s turn comes.</p>
+            ) : (
+              <p className={styles.hint}>
+                Only a few of your jobs are with Slurm at a time. This one is sent automatically, oldest first, once
+                one of them has ended, even if you have closed ABCFold or your browser. You can {mayEdit ? 'edit or cancel' : 'cancel'}{' '}
+                it until it is sent.
+              </p>
+            )}
             {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
           </div>
         )}
@@ -1029,8 +1043,10 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         {(isDraft || isTerminal) && (
           <p className={styles.submissionNote}>
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
-            {!canSend && ' You can only read this page: running it again needs write access.'}
-            {selectedJob.mine === false && ' This is another user\'s job: resubmitting runs it again as theirs.'}
+            {changeable && !canSend && ' You can only read this page: running it again needs write access.'}
+            {selectedJob.mine === false && (changeable
+              ? ' This is another user\'s job: resubmitting runs it again as theirs.'
+              : ' This is another user\'s job: you can see its results, and Clone makes one of your own.')}
             {maySend && (
               <>
                 {' '}{mayEdit && 'Resubmit and Clone both go to the Run tab to review or edit first; '}Rerun runs it again
@@ -1120,12 +1136,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   if (error) return <div className={styles.errorBanner}>{error}</div>;
 
   const shownJobs = jobs.filter(j => jobBelongsToTab(j, selection));
-  const seesAll = staff;
 
   return (
     <div className={styles.list}>
       {shownJobs.length === 0 ? (
-        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : seesAll ? 'No jobs in this project.' : 'No jobs of yours in this project.'}
+        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs in this project.'}
           {' '}<Help coreApi={coreApi} page="results" anchor="results" label="Your jobs" /></p>
       ) : (
         <div className={styles.cardGrid}>

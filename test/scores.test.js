@@ -191,7 +191,7 @@ test('a zip that unpacks to far more than a score file is refused', () => {
   assert.throws(() => readNpz(bomb));
 });
 
-test('GET /jobs/:id/scores: the caller\'s own job only, empty while it has not been sent', async () => {
+test('GET /jobs/:id/scores: a job with no project is its owner\'s only; empty while it has not been sent', async () => {
   const job = await jobFolder(sampleFiles());
   const rows = {
     1: { id: 1, job_number: 1, owner_id: 1, status: 'COMPLETED', models_selected: 'boltz', output_dir: job.dir },
@@ -204,7 +204,7 @@ test('GET /jobs/:id/scores: the caller\'s own job only, empty while it has not b
     requirePage: () => (req, res, next) => next(),
     pool: {
       getConnection: async () => ({
-        query: async (sql, [id, owner]) => (rows[id] && rows[id].owner_id === owner ? [rows[id]] : []),
+        query: async (sql, [id]) => (rows[id] ? [rows[id]] : []),
         release() {}
       })
     }
