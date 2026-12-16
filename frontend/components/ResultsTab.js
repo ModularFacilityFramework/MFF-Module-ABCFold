@@ -274,13 +274,16 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     setStatusError('');
     api.get(`/abcfold/jobs/${id}/status`)
       .then(res => {
+        setJobs(current => current.map(j => (j.id === id ? { ...j, status: res.data.state } : j)));
+        // An answer for a job that is no longer the open one must not touch
+        // the open one (its status, its detail grid).
+        if (selectedIdRef.current !== id) return;
         setStatusInfo(res.data);
         // The badge (and the polling stop-condition below) read
         // selectedJob.status, not statusInfo - without this, a refresh
         // that finds a job just finished would update the detail grid but
         // leave the badge (and polling) stuck on the old in-flight status.
-        setSelectedJob(current => (current ? { ...current, status: res.data.state } : current));
-        setJobs(current => current.map(j => (j.id === id ? { ...j, status: res.data.state } : j)));
+        setSelectedJob(current => (current && current.id === id ? { ...current, status: res.data.state } : current));
       })
       .catch(err => setStatusError(err.response?.data?.message || err.message))
       .finally(() => setStatusLoading(false));
@@ -292,6 +295,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     setUnreadable(0);
     return api.get(`/abcfold/jobs/${id}/files`)
       .then(res => {
+        if (selectedIdRef.current !== id) return res.data;
         setFiles(res.data);
         setUnreadable(Number(res.headers?.['x-unreadable-items']) || 0);
         return res.data;
@@ -518,8 +522,11 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     setMsaError('');
     setReportUrl(null);
     setReportError('');
+    // The job being opened is the one every late answer is checked against.
+    selectedIdRef.current = id;
     api.get(`/abcfold/jobs/${id}`)
       .then(res => {
+        if (selectedIdRef.current !== id) return;
         setSelectedJob(res.data);
         if (res.data.slurm_job_id) {
           refreshStatus(id);
@@ -947,7 +954,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     const mayDelete = changeable && canDelete;
     return (
       <div className={styles.detail}>
-        <button type="button" className={styles.backButton} onClick={() => setSelectedJob(null)}>&larr; Back to list</button>
+        <button type="button" className={styles.backButton} onClick={() => { selectedIdRef.current = null; setSelectedJob(null); }}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <Help coreApi={coreApi} page="results" anchor="results" label="Jobs" /></h4>
         {selectedJob.owner_name && <p className={styles.hint}>Owner: {selectedJob.owner_name}</p>}
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
