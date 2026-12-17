@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS abcfold_jobs (
   -- report of where each chain's MSA came from (JSON, NULL until it said).
   msa_config TEXT NULL,
   msa_sources LONGTEXT NULL,
+  -- When the job ended (Slurm's time, or when it was first seen to have ended),
+  -- or could not be sent; NULL while it has not. Read by the daily report.
+  ended_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_owner_id (owner_id),
   UNIQUE KEY uniq_owner_job_number (owner_id, job_number)

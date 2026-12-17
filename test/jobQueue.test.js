@@ -1841,3 +1841,87 @@ test('model parameters: only administrators and developers change it, and it mus
     assert.strictEqual(cleared.body.modelParams.set, false);
   } finally { await backend.stop(); }
 });
+
+// ---- the daily report (coreApi.registerDailyReport, core v0.1.379) ----
+
+const { dailyReport, GRAPH_DAYS } = require('../backend/services/dailyReport');
+const { refreshJobStatus, backgroundActor } = require('../backend/services/queueWorker');
+
+// The day `back` days ago, as core hands it over.
+function reportPeriod(back = 0) {
+  const from = new Date();
+  from.setHours(0, 0, 0, 0);
+  from.setDate(from.getDate() - back);
+  const to = new Date(from);
+  to.setDate(to.getDate() + 1);
+  const two = n => String(n).padStart(2, '0');
+  return { day: `${from.getFullYear()}-${two(from.getMonth() + 1)}-${two(from.getDate())}`, from, to };
+}
+
+test('daily report: finished, failed and waiting, failed ones listed, predictions per day', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    assert.strictEqual(await dailyReport(backend.coreApi, reportPeriod()), null, 'nothing to say');
+
+    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
+    await backend.call(1, 'POST', '/jobs', jobBody('second'));
+    await backend.call(1, 'POST', '/jobs', jobBody('third'));
+    slurm.finish(first.slurm_job_id, 'FAILED', '1:0');
+    await backend.ticker.tick();
+    const second = (await backend.rows()).find(r => r.name === 'second');
+    slurm.finish(second.slurm_job_id);
+    await backend.ticker.tick();
+
+    const report = await dailyReport(backend.coreApi, reportPeriod());
+    const day = reportPeriod().day.split('-').reverse().join('/');
+    assert.strictEqual(report.sentence, `ABCFold on ${day}: 1 prediction finished, 1 failed; 1 waiting now.`);
+    assert.strictEqual(report.light, 'watch');
+    assert.deepStrictEqual(report.needs, [{
+      text: 'J1 of Ada Lovelace failed (FAILED)',
+      link: { label: 'Open the job', path: `/dashboard?tab=abcfold&job=${first.id}` }
+    }]);
+    assert.strictEqual(report.graph.labels.length, GRAPH_DAYS);
+    assert.strictEqual(report.graph.labels[GRAPH_DAYS - 1], reportPeriod().day);
+    assert.strictEqual(report.graph.series[0].values[GRAPH_DAYS - 1], 3);
+
+    // the day before: nothing ended then
+    const before = await dailyReport(backend.coreApi, reportPeriod(1));
+    assert.match(before.sentence, /: 0 predictions finished, 0 failed; 1 waiting now\.$/);
+    assert.strictEqual(before.light, 'ok');
+    assert.deepStrictEqual(before.needs, []);
+  } finally { await backend.stop(); }
+});
+
+test('daily report: Slurm\'s own end time counts, a requeued job is no failure, an old ended job is not dated today', opts, async () => {
+  await resetTables();
+  const slurm = fakeSlurm();
+  const backend = await startBackend(slurm);
+  try {
+    const created = (await backend.call(1, 'POST', '/jobs', jobBody('only'))).body;
+    const conn = await backend.coreApi.pool.getConnection();
+    try {
+      const job = async () => (await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [created.id]))[0];
+      const refresh = async answer => {
+        const actor = { ...backgroundActor(backend.coreApi, 1), slurm: async () => ({ ok: true, status: 200, data: answer }) };
+        await refreshJobStatus(actor, conn, await job());
+      };
+      const threeDaysAgo = Math.floor(reportPeriod(3).from.getTime() / 1000) + 3600;
+
+      await refresh({ state: 'NODE_FAIL', endedAt: threeDaysAgo });
+      assert.strictEqual((await dailyReport(backend.coreApi, reportPeriod(3))).needs.length, 1);
+      assert.strictEqual(await dailyReport(backend.coreApi, reportPeriod()), null);
+
+      // Slurm runs it again: no longer ended
+      await refresh({ state: 'PENDING', endedAt: null });
+      assert.strictEqual((await job()).ended_at, null);
+      assert.match((await dailyReport(backend.coreApi, reportPeriod(3))).sentence, /0 failed; 1 waiting now/);
+
+      // a job that had ended before end times were kept, looked at again today
+      await conn.query("UPDATE abcfold_jobs SET status = 'FAILED', ended_at = NULL WHERE id = ?", [created.id]);
+      await refresh({ state: 'FAILED' });
+      assert.strictEqual((await job()).ended_at, null);
+    } finally { conn.release(); }
+  } finally { await backend.stop(); }
+});

@@ -13,7 +13,8 @@
 // this module's: coreApi.useModuleAccess answers for the logged-in user
 // (see docs/MFF-Core_module-core-api.md), against the pages declared in
 // module.manifest.json. Admins set it in core's Access screen.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { usePageState } from '../usePageState';
 import { Help } from '../help';
 import SetupTab from './SetupTab';
@@ -57,6 +58,31 @@ function ABCFoldTab({ coreApi }) {
   // tab's own saved draft: after a reload the form is still that edit, not a
   // new job (the fields themselves are the Run tab's saved draft).
   const [editingJobId, setEditingJobId] = usePageState(coreApi, 'run.editingJobId', null, v => v === null || Number.isFinite(Number(v)));
+
+  // A link to one job (the daily report's): ?job=<id>. It is taken out of the
+  // address once read, so a reload does not jump back to that job.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkParam = searchParams.get('job');
+  const [linked, setLinked] = useState(null); // { jobId, projectId } to open
+  const [linkProject, setLinkProject] = useState(null); // the project chosen for it
+  useEffect(() => {
+    if (!linkParam) return;
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous);
+      next.delete('job');
+      return next;
+    }, { replace: true });
+    if (!/^\d+$/.test(linkParam)) return;
+    setActiveTab('results');
+    coreApi.api.get(`/abcfold/jobs/${linkParam}`)
+      .then(res => {
+        const projectId = res.data.project_id || null;
+        setLinkProject(projectId);
+        setLinked({ jobId: Number(linkParam), projectId });
+      })
+      .catch(() => {}); // gone, or not theirs to see: the list is shown
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkParam]);
 
   if (loading) return <div className={styles.loading}>Loading...</div>;
 
@@ -125,6 +151,8 @@ function ABCFoldTab({ coreApi }) {
       onGoToSetup: has('setup') ? () => setActiveTab('setup') : undefined,
       submitted,
       onSubmittedShown: () => setSubmitted(null),
+      linked,
+      onLinkedShown: () => setLinked(null),
       // result is loadJobParams()'s own { status, params? } shape (see
       // ResultsTab.js) - passed straight through rather than unwrapped
       // here, so RunTab.js can tell "found" and "not_found" apart itself.
@@ -180,7 +208,14 @@ function ABCFoldTab({ coreApi }) {
 
   if (!ProjectTabs) return renderPage(null);
   return (
-    <ProjectTabs rememberAs={`${manifest.id}.main`} moduleId={manifest.id}>
+    <ProjectTabs
+      rememberAs={`${manifest.id}.main`}
+      moduleId={manifest.id}
+      // Its own choice, except after a link to a job: then that job's project,
+      // and whatever is chosen from there.
+      value={linkProject || undefined}
+      onChange={id => { if (linkProject && id) setLinkProject(id); }}
+    >
       {renderPage}
     </ProjectTabs>
   );

@@ -121,7 +121,7 @@ function projectLabel(project) {
   return project ? `${project.number} — ${project.title}` : 'No project';
 }
 
-function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, canSend, canDelete, submitted, onSubmittedShown }) {
+function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, canSend, canDelete, submitted, onSubmittedShown, linked, onLinkedShown }) {
   const { api } = coreApi;
   // Administrators and developers see and may change every user's jobs (the
   // server decides; this is only for the wording).
@@ -452,6 +452,14 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     else setViewRestored(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // A link to one job opens it once its project is the one shown, also when
+  // this tab is already open. It wins over the saved view.
+  useEffect(() => {
+    if (!linked || !jobBelongsToTab({ project_id: linked.projectId }, selection)) return;
+    onLinkedShown();
+    if (linked.jobId !== selectedIdRef.current) viewJob(linked.jobId, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked, tabProjectId]);
   // A job that has since moved to another project belongs under that tab.
   useEffect(() => {
     if (selectedJob && !jobBelongsToTab(selectedJob, selection)) setSelectedJob(null);

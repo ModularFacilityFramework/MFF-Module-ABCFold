@@ -907,7 +907,7 @@ module.exports = function buildRouter(coreApi) {
         if (moves) await queueRemoval(conn, existingJob);
         await conn.query(
           `UPDATE abcfold_jobs
-            SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), slurm_job_id = NULL,
+            SET project_id = ?, in_template = 0, project_item_state = NULL, project_item_retry_at = NULL, name = ?, run_name = ?, status = 'queued', queued_at = COALESCE(?, NOW(3)), ended_at = NULL, slurm_job_id = NULL,
                 models_selected = ?, homo_copies = ?, failure_reason = NULL, exit_code = NULL, run_params = ?,
                 input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?, script_built = 1,
                 msa_config = ?, msa_sources = NULL, output_dir = ?

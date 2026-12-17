@@ -9,6 +9,7 @@ const buildAbcfoldRouter = require('./routes/abcfoldRoutes');
 const buildDatabaseRouter = require('./routes/databaseRoutes');
 const { createQueueTicker } = require('./services/queueTicker');
 const { ensureSchema } = require('./services/ensureSchema');
+const { dailyReport } = require('./services/dailyReport');
 
 module.exports = function register(coreApi) {
   // createPool needs coreApi.getModuleConfig(), which is only bound to this
@@ -26,6 +27,13 @@ module.exports = function register(coreApi) {
   // Moves every user's job queue on by itself - no browser needed (see
   // services/queueTicker.js; needs "actsAsUsers" in the manifest).
   schemaReady.then(() => createQueueTicker(moduleApi).start());
+  // ABCFold's part of the daily report (core >= v0.1.379; older cores have none).
+  if (typeof coreApi.registerDailyReport === 'function') {
+    coreApi.registerDailyReport(async period => {
+      await schemaReady;
+      return dailyReport(moduleApi, period);
+    }, { area: 'prediction' });
+  }
   return {
     router,
     moduleId: manifest.id,

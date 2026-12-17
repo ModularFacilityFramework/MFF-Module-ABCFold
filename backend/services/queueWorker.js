@@ -166,7 +166,7 @@ async function submitJobToSlurm(actor, conn, job, runParams) {
   }
 
   await conn.query(
-    'UPDATE abcfold_jobs SET status = ?, slurm_job_id = ?, queued_at = NULL, failure_reason = NULL, exit_code = NULL WHERE id = ?',
+    'UPDATE abcfold_jobs SET status = ?, slurm_job_id = ?, queued_at = NULL, ended_at = NULL, failure_reason = NULL, exit_code = NULL WHERE id = ?',
     ['SUBMITTED', result.jobId, job.id]
   );
   const updated = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ?', [job.id]);
@@ -182,6 +182,19 @@ async function recordFailure(conn, jobId, reason, exitCode) {
   );
 }
 
+// When a job ended, for the daily report: Slurm's own time, or else the moment
+// it was first seen to have ended. A job that runs again (requeued) has none.
+// `job` is the row as it was before this state was stored.
+async function recordEnd(conn, job, result) {
+  if (!TERMINAL_STATES.includes(result.state)) {
+    if (job.ended_at) await conn.query('UPDATE abcfold_jobs SET ended_at = NULL WHERE id = ?', [job.id]);
+  } else if (Number(result.endedAt) > 0) {
+    await conn.query('UPDATE abcfold_jobs SET ended_at = FROM_UNIXTIME(?) WHERE id = ?', [Number(result.endedAt), job.id]);
+  } else if (!TERMINAL_STATES.includes(job.status)) {
+    await conn.query('UPDATE abcfold_jobs SET ended_at = NOW() WHERE id = ?', [job.id]);
+  }
+}
+
 // Re-reads one job that is with Slurm and stores what came back: its state,
 // and - for one that ended badly - why (see services/failureReason.js). Used
 // by the status route and by the queue, which has to know whether a user's
@@ -191,6 +204,7 @@ async function refreshJobStatus(actor, conn, job) {
   if (!result.success) return { success: false, status: result.status, error: result.error };
 
   await conn.query('UPDATE abcfold_jobs SET status = ? WHERE id = ?', [result.state, job.id]);
+  await recordEnd(conn, job, result);
   // where each chain's MSA came from, as soon as the job has said
   await recordReport(conn, job);
 
@@ -278,7 +292,7 @@ async function sendQueuedJob(actor, conn, job) {
     return { success: false, retryable: true, error: sent.error };
   }
   sendTrouble.delete(job.id);
-  await conn.query("UPDATE abcfold_jobs SET status = 'draft', queued_at = NULL WHERE id = ?", [job.id]);
+  await conn.query("UPDATE abcfold_jobs SET status = 'draft', queued_at = NULL, ended_at = NOW() WHERE id = ?", [job.id]);
   const reason = sent.unknown
     ? 'The job may or may not be in the Slurm queue: no answer came back. Check your queue in Slurm before using '
       + `Resubmit or Delete.\n${sent.error}`
