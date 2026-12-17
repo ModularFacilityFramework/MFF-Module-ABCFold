@@ -38,70 +38,6 @@ const EDITABLE_FIELDS = [
   'default_mem', 'default_time', 'default_mmseqs2', 'default_templates'
 ];
 
-// The other two folders of the whole site (the model parameters one has its
-// own block below, with the checks of what is in it).
-const SITE_FOLDERS = [
-  {
-    name: 'databaseDir',
-    tipKey: 'database_dir',
-    label: 'Sequence database folder',
-    hint: 'The local sequence database, used by jobs that do not use MMseqs2 and to check MSA library versions.'
-  },
-  {
-    name: 'libraryDir',
-    tipKey: 'library_dir',
-    label: 'Shared MSA library folder',
-    hint: 'Where finished alignments are kept and reused. Give the same folder as AlphaPulldown.'
-  }
-];
-
-// One folder with its own Save button; an unsaved edit is kept as a draft.
-function SiteFolder({ coreApi, readOnly, folder, saved, onSaved }) {
-  const [draft, setDraft] = usePageState(coreApi, `setup.${folder.name}Draft`, null, v => v === null || typeof v === 'string');
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState({ text: '', ok: false });
-  const shown = draft !== null ? draft : (saved.value || '');
-
-  function save(value) {
-    if (readOnly) return;
-    setSaving(true);
-    setMessage({ text: '', ok: false });
-    coreApi.api.put('/abcfold/site-settings', { [folder.name]: value })
-      .then(res => {
-        setDraft(null);
-        setMessage({ text: 'Saved.', ok: true });
-        onSaved(res.data);
-      })
-      .catch(err => setMessage({ text: err.response?.data?.message || err.response?.data?.error || err.message, ok: false }))
-      .finally(() => setSaving(false));
-  }
-
-  return (
-    <>
-      <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="setup" tipKey={folder.tipKey} anchor="site">{folder.label}</Tip></span>
-        <input
-          type="text"
-          value={shown}
-          placeholder={saved.serverValue || '/full/path/to/the/folder'}
-          disabled={readOnly}
-          onChange={e => { setDraft(e.target.value); setMessage({ text: '', ok: false }); }}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save(shown); } }}
-        />
-      </label>
-      <p className={styles.hint}>
-        {folder.hint} It must be a full path.
-        {saved.source === 'server' && ' Nothing is saved here, so the folder set on the server is used.'}
-        {saved.source === null && ' No folder is set.'}
-      </p>
-      {message.text && <p className={message.ok ? styles.success : styles.fieldError}>{message.text}</p>}
-      <button type="button" className={styles.saveButton} disabled={saving || readOnly || draft === null} onClick={() => save(draft)}>
-        {saving ? 'Saving...' : 'Save folder'}
-      </button>
-    </>
-  );
-}
-
 function SetupTab({ coreApi, readOnly }) {
   const { api } = coreApi;
   const [form, setForm] = useState(null);
@@ -205,15 +141,6 @@ function SetupTab({ coreApi, readOnly }) {
       .finally(() => setSaving(false));
   }
 
-  // After a folder is saved: what the server now says about all three, and the
-  // script preview, which uses them.
-  function folderSaved(data) {
-    setForm(f => ({ ...f, ...data }));
-    api.post('/abcfold/settings/preview', form)
-      .then(p => setForm(f => (f ? { ...f, sbatchPreview: p.data.sbatchPreview } : f)))
-      .catch(() => {});
-  }
-
   function saveFolder(value) {
     if (readOnly) return;
     setFolderSaving(true);
@@ -221,8 +148,12 @@ function SetupTab({ coreApi, readOnly }) {
     api.put('/abcfold/site-settings', { modelParams: value })
       .then(res => {
         setFolderDraft(null);
+        setForm(f => ({ ...f, modelParams: res.data.modelParams }));
         setFolderMessage({ text: 'Saved.', ok: true });
-        folderSaved(res.data);
+        // the script preview above uses the folder too
+        api.post('/abcfold/settings/preview', form)
+          .then(p => setForm(f => (f ? { ...f, sbatchPreview: p.data.sbatchPreview } : f)))
+          .catch(() => {});
       })
       .catch(err => setFolderMessage({ text: err.response?.data?.message || err.response?.data?.error || err.message, ok: false }))
       .finally(() => setFolderSaving(false));
@@ -410,16 +341,6 @@ function SetupTab({ coreApi, readOnly }) {
                 : 'The AlphaFold 3 model parameters folder is not set in Setup; ask an administrator. AlphaFold 3 jobs are refused until it is.'}
             </p>
           )}
-          {SITE_FOLDERS.map(folder => form[folder.name] && (
-            <SiteFolder
-              key={folder.name}
-              coreApi={coreApi}
-              readOnly={readOnly}
-              folder={folder}
-              saved={form[folder.name]}
-              onSaved={folderSaved}
-            />
-          ))}
         </>
       )}
 

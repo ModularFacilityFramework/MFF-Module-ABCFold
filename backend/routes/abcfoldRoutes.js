@@ -223,6 +223,11 @@ async function resolveClusterResources(coreApi, req, settings, gpuCount) {
   return { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage };
 }
 
+// This site's own values, from core's configuration (MODULE_ABCFOLD_*).
+function siteConfig(coreApi) {
+  return (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
+}
+
 // The saved values that go into a script, checked; throws JobFieldError.
 function checkSettings(values) {
   fields.envName(values.env_name);
@@ -261,23 +266,6 @@ async function describeModelParams(found, user) {
   };
 }
 
-// The sequence database and MSA library folders as the Setup page gets them:
-// only for those who may change them, nothing for everyone else.
-async function describeFolder(coreApi, name, user) {
-  if (!isStaff(user)) return null;
-  const found = await siteSettings.folder(coreApi, coreApi.pool, name);
-  return { source: found.source, value: found.stored, serverValue: found.source === 'server' ? found.value : null };
-}
-
-// Everything about the site's three folders that the Setup page shows.
-async function describeSiteFolders(coreApi, user) {
-  return {
-    modelParams: await describeModelParams(await siteSettings.modelParams(coreApi, coreApi.pool), user),
-    databaseDir: await describeFolder(coreApi, 'databaseDir', user),
-    libraryDir: await describeFolder(coreApi, 'libraryDir', user)
-  };
-}
-
 // Shared by GET and PUT /settings - the settings row plus everything the
 // Setup tab needs to show read-only (account/email/workspace/cluster
 // resources) and a preview of the sbatch script those settings would
@@ -289,7 +277,6 @@ async function buildSettingsResponse(coreApi, req, settings) {
   const { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage } =
     await resolveClusterResources(coreApi, req, settings, 1);
   const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
-  const site = await siteSettings.site(coreApi, coreApi.pool);
 
   // A saved value the script cannot take must not stop the page loading: the
   // person has to be able to correct it, so the preview says what is wrong.
@@ -301,7 +288,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
       outputDir: ABCFOLD_OUTPUT_SUBDIR,
       models: ['alphafold3'],
       mmseqs2: !!settings.default_mmseqs2,
-      databaseDir: site.DATABASE_DIR,
+      databaseDir: siteConfig(coreApi).DATABASE_DIR,
       templates: !!settings.default_templates,
       modelParamsPath: modelParams.value,
       noServer: true
@@ -312,7 +299,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
       abcfoldCommand: previewCommand,
       outputDir: ABCFOLD_OUTPUT_SUBDIR,
       email,
-      site,
+      site: siteConfig(coreApi),
       modelParams: modelParams.value,
       resources: { partition, gres, cpusPerTask: settings.default_cpus_per_task, mem: settings.default_mem, time: settings.default_time }
     });
@@ -325,7 +312,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
     workspace, projectStorage, partitions, sbatchPreview,
-    ...await describeSiteFolders(coreApi, req.user)
+    modelParams: await describeModelParams(modelParams, req.user)
   };
 }
 
@@ -361,7 +348,6 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
     return { error: { status: 400, body: { error: 'at least one model must be selected' } } };
   }
   const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
-  const site = await siteSettings.site(coreApi, coreApi.pool);
   // Copies: the job's own number is for the first protein; each protein entry
   // may also carry its own. 1-50.
   const parsedCopies = parseCopies(sentCopies);
@@ -417,7 +403,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       outputDir: ABCFOLD_OUTPUT_SUBDIR,
       models,
       mmseqs2: useMmseqs2,
-      databaseDir: site.DATABASE_DIR,
+      databaseDir: siteConfig(coreApi).DATABASE_DIR,
       templates: useTemplates,
       customTemplatePath: customTemplatePath ? await fields.workspaceFile(ownFolder, customTemplatePath) : undefined,
       ligandSmiles,
@@ -431,7 +417,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
     abcfoldCommand = buildAbcfoldCommand(commandOptions);
     const preparedFilename = `${slug}.msa.json`;
     msaConfig = await jobMsaConfig({
-      site, workspacePath: ownFolder, sequences, mmseqs2: useMmseqs2,
+      site: siteConfig(coreApi), workspacePath: ownFolder, sequences, mmseqs2: useMmseqs2,
       // AlphaPulldown keeps its own features beside ABCFold's jobs in a project
       moduleFolder: req.delegatedFrom === 'alphapulldown' ? `${storage.path}/module-AlphaPulldown` : null,
       templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
@@ -451,7 +437,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       if (problem) return { error: { status: 503, body: { error: problem } } };
     }
     sbatchScript = buildSbatchScript({
-      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site, modelParams: modelParams.value,
+      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi), modelParams: modelParams.value,
       preparedCommand: msaConfig
         ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
         : undefined,
@@ -660,23 +646,20 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // PUT /api/abcfold/site-settings - the folders of the whole site; only
-  // administrators and developers. Any of { modelParams, databaseDir,
-  // libraryDir }: only those sent are changed, "" clears one.
+  // PUT /api/abcfold/site-settings - the settings of the whole site; only
+  // administrators and developers. { modelParams: "<folder>" } ("" clears it).
   router.put('/site-settings', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
     if (!isStaff(req.user)) return res.status(403).json({ error: 'Only administrators and developers can change this.' });
-    const body = req.body || {};
-    let changes;
+    let folder;
     try {
-      changes = siteSettings.FOLDER_NAMES.filter(name => body[name] !== undefined)
-        .map(name => [name, siteSettings.checkFolder(name, body[name])]);
+      folder = siteSettings.checkModelParams((req.body || {}).modelParams);
     } catch (err) {
       if (!(err instanceof fields.JobFieldError)) throw err;
       return res.status(400).json({ error: err.message, message: err.message });
     }
     try {
-      for (const [name, folder] of changes) await siteSettings.saveFolder(coreApi.pool, name, folder, req.user.id);
-      res.json(await describeSiteFolders(coreApi, req.user));
+      await siteSettings.saveModelParams(coreApi.pool, folder, req.user.id);
+      res.json({ modelParams: await describeModelParams(await siteSettings.modelParams(coreApi, coreApi.pool), req.user) });
     } catch (err) {
       res.status(500).json({ error: 'Failed to save the site setting', message: err.message });
     }

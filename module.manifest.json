@@ -1,7 +1,7 @@
 {
   "id": "abcfold",
   "label": "ABCFold",
-  "version": "0.1.168",
+  "version": "0.1.169",
   "tablePrefix": "abcfold_",
   "mountPath": "/abcfold",
   "accessLevels": true,
@@ -43,15 +43,15 @@
   "config": [
     {
       "key": "DATABASE_DIR",
-      "description": "Optional: local sequence database folder, set on the Setup page. This value counts only while none is saved there."
+      "description": "Local sequence database folder; needed for jobs without MMseqs2 and to check MSA library versions."
     },
     {
       "key": "MODEL_PARAMS",
-      "description": "Optional: AlphaFold 3 model parameters folder, set on the Setup page. This value counts only while none is saved there."
+      "description": "AlphaFold 3 model parameters folder, readable by every user."
     },
     {
       "key": "LIBRARY_DIR",
-      "description": "Optional: shared MSA library folder, set on the Setup page. This value counts only while none is saved there."
+      "description": "Shared MSA library folder, the same one AlphaPulldown uses."
     },
     {
       "key": "TEMPLATE_ENV",

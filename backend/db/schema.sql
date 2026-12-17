@@ -52,9 +52,8 @@ CREATE TABLE IF NOT EXISTS abcfold_settings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Settings of the whole site (not of one person), changed on the Setup page by
--- administrators and developers: one row per setting. Today the folders
--- 'model_params', 'database_dir' and 'library_dir'
--- (backend/services/siteSettings.js).
+-- administrators and developers: one row per setting. Today: 'model_params',
+-- the AlphaFold 3 model parameters folder (backend/services/siteSettings.js).
 CREATE TABLE IF NOT EXISTS abcfold_site_settings (
   setting_key VARCHAR(100) NOT NULL PRIMARY KEY,
   setting_value TEXT NOT NULL,
