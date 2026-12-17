@@ -27,18 +27,6 @@ function daysUpTo(day) {
     new Date(last - (GRAPH_DAYS - 1 - i) * 86400000).toISOString().slice(0, 10));
 }
 
-async function ownerNames(coreApi) {
-  const names = new Map();
-  try {
-    for (const user of await coreApi.listUsers()) {
-      names.set(user.id, [user.first_name, user.last_name].filter(Boolean).join(' ') || user.username);
-    }
-  } catch (err) {
-    // the items then go without a name
-  }
-  return names;
-}
-
 // Returns null when there is nothing to say.
 async function dailyReport(coreApi, { day, from, to }) {
   const start = from.getTime() / 1000;
@@ -55,7 +43,7 @@ async function dailyReport(coreApi, { day, from, to }) {
     [{ n: finished }] = await conn.query(
       `SELECT COUNT(*) AS n FROM abcfold_jobs WHERE status = 'COMPLETED' AND ${inDay}`, [start, end]);
     failed = await conn.query(
-      `SELECT id, owner_id, job_number, status FROM abcfold_jobs
+      `SELECT id, job_number, status FROM abcfold_jobs
         WHERE status IN (${marks(FAILED)}) AND ${inDay} ORDER BY ended_at, id`, [...FAILED, start, end]);
     [{ n: waiting }] = await conn.query(
       `SELECT COUNT(*) AS n FROM abcfold_jobs WHERE status IN (${marks(WAITING)})`, WAITING);
@@ -71,12 +59,13 @@ async function dailyReport(coreApi, { day, from, to }) {
   waiting = Number(waiting);
   if (!finished && !failed.length && !waiting) return null;
 
-  const names = failed.length ? await ownerNames(coreApi) : new Map();
   // Ten items at most: with more, the last one says how many are left.
   const listed = failed.length > MOST_ITEMS ? failed.slice(0, MOST_ITEMS - 1) : failed;
-  // no job names: they are the owner's own, and the report may be read widely
+  // Core e-mails the whole report to everyone who can open ABCFold, most of
+  // whom may not see these jobs: so no job name and no owner. The link opens
+  // the job for someone who may see it.
   const needs = listed.map(job => ({
-    text: `J${job.job_number}${names.get(job.owner_id) ? ` of ${names.get(job.owner_id)}` : ''} `
+    text: `Prediction J${job.job_number} `
       + (job.status === DRAFT ? 'could not be sent to Slurm' : `failed (${job.status})`),
     link: { label: 'Open the job', path: `${PAGE}&job=${job.id}` }
   }));

@@ -1879,7 +1879,7 @@ test('daily report: finished, failed and waiting, failed ones listed, prediction
     assert.strictEqual(report.sentence, `ABCFold on ${day}: 1 prediction finished, 1 failed; 1 waiting now.`);
     assert.strictEqual(report.light, 'watch');
     assert.deepStrictEqual(report.needs, [{
-      text: 'J1 of Ada Lovelace failed (FAILED)',
+      text: 'Prediction J1 failed (FAILED)',
       link: { label: 'Open the job', path: `/dashboard?tab=abcfold&job=${first.id}` }
     }]);
     assert.strictEqual(report.graph.labels.length, GRAPH_DAYS);
