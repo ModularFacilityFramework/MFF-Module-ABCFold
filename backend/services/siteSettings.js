@@ -2,17 +2,24 @@
 // module's own database and changed on the Setup page by administrators and
 // developers. (Per-person settings are abcfold_settings.)
 //
-// The AlphaFold 3 model parameters folder lives here. An older deployment may
-// still have it as core's MODULE_ABCFOLD_MODEL_PARAMS; that value is used only
-// while nothing is set in Setup.
+// The three folders of this site live here: the AlphaFold 3 model parameters,
+// the local sequence database and the shared MSA library. A deployment may
+// still have them in core's configuration (MODULE_ABCFOLD_*); such a value is
+// used only while nothing is saved in Setup for that folder.
 const fs = require('fs/promises');
 const fields = require('./jobFields');
 
-const MODEL_PARAMS_KEY = 'model_params';
+// The name the Setup page uses -> where the folder is kept here and in core's
+// configuration, and what a refusal calls it.
+const FOLDERS = {
+  modelParams: { key: 'model_params', config: 'MODEL_PARAMS', what: 'The model parameters folder' },
+  databaseDir: { key: 'database_dir', config: 'DATABASE_DIR', what: 'The sequence database folder' },
+  libraryDir: { key: 'library_dir', config: 'LIBRARY_DIR', what: 'The shared MSA library folder' }
+};
+const FOLDER_NAMES = Object.keys(FOLDERS);
 const MODEL_PARAMS_MISSING = 'The model parameters folder is not set in Setup; ask an administrator.';
 const MODEL_PARAMS_NOT_FOUND = 'The model parameters folder set in Setup does not exist on the server; ask an administrator.';
 const MODEL_PARAMS_NO_MODEL = 'The model parameters folder set in Setup does not hold the AlphaFold 3 model file (af3.bin or af3.bin.zst); ask an administrator.';
-const BAD_MODEL_PARAMS = 'The model parameters folder must be a full path, starting with "/".';
 const MAX_PATH_CHARS = 500;
 
 // The stored text for a key, '' when there is none. A database that does not
@@ -27,25 +34,39 @@ async function stored(db, key) {
   }
 }
 
-// What a job uses: { value, source } with source 'setup', 'server' (the older
-// core setting) or null when nothing is set.
-async function modelParams(coreApi, db) {
-  const fromSetup = await stored(db, MODEL_PARAMS_KEY);
+function serverConfig(coreApi) {
+  return (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
+}
+
+// What a job uses for one folder: { value, source, stored } with source
+// 'setup', 'server' (core's configuration) or null when nothing is set.
+async function folder(coreApi, db, name) {
+  const fromSetup = await stored(db, FOLDERS[name].key);
   if (fromSetup) return { value: fromSetup, source: 'setup', stored: fromSetup };
-  const config = (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
-  const fromServer = typeof config.MODEL_PARAMS === 'string' ? config.MODEL_PARAMS.trim() : '';
+  const set = serverConfig(coreApi)[FOLDERS[name].config];
+  const fromServer = typeof set === 'string' ? set.trim() : '';
   return fromServer ? { value: fromServer, source: 'server', stored: '' } : { value: '', source: null, stored: '' };
 }
 
+const modelParams = (coreApi, db) => folder(coreApi, db, 'modelParams');
+
+// This site's values for a job's command and script: core's configuration,
+// with the folders saved in Setup over it.
+async function site(coreApi, db) {
+  const [databaseDir, libraryDir] = await Promise.all([folder(coreApi, db, 'databaseDir'), folder(coreApi, db, 'libraryDir')]);
+  return { ...serverConfig(coreApi), DATABASE_DIR: databaseDir.value, LIBRARY_DIR: libraryDir.value };
+}
+
 // The folder as it will be kept, or '' to clear it. Throws JobFieldError.
-function checkModelParams(text) {
+function checkFolder(name, text) {
   let value = typeof text === 'string' ? text.trim() : '';
   if (value === '') return '';
-  if (value.length > MAX_PATH_CHARS) throw new fields.JobFieldError(BAD_MODEL_PARAMS);
+  const bad = `${FOLDERS[name].what} must be a full path, starting with "/".`;
+  if (value.length > MAX_PATH_CHARS) throw new fields.JobFieldError(bad);
   try {
-    fields.sitePath(value, 'The model parameters folder'); // a site path, as before
+    fields.sitePath(value, FOLDERS[name].what); // a site path, as before
   } catch (err) {
-    throw new fields.JobFieldError(BAD_MODEL_PARAMS);
+    throw new fields.JobFieldError(bad);
   }
   if (value.length > 1) value = value.replace(/\/+$/, '') || '/';
   return value;
@@ -69,16 +90,16 @@ async function checkModelFolder(folder) {
     : { problem: MODEL_PARAMS_NO_MODEL };
 }
 
-async function saveModelParams(db, value, userId) {
+async function saveFolder(db, name, value, userId) {
   if (value === '') {
-    await db.query('DELETE FROM abcfold_site_settings WHERE setting_key = ?', [MODEL_PARAMS_KEY]);
+    await db.query('DELETE FROM abcfold_site_settings WHERE setting_key = ?', [FOLDERS[name].key]);
     return;
   }
   await db.query(
     `INSERT INTO abcfold_site_settings (setting_key, setting_value, updated_by) VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
-    [MODEL_PARAMS_KEY, value, userId]
+    [FOLDERS[name].key, value, userId]
   );
 }
 
-module.exports = { modelParams, checkModelFolder, checkModelParams, saveModelParams, MODEL_PARAMS_MISSING, BAD_MODEL_PARAMS };
+module.exports = { FOLDER_NAMES, folder, modelParams, site, checkModelFolder, checkFolder, saveFolder, MODEL_PARAMS_MISSING };
