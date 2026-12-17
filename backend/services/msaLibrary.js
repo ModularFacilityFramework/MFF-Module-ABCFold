@@ -166,6 +166,6 @@ async function recordReport(conn, job) {
 }
 
 module.exports = {
-  HELPER_FILE, CONFIG_FILE, REPORT_FILE, sequenceKey, givenMsas, jobMsaConfig, jobFilesFor,
+  sequenceKey, jobMsaConfig, jobFilesFor,
   cleanReport, readReport, recordReport
 };

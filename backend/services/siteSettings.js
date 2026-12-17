@@ -81,4 +81,4 @@ async function saveModelParams(db, value, userId) {
   );
 }
 
-module.exports = { modelParams, checkModelFolder, checkModelParams, saveModelParams, MODEL_PARAMS_MISSING, BAD_MODEL_PARAMS };
+module.exports = { modelParams, checkModelFolder, checkModelParams, saveModelParams, MODEL_PARAMS_MISSING };

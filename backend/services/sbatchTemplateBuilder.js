@@ -30,7 +30,7 @@ function sitePaths(values) {
 
 // preparedCommand: set for a job that uses the shared MSA library - the same
 // abcfold command on the prepared input, without a search.
-function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, outputDir, email, resources, site = {}, modelParams }) {
+function buildSbatchScript({ slug, settings, abcfoldCommand, preparedCommand, email, resources, site = {}, modelParams }) {
   // Checked here, so no caller can write a script with an unchecked value.
   const envName = fields.envName(settings.env_name);
   const mailType = fields.mailType(settings.slurm_mail_type);

@@ -44,4 +44,4 @@ function jobFolder(storage, userId, jobNumber, projectId) {
   return `${storage.path}/module-ABCFold/${name}`.replace(/\/+/g, '/');
 }
 
-module.exports = { jobStorage, jobFolder, NOT_AVAILABLE };
+module.exports = { jobStorage, jobFolder };

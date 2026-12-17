@@ -80,4 +80,4 @@ function buildAbcfoldCommand({
   return parts.join(' ');
 }
 
-module.exports = { MODEL_FLAGS, buildAbcfoldCommand };
+module.exports = { buildAbcfoldCommand };

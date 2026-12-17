@@ -67,7 +67,6 @@ SEQRES_PATTERNS = ('pdb_seqres*.txt', 'pdb_seqres*.fasta')  # also looked for in
 DEFAULT_TEMPLATE_DATE = '2021-09-30'   # AlphaFold 3's own default
 STORE_POINTER = 'msa-store.json'
 STORE_FOLDER = r'msa_v1_[0-9A-Za-z_-]{1,80}'
-TEMPLATE_SECONDS = 1800
 LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
 TOKEN = re.compile(r'[a-z]*[^a-z]')
 

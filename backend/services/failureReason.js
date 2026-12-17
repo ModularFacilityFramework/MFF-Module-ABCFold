@@ -62,4 +62,4 @@ async function describeFailure(workDir, statusResult) {
   return { reason, exitCode };
 }
 
-module.exports = { readLogTail, describeFailure, STDERR_FILENAME };
+module.exports = { readLogTail, describeFailure };

@@ -133,4 +133,4 @@ async function diagnose(job, slurm) {
   };
 }
 
-module.exports = { diagnose, isStaff, settingsOf, requestedOf, scrub, commandOf, STAFF_ROLES };
+module.exports = { diagnose, isStaff, commandOf };

@@ -102,6 +102,6 @@ function assignChainIds(counts) {
 }
 
 module.exports = {
-  MIN_COPIES, MAX_COPIES, BAD_COPIES, NOT_FOR_LIGANDS, TWO_COUNTS,
-  parseCopies, firstProtein, chainCopies, copiesSummary, assignChainIds, chainIdNames
+  MAX_COPIES,
+  parseCopies, firstProtein, chainCopies, copiesSummary, assignChainIds
 };

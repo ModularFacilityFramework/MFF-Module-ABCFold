@@ -62,17 +62,6 @@
   margin: 0 0 8px;
 }
 
-.pre {
-  background: var(--surface-alt);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 12px;
-  font-size: 12px;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .scriptEditor {
   width: 100%;
   min-height: 320px;
@@ -85,53 +74,6 @@
   white-space: pre;
   box-sizing: border-box;
   resize: vertical;
-}
-
-.resetButton {
-  padding: 4px 10px;
-  color: var(--ink);
-  background-color: transparent;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  margin-bottom: 8px;
-}
-
-.tableWrapper {
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  overflow: auto;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.table thead {
-  background-color: var(--surface-alt);
-}
-
-.table th {
-  padding: 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
-
-.table td {
-  padding: 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
-
-.empty {
-  padding: 20px;
-  color: var(--ink-muted);
-  font-style: italic;
-  border: 1px solid var(--line);
-  border-radius: 4px;
 }
 
 .checkboxes {

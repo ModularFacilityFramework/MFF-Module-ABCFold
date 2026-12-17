@@ -140,4 +140,4 @@ function createQueueTicker(coreApi, {
   return { tick, start, stop };
 }
 
-module.exports = { createQueueTicker, DEFAULT_INTERVAL_MS };
+module.exports = { createQueueTicker };

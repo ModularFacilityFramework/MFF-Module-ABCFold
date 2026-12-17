@@ -313,14 +313,10 @@ function advanceForActor(actor, conn) {
 }
 
 module.exports = {
-  SUBMIT_SCRIPT_FILENAME,
   JOB_PARAMS_FILENAME,
   requestActor,
   backgroundActor,
   submitJobToSlurm,
-  recordFailure,
   refreshJobStatus,
-  sendQueuedJob,
-  advanceForActor,
-  SEND_RETRY_MS
+  advanceForActor
 };

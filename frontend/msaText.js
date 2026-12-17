@@ -12,7 +12,7 @@ export const dayMonthYear = value => {
   return parts ? `${parts[3]}/${parts[2]}/${parts[1]}` : null;
 };
 
-export const chainName = chain => `Chain ${chain.ids.join(', ')}${chain.length ? ` (${chain.length} residues)` : ''}`;
+const chainName = chain => `Chain ${chain.ids.join(', ')}${chain.length ? ` (${chain.length} residues)` : ''}`;
 
 const softwareText = software => [
   software.alphafold3 && `AlphaFold ${software.alphafold3}`,

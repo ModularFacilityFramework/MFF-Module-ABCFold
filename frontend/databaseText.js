@@ -33,7 +33,7 @@ export function formatBytes(value) {
   return `${unit === 0 || size >= 100 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
 }
 
-export function formatDuration(seconds) {
+function formatDuration(seconds) {
   if (!known(seconds)) return null;
   const total = Math.round(seconds);
   const hours = Math.floor(total / 3600);

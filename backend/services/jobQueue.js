@@ -135,4 +135,4 @@ async function advanceQueue({ store, ownerId, refreshActive, send, limit = 1 }) 
   return run.locked ? run.value : { outcome: 'busy' };
 }
 
-module.exports = { createStore, withOwnerLock, advanceQueue, jobsAtOnce, DEFAULT_JOBS_AT_ONCE };
+module.exports = { createStore, withOwnerLock, advanceQueue, jobsAtOnce };

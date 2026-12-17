@@ -152,4 +152,4 @@ async function ownersWithPendingItems(conn) {
   return rows.map(r => r.owner_id);
 }
 
-module.exports = { ITEM_TYPE, registerItem, moveToTemplate, queueRemoval, removeItems, syncOwnerItems, ownersWithPendingItems };
+module.exports = { queueRemoval, syncOwnerItems, ownersWithPendingItems };

@@ -297,7 +297,6 @@ async function buildSettingsResponse(coreApi, req, settings) {
       slug: previewSlug,
       settings,
       abcfoldCommand: previewCommand,
-      outputDir: ABCFOLD_OUTPUT_SUBDIR,
       email,
       site: siteConfig(coreApi),
       modelParams: modelParams.value,
@@ -437,7 +436,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
       if (problem) return { error: { status: 503, body: { error: problem } } };
     }
     sbatchScript = buildSbatchScript({
-      slug, settings, abcfoldCommand, outputDir: ABCFOLD_OUTPUT_SUBDIR, email, site: siteConfig(coreApi), modelParams: modelParams.value,
+      slug, settings, abcfoldCommand, email, site: siteConfig(coreApi), modelParams: modelParams.value,
       preparedCommand: msaConfig
         ? buildAbcfoldCommand({ ...commandOptions, inputJsonFilename: preparedFilename, prepared: true })
         : undefined,
