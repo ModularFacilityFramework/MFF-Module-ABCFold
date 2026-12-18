@@ -173,21 +173,13 @@ function ABCFoldTab({ coreApi }) {
   // A plain function, not a component: it must not use hooks.
   const renderPage = selection => (
     <div>
-      <div className="mff-tabs" role="tablist">
-        {visibleTabs.map(tab => (
-          <button
-            key={tab.key}
-            type="button"
-            className="mff-tab"
-            role="tab"
-            aria-selected={tab.key === currentTab.key}
-            onClick={() => setActiveTab(tab.key)}
-          >
-            {tab.label}
-          </button>
-        ))}
-        <HelpIcon module="abcfold" page="abcfold" anchor="project" label="ABCFold and projects" />
-      </div>
+      <coreApi.ui.Tabs
+        tabs={visibleTabs.map(tab => ({ key: tab.key, label: tab.label }))}
+        value={currentTab.key}
+        onChange={setActiveTab}
+        label="ABCFold"
+      />
+      <HelpIcon module="abcfold" page="abcfold" anchor="project" label="ABCFold and projects" />
 
       <div className={styles.content}>
         {currentTab.key === 'results' && selection && !selection.ready

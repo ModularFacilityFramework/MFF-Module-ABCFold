@@ -1,6 +1,5 @@
-/* Only what core's shared styles (mff-*) cannot give. The tab bar is core's
-   mff-tabs. This renders inside a registerDashboardTab tab, whose wrapper
-   already gives the 8 px page padding. */
+/* Only what core's shared styles cannot give. The tab bar is core's Tabs. This renders
+   inside a registerDashboardTab tab, whose wrapper already gives the 8 px page padding. */
 
 .content {
   padding-top: 8px;
