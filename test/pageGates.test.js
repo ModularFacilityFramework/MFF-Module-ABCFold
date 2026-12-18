@@ -40,13 +40,13 @@ test('only the POSTs that only look are readRoutes, and no route asks requirePag
   assert.deepStrictEqual(manifest.pages.filter(p => p.openByDefault).map(p => p.key), ['setup', 'run', 'results']);
 });
 
-test('buttons that change something need write access, and an older core gives it', () => {
+test('buttons that change something need write access', () => {
   const tabs = read('frontend/components/ABCFoldTab.js');
-  assert.match(tabs, /typeof access\.canWrite !== 'function' \|\| access\.canWrite\(key\)/);
+  assert.match(tabs, /const may = key => access\.canWrite\(key\);/);
   assert.match(tabs, /canDelete: may\('results'\)/);
   assert.match(tabs, /onCloneJob: has\('run'\) && may\('run'\)/);
   assert.match(read('frontend/components/SetupTab.js'), /disabled=\{saving \|\| readOnly\}/);
-  assert.match(read('frontend/components/RunTab.js'), /disabled=\{submitting \|\| !workspaceActive \|\| readOnly\}/);
+  assert.match(read('frontend/components/RunTab.js'), /disabled=\{submitting \|\| readOnly\}/);
   const results = read('frontend/components/ResultsTab.js');
   assert.match(results, /\{maySend && \(\s+<button[^\n]*handleCancelQueued/);
   assert.match(results, /\{maySend && \([\s\S]{0,200}onClick=\{handleRerun\}/);

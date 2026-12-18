@@ -9,11 +9,8 @@
 
 // { state: 'ok', canRead, canWrite, archived, isTemplate, project } or
 // { state: 'unavailable', error } when core cannot answer (no projects
-// provider, an older core, a failure). Never throws.
+// provider, a failure). Never throws.
 async function projectAccess(coreApi, userOrId, projectId) {
-  if (!coreApi.projects || typeof coreApi.projects.access !== 'function') {
-    return { state: 'unavailable', error: 'This core does not provide projects.' };
-  }
   try {
     const r = await coreApi.projects.access(userOrId, projectId);
     if (!r || !r.ok) return { state: 'unavailable', error: (r && r.error) || 'Projects are not available right now.' };

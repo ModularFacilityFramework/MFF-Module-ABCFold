@@ -153,7 +153,7 @@ function fakeSlurm() {
 }
 
 // A "backend": a router on its own pool, like one process of mff-core.
-async function startBackend(slurm, { background = true } = {}) {
+async function startBackend(slurm) {
   const pool = newPool();
   const coreApi = {
     authenticateToken: (req, res, next) => {
@@ -175,20 +175,23 @@ async function startBackend(slurm, { background = true } = {}) {
       : slurm.callModule(token, moduleId, method, apiPath, o)),
     projects: { access: async (user, id) => slurm.science.access(user, id) },
     // one job at a time here, so that the queue's order is easy to see
-    getModuleConfig: () => ({ JOBS_AT_ONCE: '1' })
+    getModuleConfig: () => ({ JOBS_AT_ONCE: '1' }),
+    // the defaults of a running core: full access, not stopping, no project folder of its own
+    pageLevel: async () => 'write',
+    isShuttingDown: () => false,
+    onShutdown: () => {},
+    getProjectWorkspace: async () => ({ active: false, path: null, reason: 'no_owner' })
   };
-  // What core v0.1.193 adds: acting for a user with no request (manifest
-  // "actsAsUsers"). slurm.refused maps a user id to core's refusal reason.
-  if (background) {
-    coreApi.callModuleAsUser = async (userId, moduleId, method, apiPath, o) => {
-      if (slurm.refused.has(userId)) return { ok: false, status: 0, data: null, error: `refused: ${slurm.refused.get(userId)}`, refused: true, reason: slurm.refused.get(userId) };
-      return coreApi.callModule(`Bearer u${userId}`, moduleId, method, apiPath, o);
-    };
-    coreApi.getUserWorkspacePathForUserId = async userId => {
-      if (slurm.refused.has(userId)) return { active: false, path: null, reason: 'forbidden' };
-      return { active: true, path: path.join(tmp, 'ws', String(userId)), reason: null };
-    };
-  }
+  // Acting for a user with no request (manifest "actsAsUsers"). slurm.refused
+  // maps a user id to core's refusal reason.
+  coreApi.callModuleAsUser = async (userId, moduleId, method, apiPath, o) => {
+    if (slurm.refused.has(userId)) return { ok: false, status: 0, data: null, error: `refused: ${slurm.refused.get(userId)}`, refused: true, reason: slurm.refused.get(userId) };
+    return coreApi.callModule(`Bearer u${userId}`, moduleId, method, apiPath, o);
+  };
+  coreApi.getUserWorkspacePathForUserId = async userId => {
+    if (slurm.refused.has(userId)) return { active: false, path: null, reason: 'forbidden' };
+    return { active: true, path: path.join(tmp, 'ws', String(userId)), reason: null };
+  };
   // eslint-disable-next-line global-require
   delete require.cache[require.resolve('../backend/routes/abcfoldRoutes')];
   // eslint-disable-next-line global-require
@@ -613,7 +616,7 @@ test('access levels: nothing is sent for someone who may only read, and it goes 
   const slurm = fakeSlurm();
   const backend = await startBackend(slurm);
   try {
-    // core v0.1.328
+    // access levels
     let level = 'read';
     backend.coreApi.pageLevel = async () => level;
     const job = await backend.call(1, 'POST', '/jobs', jobBody('waits'));
@@ -845,22 +848,6 @@ test('background: restart - the queue is picked up from the database by the new 
   try {
     await backend.ticker.tick();
     assert.strictEqual(byName(await backend.rows(), 'second').status, 'SUBMITTED');
-  } finally { await backend.stop(); }
-});
-
-test('background: a core that cannot act for users yet changes nothing and does not throw', opts, async () => {
-  await resetTables();
-  const slurm = fakeSlurm();
-  const backend = await startBackend(slurm, { background: false });
-  try {
-    const first = (await backend.call(1, 'POST', '/jobs', jobBody('first'))).body;
-    await backend.call(1, 'POST', '/jobs', jobBody('second'));
-    slurm.finish(first.slurm_job_id);
-    assert.deepStrictEqual(await backend.ticker.tick(), { skipped: 'unsupported' });
-    assert.strictEqual(byName(await backend.rows(), 'second').status, 'queued');
-    // ... and the request-driven way still works
-    await backend.call(1, 'GET', '/jobs');
-    await eventually(async () => byName(await backend.rows(), 'second').status === 'SUBMITTED', 'sent by the user\'s own request');
   } finally { await backend.stop(); }
 });
 
@@ -1320,7 +1307,7 @@ test('homo-oligomer: the copies are in the input, the job record, job.json and t
 test('shared MSA library: only a site that sets it up gets it, and the job\'s report is kept on the job', opts, async () => {
   await resetTables();
   const slurm = fakeSlurm();
-  const backend = await startBackend(slurm, { background: false });
+  const backend = await startBackend(slurm);
   try {
     const plain = (await backend.call(1, 'POST', '/jobs', { ...jobBody('plain'), mmseqs2: true })).body;
     const without = (await backend.call(1, 'GET', `/jobs/${plain.id}`)).body;
@@ -1549,7 +1536,7 @@ test('administrators and developers see every user\'s jobs, with the owner\'s na
   } finally { await backend.stop(); }
 });
 
-// core v0.1.355: the project owner's folder, for someone who may write there
+// the project owner's folder, for someone who may write there
 const ownerStorage = (slurm, coreApi, owners, state = {}) => {
   coreApi.getProjectWorkspace = async (userOrId, projectId) => {
     const userId = typeof userOrId === 'object' ? userOrId.id : userOrId;
@@ -1571,7 +1558,6 @@ test('a job in a project is written to the project owner\'s folder; a member nee
     // the member has no storage of their own
     const own = backend.coreApi.getUserWorkspacePath;
     backend.coreApi.getUserWorkspacePath = async user => (user.id === 2 ? { active: false, path: null, reason: 'forbidden' } : own(user));
-    assert.strictEqual((await backend.call(2, 'GET', '/settings')).body.projectStorage, true);
 
     const made = await backend.call(2, 'POST', '/jobs', jobBody('member-job'));
     assert.strictEqual(made.status, 201, JSON.stringify(made.body));
@@ -1843,7 +1829,7 @@ test('model parameters: only administrators and developers change it, and it mus
   } finally { await backend.stop(); }
 });
 
-// ---- the daily report (coreApi.registerDailyReport, core v0.1.379) ----
+// ---- the daily report (coreApi.registerDailyReport) ----
 
 const { dailyReport, GRAPH_DAYS } = require('../backend/services/dailyReport');
 const { refreshJobStatus, backgroundActor } = require('../backend/services/queueWorker');

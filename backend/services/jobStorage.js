@@ -1,10 +1,10 @@
 // Where a job is checked for storage and written. A job in a project lives in
 // the project OWNER's folder, so a member with write access needs no storage of
 // their own (the user's rule). Core answers whose folder that is
-// (coreApi.getProjectWorkspace, v0.1.355); this module never works it out.
+// (coreApi.getProjectWorkspace); this module never works it out.
 //
-// The person's own folder is used only where core cannot name an owner: an
-// older core, or a projects module that does not send owner_id yet.
+// The person's own folder is used only where core cannot name an owner (a
+// projects module that does not send owner_id yet).
 
 const NOT_AVAILABLE = 'Workspace storage is not available for this user.';
 
@@ -22,7 +22,7 @@ function ownStorage(workspace, userId) {
 // userOrId: req.user or a user id. own: () => that person's own workspace.
 async function jobStorage(coreApi, userOrId, projectId, own) {
   const userId = typeof userOrId === 'object' ? userOrId.id : userOrId;
-  if (!projectId || typeof coreApi.getProjectWorkspace !== 'function') return ownStorage(await own(), userId);
+  if (!projectId) return ownStorage(await own(), userId);
 
   const answer = await coreApi.getProjectWorkspace(userOrId, projectId);
   if (answer.active) return { active: true, path: answer.path, ownerId: answer.owner_id };

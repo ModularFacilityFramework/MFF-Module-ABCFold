@@ -15,7 +15,7 @@ const BASE = '/abcfold';
 
 const said = err => err.response?.data?.error || err.response?.data?.message || err.message;
 
-const chip = entry => <span className={`${styles.chip} ${styles[entry.tone]}`}>{entry.label}</span>;
+const chip = entry => <span className={`mff-chip mff-chip-${entry.tone}`}>{entry.label}</span>;
 
 function History({ coreApi, jobs, names }) {
   const { SortHeader } = coreApi.ui;
@@ -24,10 +24,10 @@ function History({ coreApi, jobs, names }) {
   const table = coreApi.useSortedRows(jobs, historyColumns(name), { rememberAs: 'abcfold.databases.history' });
   const head = [['database', 'Database'], ['action', 'Action'], ['started', 'Started'], ['ended', 'Ended'],
     ['by', 'By'], ['state', 'State'], ['result', 'Result']];
-  if (!jobs.length) return <p className={styles.muted}>Nothing has been run yet.</p>;
+  if (!jobs.length) return <p className="mff-muted">Nothing has been run yet.</p>;
   return (
-    <div className={styles.tableWrap}>
-      <table className={styles.table}>
+    <div className="mff-table-wrap">
+      <table className="mff-table mff-table-compact">
         <thead><tr>{head.map(([column, label]) => <SortHeader key={column} table={table} column={column}>{label}</SortHeader>)}</tr></thead>
         <tbody>
           {table.rows.map(job => (
@@ -119,7 +119,7 @@ function DatabasesTab({ coreApi, readOnly }) {
   const dateTime = value => coreApi.dates.formatDateTime(momentOf(value));
   const names = Object.fromEntries(databases.map(d => [d.id, d.name]));
 
-  if (!data) return error ? <p className={styles.error}>{error}</p> : <p className={styles.muted}>Loading...</p>;
+  if (!data) return error ? <p className="mff-danger-text">{error}</p> : <p className="mff-muted">Loading...</p>;
 
   const head = (column, label, tipKey) => (
     <SortHeader table={table} column={column} label={label}>
@@ -129,51 +129,51 @@ function DatabasesTab({ coreApi, readOnly }) {
 
   return (
     <div>
-      <p className={styles.muted}>
+      <p className="mff-muted">
         Folder: {data.folder}
         {formatBytes(data.diskFreeBytes) ? ` · ${formatBytes(data.diskFreeBytes)} free` : ''}
         {data.checkedAt ? ` · looked at ${dateTime(data.checkedAt)}` : ''}
         {' '}<HelpIcon module="abcfold" page="databases" anchor="table" label="Genetic databases" />
       </p>
       {(readOnly || data.canChange === false) && (
-        <p className={styles.muted}>
+        <p className="mff-muted">
           You can look at the databases, the history and the logs.{' '}
           {data.canChange === false ? 'Only staff can update, check, stop or resume them.' : 'Updating, checking, stopping and resuming need write access.'}
         </p>
       )}
-      {error && <p className={styles.error}>{error}</p>}
-      {actionError && <p className={styles.error}>{actionError}</p>}
-      {(data.warnings || []).map(warning => <div key={warning} className={styles.warning}>{warning}</div>)}
-      {data.otherUpdate && <div className={styles.warning}>{data.otherUpdate.note}</div>}
+      {error && <p className="mff-danger-text">{error}</p>}
+      {actionError && <p className="mff-danger-text">{actionError}</p>}
+      {(data.warnings || []).map(warning => <div key={warning} className="mff-warning">{warning}</div>)}
+      {data.otherUpdate && <div className="mff-warning">{data.otherUpdate.note}</div>}
 
       {cards.map(({ group, title, job }) => {
         const progress = progressOf(job);
         const open = logJob === job.id;
         return (
-          <div key={group} className={styles.card}>
+          <div key={group} className={`mff-box ${styles.card}`}>
             <div className={styles.cardHead}>
               <span>{title}</span>
               {chip(JOB_STATE[job.state] || { label: job.state, tone: 'info' })}
-              {!readOnly && job.canStop && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/stop`)}>Stop</button>}
-              {!readOnly && job.canResume && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/resume`)}>Resume</button>}
-              <button type="button" className={styles.button} aria-expanded={open} onClick={() => setLogJob(open ? null : job.id)}>{open ? 'Hide log' : 'Log'}</button>
+              {!readOnly && job.canStop && <button type="button" className={`mff-btn mff-btn-small ${styles.button}`} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/stop`)}>Stop</button>}
+              {!readOnly && job.canResume && <button type="button" className={`mff-btn mff-btn-small ${styles.button}`} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/resume`)}>Resume</button>}
+              <button type="button" className={`mff-btn mff-btn-small ${styles.button}`} aria-expanded={open} onClick={() => setLogJob(open ? null : job.id)}>{open ? 'Hide log' : 'Log'}</button>
               <HelpIcon module="abcfold" page="databases" anchor="progress" label="Progress of an update" />
             </div>
             {isBusy(job) && (
               <>
-                {job.phase && <p className={styles.muted}>{job.phase}</p>}
+                {job.phase && <p className="mff-muted">{job.phase}</p>}
                 {progress !== null && <progress value={progress} max={1} />}
-                <p className={styles.muted}>{progressLine(job, dateTime)}</p>
+                <p className="mff-muted">{progressLine(job, dateTime)}</p>
               </>
             )}
-            {!isBusy(job) && job.result && <p className={styles.muted}>{job.result}</p>}
-            {open && <pre className={styles.log}>{log && log.id === job.id ? log.lines.join('\n') || 'Nothing logged yet.' : 'Loading...'}</pre>}
+            {!isBusy(job) && job.result && <p className="mff-muted">{job.result}</p>}
+            {open && <pre className={`mff-pre ${styles.log}`}>{log && log.id === job.id ? log.lines.join('\n') || 'Nothing logged yet.' : 'Loading...'}</pre>}
           </div>
         );
       })}
 
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
+      <div className="mff-table-wrap">
+        <table className="mff-table mff-table-compact">
           <thead>
             <tr>
               {head('name', 'Database', 'database')}
@@ -192,8 +192,8 @@ function DatabasesTab({ coreApi, readOnly }) {
               <tr key={database.id}>
                 <td>
                   <strong>{database.name}</strong>
-                  <div className={styles.muted}>{database.what}</div>
-                  <div className={styles.muted}>{database.path}</div>
+                  <div className="mff-muted">{database.what}</div>
+                  <div className="mff-muted">{database.path}</div>
                 </td>
                 <td>{(database.usedBy || []).join(', ')}</td>
                 <td>{formatBytes(database.bytes)}</td>
@@ -203,30 +203,30 @@ function DatabasesTab({ coreApi, readOnly }) {
                 <td>{dateTime(database.updatedAt)}</td>
                 <td>
                   {chip(STATUS[database.status] || STATUS.unknown)}
-                  {database.statusNote && <div className={styles.muted}>{database.statusNote}</div>}
+                  {database.statusNote && <div className="mff-muted">{database.statusNote}</div>}
                 </td>
                 <td>
                   {!readOnly && database.canUpdate && (
-                    <button type="button" className={styles.button} disabled={working}
+                    <button type="button" className={`mff-btn mff-btn-small ${styles.button}`} disabled={working}
                       onClick={() => act(`/genetic-databases/${database.id}/update`)}>Update</button>
                   )}
-                  {!readOnly && database.canCheck && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-databases/${database.id}/check`)}>Check</button>}
-                  {!database.canUpdate && !database.canCheck && <span className={styles.muted}>{database.noUpdateReason}</span>}
+                  {!readOnly && database.canCheck && <button type="button" className={`mff-btn mff-btn-small ${styles.button}`} disabled={working} onClick={() => act(`/genetic-databases/${database.id}/check`)}>Check</button>}
+                  {!database.canUpdate && !database.canCheck && <span className="mff-muted">{database.noUpdateReason}</span>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {!databases.length && <p className={styles.muted}>No databases were found.</p>}
+      {!databases.length && <p className="mff-muted">No databases were found.</p>}
 
       <p>
-        <button type="button" className={styles.button} aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
+        <button type="button" className={`mff-btn mff-btn-small ${styles.button}`} aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
           {showHistory ? 'Hide history' : 'History'}
         </button>
         <HelpIcon module="abcfold" page="databases" anchor="history" label="History" />
       </p>
-      {showHistory && (history ? <History coreApi={coreApi} jobs={history} names={names} /> : <p className={styles.muted}>Loading...</p>)}
+      {showHistory && (history ? <History coreApi={coreApi} jobs={history} names={names} /> : <p className="mff-muted">Loading...</p>)}
     </div>
   );
 }

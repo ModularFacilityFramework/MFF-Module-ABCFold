@@ -1,9 +1,8 @@
 // The genetic databases panel. The AlphaPulldown module owns the databases and
 // their updater; these routes only pass the caller's request on to it, as that
 // caller. ABCFold cannot list it in "requires" (it requires ABCFold), so the
-// manifest names it in "optionalCalls" for the page "databases": from core
-// v0.1.316, holding that page is enough. On an older core the user also needs
-// their own access to AlphaPulldown.
+// manifest names it in "optionalCalls" for the page "databases": holding that
+// page is enough.
 const express = require('express');
 
 const TARGET = 'alphapulldown';

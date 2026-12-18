@@ -225,7 +225,7 @@ async function resolveClusterResources(coreApi, req, settings, gpuCount) {
 
 // This site's own values, from core's configuration (MODULE_ABCFOLD_*).
 function siteConfig(coreApi) {
-  return (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
+  return coreApi.getModuleConfig() || {};
 }
 
 // The saved values that go into a script, checked; throws JobFieldError.
@@ -272,8 +272,6 @@ async function describeModelParams(coreApi, found, user) {
 // currently produce.
 async function buildSettingsResponse(coreApi, req, settings) {
   const { account, email, workspace } = await getRequestContext(coreApi, req);
-  // jobs go to the project owner's folder, so no storage of one's own is needed
-  const projectStorage = typeof coreApi.getProjectWorkspace === 'function';
   const { partitions, partition, gres, slurmError, slurmErrorStatus, slurmErrorMessage } =
     await resolveClusterResources(coreApi, req, settings, 1);
   const modelParams = await siteSettings.modelParams(coreApi, coreApi.pool);
@@ -310,7 +308,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
   return {
     ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
-    workspace, projectStorage, partitions, sbatchPreview,
+    workspace, partitions, sbatchPreview,
     modelParams: await describeModelParams(coreApi, modelParams, req.user)
   };
 }

@@ -30,7 +30,7 @@ const TABS = [
 ];
 
 function ABCFoldTab({ coreApi }) {
-  const { HelpIcon } = coreApi.ui;
+  const { HelpIcon, ProjectTabs } = coreApi.ui;
   // pages is null when nothing is restricted (every declared tab shows),
   // otherwise the page keys this user may see.
   const access = coreApi.useModuleAccess(manifest.id);
@@ -83,7 +83,7 @@ function ABCFoldTab({ coreApi }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkParam]);
 
-  if (loading) return <div className={styles.loading}>Loading...</div>;
+  if (loading) return <div className="mff-loading">Loading...</div>;
 
   const visibleTabs = visible ? TABS.filter(tab => pages === null || pages.includes(tab.key)) : [];
 
@@ -94,13 +94,11 @@ function ABCFoldTab({ coreApi }) {
     || visibleTabs[0];
   // Core normally doesn't mount a module it denies, but a failed lookup also
   // lands here (useModuleAccess fails closed). Say so instead of a blank page.
-  if (!currentTab) return <div className={styles.loading}>No ABCFold pages are available to you.</div>;
+  if (!currentTab) return <div className="mff-loading">No ABCFold pages are available to you.</div>;
 
   const ActiveComponent = currentTab.component;
   // One tab per project at the top of the page, drawn by core; the chosen one
-  // is remembered per user. Everything below shows that project. Missing on a
-  // core older than v0.1.227.
-  const ProjectTabs = coreApi.ui && coreApi.ui.ProjectTabs;
+  // is remembered per user. Everything below shows that project.
   // RunTab and ResultsTab are the two tabs that need extra props, all for
   // the same reason: jumping to another tab is plain React state here, not
   // routing. RunTab needs to land on Results after creating/resubmitting a
@@ -114,9 +112,9 @@ function ABCFoldTab({ coreApi }) {
   // without it the button would do nothing, and the server refuses its routes
   // (requirePage). Rerun and Cancel stay: their routes accept 'results'.
   const has = key => visibleTabs.some(t => t.key === key);
-  // Whether this person may change things on a page, or only read it (core
-  // v0.1.328; an older core has no levels). The server checks it again.
-  const may = key => typeof access.canWrite !== 'function' || access.canWrite(key);
+  // Whether this person may change things on a page, or only read it. The
+  // server checks it again.
+  const may = key => access.canWrite(key);
   // Resubmit, Rerun and Cancel are allowed from Run or Results.
   const maySend = may('run') || may('results');
   let extraProps = {};
@@ -175,12 +173,14 @@ function ABCFoldTab({ coreApi }) {
   // A plain function, not a component: it must not use hooks.
   const renderPage = selection => (
     <div>
-      <div className={styles.tabBar}>
+      <div className="mff-tabs" role="tablist">
         {visibleTabs.map(tab => (
           <button
             key={tab.key}
             type="button"
-            className={tab.key === currentTab.key ? `${styles.tabButton} ${styles.tabButtonActive}` : styles.tabButton}
+            className="mff-tab"
+            role="tab"
+            aria-selected={tab.key === currentTab.key}
             onClick={() => setActiveTab(tab.key)}
           >
             {tab.label}
@@ -205,7 +205,6 @@ function ABCFoldTab({ coreApi }) {
     </div>
   );
 
-  if (!ProjectTabs) return renderPage(null);
   return (
     <ProjectTabs
       rememberAs={`${manifest.id}.main`}

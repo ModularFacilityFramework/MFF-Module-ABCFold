@@ -32,7 +32,7 @@ async function stored(db, key) {
 async function modelParams(coreApi, db) {
   const fromSetup = await stored(db, MODEL_PARAMS_KEY);
   if (fromSetup) return { value: fromSetup, source: 'setup', stored: fromSetup };
-  const config = (typeof coreApi.getModuleConfig === 'function' && coreApi.getModuleConfig()) || {};
+  const config = coreApi.getModuleConfig() || {};
   const fromServer = typeof config.MODEL_PARAMS === 'string' ? config.MODEL_PARAMS.trim() : '';
   return fromServer ? { value: fromServer, source: 'server', stored: '' } : { value: '', source: null, stored: '' };
 }

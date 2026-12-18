@@ -50,15 +50,12 @@ test('a successful call has no failure reason', async () => {
   assert.strictEqual(r.data.length, 1);
 });
 
-test('asUser acts through callModuleAsUser for that person, and never throws on an older core', async () => {
+test('asUser acts through callModuleAsUser for that person', async () => {
   const calls = [];
   const core = { callModuleAsUser: async (...args) => { calls.push(args); return { ok: true, status: 200, data: { jobId: '7' } }; } };
   const r = await slurmClient.submitJob(slurmClient.asUser(core, 42), { workDir: '/w', jobName: 'j' });
   assert.deepStrictEqual(r, { success: true, jobId: '7' });
   assert.deepStrictEqual(calls[0].slice(0, 4), [42, 'slurm', 'POST', '/external/jobs']);
-
-  const old = await slurmClient.getJobStatus(slurmClient.asUser({}, 42), 7);
-  assert.deepStrictEqual([old.success, old.status], [false, 0]);
 });
 
 test('a submit that got no answer is marked as unknown, so it is not sent again by itself', async () => {

@@ -30,22 +30,22 @@ import styles from '../styles/ResultsTab.module.css';
 // neutral). 'draft' is this module's own error state; the rest are the
 // Slurm module's own state vocabulary, passed through verbatim from
 // GET /jobs/:id/status - not invented here.
-const STATUS_COLORS = {
-  draft: 'var(--status-danger)',
+const STATUS_TONES = {
+  draft: 'danger',
   // This module's own: waiting in the user's queue, not sent to Slurm yet.
-  queued: 'var(--ink-muted)',
-  SUBMITTED: 'var(--info)',
-  PENDING: 'var(--ink-muted)',
-  RUNNING: 'var(--info)',
-  COMPLETED: 'var(--status-ok)',
-  FAILED: 'var(--status-danger)',
-  CANCELLED: 'var(--status-danger)',
-  TIMEOUT: 'var(--status-danger)',
-  NODE_FAIL: 'var(--status-danger)',
-  OUT_OF_MEMORY: 'var(--status-danger)',
-  PREEMPTED: 'var(--status-danger)',
-  DEADLINE: 'var(--status-danger)',
-  BOOT_FAIL: 'var(--status-danger)'
+  queued: 'muted',
+  SUBMITTED: 'info',
+  PENDING: 'muted',
+  RUNNING: 'info',
+  COMPLETED: 'ok',
+  FAILED: 'danger',
+  CANCELLED: 'danger',
+  TIMEOUT: 'danger',
+  NODE_FAIL: 'danger',
+  OUT_OF_MEMORY: 'danger',
+  PREEMPTED: 'danger',
+  DEADLINE: 'danger',
+  BOOT_FAIL: 'danger'
 };
 
 // Slurm's own standard job-state vocabulary that means a job is done and
@@ -123,8 +123,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   const { api } = coreApi;
   // Administrators and developers see and may change every user's jobs (the
   // server decides; this is only for the wording).
-  const auth = coreApi.useAuth ? coreApi.useAuth() : null;
-  const staff = coreApi.useRoles(auth && auth.userData).isAdministrator;
+  const { userData } = coreApi.useAuth();
+  const staff = coreApi.useRoles(userData).isAdministrator;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -730,7 +730,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         {offerResubmit && (
           <button
             type="button"
-            className={styles.refreshButton}
+            className={`mff-btn mff-btn-small ${styles.refreshButton}`}
             onClick={() => resubmitCard(job)}
             disabled={busy || blocked}
             title={blocked ? selection.reason || undefined : undefined}
@@ -740,13 +740,13 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         )}
         {offerDelete && (cardConfirm === job.id ? (
           <>
-            <button type="button" className={styles.dangerButton} onClick={() => deleteCard(job)} disabled={busy}>
+            <button type="button" className={`mff-btn mff-btn-danger mff-btn-small ${styles.dangerButton}`} onClick={() => deleteCard(job)} disabled={busy}>
               {cardBusy === job.id ? 'Deleting...' : `Delete J${job.job_number} permanently`}
             </button>
-            <button type="button" className={styles.refreshButton} onClick={() => setCardConfirm(null)} disabled={busy}>Keep it</button>
+            <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={() => setCardConfirm(null)} disabled={busy}>Keep it</button>
           </>
         ) : (
-          <button type="button" className={styles.refreshButton} onClick={() => setCardConfirm(job.id)} disabled={busy}>Delete</button>
+          <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={() => setCardConfirm(job.id)} disabled={busy}>Delete</button>
         ))}
       </div>
     );
@@ -816,24 +816,24 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
       <>
         <button
           type="button"
-          className={styles.refreshButton}
+          className={`mff-btn mff-btn-small ${styles.refreshButton}`}
           onClick={() => reloadLog(tab, false)}
           disabled={isLoading}
         >
           {isLoading ? 'Refreshing...' : 'Refresh'}
         </button>
-        {jobInFlight && <span className={styles.hint}> live — updates every {LOG_POLL_MS / 1000}s</span>}
-        {errorMsg && <p className={styles.fieldError}>{errorMsg}</p>}
+        {jobInFlight && <span className="mff-hint"> live — updates every {LOG_POLL_MS / 1000}s</span>}
+        {errorMsg && <p className={`mff-danger-text ${styles.fieldError}`}>{errorMsg}</p>}
         {text === null
-          ? (isLoading ? <p className={styles.loading}>Loading...</p> : null)
-          : (text === '' ? <p className={styles.empty}>{emptyMsg}</p> : <coreApi.ui.LogViewer text={text} maxLines={5000} />)}
+          ? (isLoading ? <p className="mff-loading">Loading...</p> : null)
+          : (text === '' ? <p className="mff-empty">{emptyMsg}</p> : <coreApi.ui.LogViewer text={text} maxLines={5000} />)}
       </>
     );
   }
 
   function statusBadge(status, queuePosition) {
     return (
-      <span className={styles.statusBadge} style={{ backgroundColor: STATUS_COLORS[status] || STATUS_COLORS.draft }}>
+      <span className={`mff-chip mff-chip-${STATUS_TONES[status] || STATUS_TONES.draft}`}>
         {status === 'queued' && queuePosition ? `queued · ${queuePosition}` : status}
       </span>
     );
@@ -841,7 +841,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
 
   // What is inside one open section.
   function sectionBody(key) {
-    if (key === 'script') return <pre className={styles.pre}>{selectedJob.sbatch_script}</pre>;
+    if (key === 'script') return <pre className="mff-pre">{selectedJob.sbatch_script}</pre>;
     if (key === 'stdout') {
       return renderLog('stdout', stdout, stdoutLoading, stdoutError, jobInFlight ? 'No output yet.' : 'Nothing was written to stdout.');
     }
@@ -853,9 +853,9 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
       return (
         <>
           <h5>Input JSON</h5>
-          <pre className={styles.pre}>{selectedJob.input_json}</pre>
+          <pre className="mff-pre">{selectedJob.input_json}</pre>
           <h5>abcfold command</h5>
-          <pre className={styles.pre}>{selectedJob.abcfold_command}</pre>
+          <pre className="mff-pre">{selectedJob.abcfold_command}</pre>
         </>
       );
     }
@@ -867,7 +867,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     if (reportUrl) {
       return (
         <>
-          <p className={styles.hint}>
+          <p className="mff-hint">
             Showing <code>output/index.html</code> — {reportUrl.replace(/\/report\/[0-9a-f]+\//, '/report/…/')} —{' '}
             <a href={reportUrl} target="_blank" rel="noopener noreferrer">open in a new tab</a>
           </p>
@@ -875,42 +875,42 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         </>
       );
     }
-    if (reportLoading || filesLoading) return <p className={styles.loading}>Loading...</p>;
+    if (reportLoading || filesLoading) return <p className="mff-loading">Loading...</p>;
     if (reportError === 'none') {
       let why = 'ABCFold did not write a report for this job (it only writes one when at least one model produced a structure). Check stdout and stderr.';
       if (jobInFlight) why = 'No report yet — ABCFold writes it when the job finishes.';
       else if (reportSkipped) why = 'No report: this job was run with "Skip visualizations" ticked, so ABCFold did not create one. Use Resubmit, untick it, and run again.';
-      return <p className={styles.empty}>{why}</p>;
+      return <p className="mff-empty">{why}</p>;
     }
-    if (reportError) return <p className={styles.fieldError}>{reportError}</p>;
-    return <p className={styles.empty}>No report found for this job.</p>;
+    if (reportError) return <p className={`mff-danger-text ${styles.fieldError}`}>{reportError}</p>;
+    return <p className="mff-empty">No report found for this job.</p>;
   }
 
   function filesBody() {
-    if (filesError) return <p className={styles.fieldError}>{filesError}</p>;
-    if (filesLoading) return <p className={styles.loading}>Loading...</p>;
-    if (files.length === 0) return <p className={styles.empty}>No files yet.</p>;
+    if (filesError) return <p className={`mff-danger-text ${styles.fieldError}`}>{filesError}</p>;
+    if (filesLoading) return <p className="mff-loading">Loading...</p>;
+    if (files.length === 0) return <p className="mff-empty">No files yet.</p>;
     return (
       <>
         {unreadable > 0 && (
-          <p className={styles.fieldError}>
+          <p className={`mff-danger-text ${styles.fieldError}`}>
             {unreadable === 1 ? 'One file or folder' : `${unreadable} files or folders`} of this job cannot be read by the
             server, so {unreadable === 1 ? 'it is' : 'they are'} not listed or included in Download all. You can still open{' '}
             {unreadable === 1 ? 'it' : 'them'} in the job folder.
           </p>
         )}
         <div className={styles.downloadAllRow}>
-          <button type="button" className={styles.submitButton} onClick={downloadAll} disabled={downloadingAll}>
+          <button type="button" className={`mff-btn mff-btn-primary ${styles.submitButton}`} onClick={downloadAll} disabled={downloadingAll}>
             {downloadingAll ? 'Preparing...' : 'Download all'}
           </button>
-          <span className={styles.hint}> every file of this job as one zip, folders kept</span>
-          {downloadAllError && <p className={styles.fieldError}>{downloadAllError}</p>}
+          <span className="mff-hint"> every file of this job as one zip, folders kept</span>
+          {downloadAllError && <p className={`mff-danger-text ${styles.fieldError}`}>{downloadAllError}</p>}
         </div>
         <ul className={styles.fileList}>
           {files.map(f => (
             <li key={f}>
               <span>{f}</span>
-              <button type="button" className={styles.viewButton} onClick={() => downloadFile(f)}>Download</button>
+              <button type="button" className="mff-btn mff-btn-primary mff-btn-small" onClick={() => downloadFile(f)}>Download</button>
             </li>
           ))}
         </ul>
@@ -959,24 +959,24 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     const mayDelete = changeable && canDelete;
     return (
       <div className={styles.detail}>
-        <button type="button" className={styles.backButton} onClick={() => { selectedIdRef.current = null; setSelectedJob(null); }}>&larr; Back to list</button>
+        <button type="button" className={`mff-btn mff-btn-small ${styles.backButton}`} onClick={() => { selectedIdRef.current = null; setSelectedJob(null); }}>&larr; Back to list</button>
         <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <HelpIcon module="abcfold" page="results" anchor="results" label="Jobs" /></h4>
-        {selectedJob.owner_name && <p className={styles.hint}>Owner: {selectedJob.owner_name}</p>}
+        {selectedJob.owner_name && <p className="mff-hint">Owner: {selectedJob.owner_name}</p>}
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
         <HelpTip module="abcfold" tab="results" tipKey="status" anchor="results" />
-        <p className={styles.hint}>
+        <p className="mff-hint">
           <HelpTip module="abcfold" tab="results" tipKey="project">Project</HelpTip>: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}
         </p>
-        {copiesLabel(selectedJob) && <p className={styles.hint}>{copiesLabel(selectedJob)}</p>}
+        {copiesLabel(selectedJob) && <p className="mff-hint">{copiesLabel(selectedJob)}</p>}
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
           // The name typed above is what this app shows; AlphaFold 3 names
           // its own output folder after the cleaned-up form, which is what
           // the job actually ran under (see backend/services/runName.js).
-          <p className={styles.hint}>Run as <code>{selectedJob.run_name}</code> (the name cleaned up the way AlphaFold 3 names its output).</p>
+          <p className="mff-hint">Run as <code>{selectedJob.run_name}</code> (the name cleaned up the way AlphaFold 3 names its output).</p>
         )}
 
         {isQueued && (
-          <div className={styles.queueBox}>
+          <div className="mff-box">
             <strong>
               <HelpTip module="abcfold" tab="results" tipKey="queue_position" anchor="queue">
                 Queued{selectedJob.queue_position
@@ -986,21 +986,21 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
             </strong>
             {' '}<HelpIcon module="abcfold" page="results" anchor="queue" label="Waiting jobs" />
             {!changeable ? (
-              <p className={styles.hint}>It is sent automatically when its owner&apos;s turn comes.</p>
+              <p className="mff-hint">It is sent automatically when its owner&apos;s turn comes.</p>
             ) : (
-              <p className={styles.hint}>
+              <p className="mff-hint">
                 Only a few of your jobs are with Slurm at a time. This one is sent automatically, oldest first, once
                 one of them has ended, even if you have closed ABCFold or your browser. You can {mayEdit ? 'edit or cancel' : 'cancel'}{' '}
                 it until it is sent.
               </p>
             )}
-            {selectedJob.failure_reason && <p className={styles.fieldError}>{selectedJob.failure_reason}</p>}
+            {selectedJob.failure_reason && <p className={`mff-danger-text ${styles.fieldError}`}>{selectedJob.failure_reason}</p>}
           </div>
         )}
 
         {sent && (
           <>
-            <button type="button" className={styles.refreshButton} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
+            <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
               {statusLoading ? 'Refreshing...' : 'Refresh status'}
             </button>
             {!isTerminal && (
@@ -1010,13 +1010,13 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
               // four routes, none of them a cancel route) - an honest note
               // instead of a dead/disabled button that would read as a bug.
               // Swap this for a real Cancel button once that route exists.
-              <p className={styles.hint}>
+              <p className="mff-hint">
                 Cancelling a running job isn&apos;t supported yet — this needs a change on the Slurm module&apos;s side.
               </p>
             )}
-            {statusError && <p className={styles.fieldError}>{statusError}</p>}
+            {statusError && <p className={`mff-danger-text ${styles.fieldError}`}>{statusError}</p>}
             {statusInfo && (
-              <dl className={styles.statusGrid}>
+              <dl className="mff-facts">
                 <dt>State</dt><dd>{statusInfo.state}</dd>
                 {statusInfo.reason && <><dt>Reason</dt><dd>{statusInfo.reason}</dd></>}
                 {statusInfo.exitCode !== undefined && <><dt>Exit code</dt><dd>{statusInfo.exitCode}</dd></>}
@@ -1042,7 +1042,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
               // so the script never started and there is no log to wait for;
               // stdout/stderr would otherwise just say "No output
               // yet." and leave no clue why.
-              <p className={styles.errorBanner}>
+              <p className="mff-error">
                 Slurm ended this job without ever starting its script: no slurm.out or slurm.err was
                 created, so there is no log to show. Slurm reported {selectedJob.status}
                 {statusInfo && statusInfo.exitCode !== undefined ? `, exit code ${statusInfo.exitCode}` : ''}
@@ -1053,7 +1053,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         )}
 
         {(isDraft || isTerminal) && (
-          <p className={styles.submissionNote}>
+          <p className="mff-warning">
             {isDraft ? 'This job failed to submit to Slurm.' : `This job has finished (${selectedJob.status}).`}
             {changeable && !canSend && ' You can only read this page: running it again needs write access.'}
             {selectedJob.mine === false && (changeable
@@ -1074,12 +1074,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           {isQueued && (
             <>
               {mayEdit && (
-                <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
+                <button type="button" className={`mff-btn mff-btn-primary ${styles.submitButton}`} onClick={handleResubmit} disabled={paramsLoading}>
                   {paramsLoading ? 'Loading...' : 'Edit'}
                 </button>
               )}
               {maySend && (
-                <button type="button" className={styles.dangerButton} onClick={handleCancelQueued} disabled={cancelling}>
+                <button type="button" className={`mff-btn mff-btn-danger mff-btn-small ${styles.dangerButton}`} onClick={handleCancelQueued} disabled={cancelling}>
                   {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
                 </button>
               )}
@@ -1088,14 +1088,14 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           {(isDraft || isTerminal) && (
             <>
               {mayEdit && (
-                <button type="button" className={styles.submitButton} onClick={handleResubmit} disabled={paramsLoading}>
+                <button type="button" className={`mff-btn mff-btn-primary ${styles.submitButton}`} onClick={handleResubmit} disabled={paramsLoading}>
                   {paramsLoading ? 'Loading...' : 'Resubmit'}
                 </button>
               )}
               {maySend && (
                 <button
                   type="button"
-                  className={styles.refreshButton}
+                  className={`mff-btn mff-btn-small ${styles.refreshButton}`}
                   onClick={handleRerun}
                   disabled={rerunning || Boolean(selection && !selection.canCreate)}
                   title={selection && !selection.canCreate ? selection.reason || undefined : undefined}
@@ -1106,37 +1106,37 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
             </>
           )}
           {onCloneJob && (
-            <button type="button" className={styles.refreshButton} onClick={handleClone} disabled={paramsLoading}>
+            <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={handleClone} disabled={paramsLoading}>
               {paramsLoading ? 'Loading...' : 'Clone'}
             </button>
           )}
           {(isDraft || isTerminal) && onGoToSetup && (
-            <button type="button" className={styles.refreshButton} onClick={onGoToSetup}>
+            <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={onGoToSetup}>
               Go to Setup
             </button>
           )}
           {(isDraft || isTerminal) && mayDelete && (
             confirmingDelete ? (
               <>
-                <button type="button" className={styles.dangerButton} onClick={handleDelete} disabled={deleting}>
+                <button type="button" className={`mff-btn mff-btn-danger mff-btn-small ${styles.dangerButton}`} onClick={handleDelete} disabled={deleting}>
                   {deleting ? 'Deleting...' : `Really delete J${selectedJob.job_number}?`}
                 </button>
-                <button type="button" className={styles.refreshButton} onClick={() => setConfirmingDelete(false)} disabled={deleting}>
+                <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={() => setConfirmingDelete(false)} disabled={deleting}>
                   Cancel
                 </button>
               </>
             ) : (
-              <button type="button" className={styles.refreshButton} onClick={() => setConfirmingDelete(true)}>
+              <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={() => setConfirmingDelete(true)}>
                 Delete
               </button>
             )
           )}
         </div>
 
-        {paramsError && <p className={styles.fieldError}>{paramsError}</p>}
-        {rerunError && <p className={styles.fieldError}>{rerunError}</p>}
-        {deleteError && <p className={styles.fieldError}>{deleteError}</p>}
-        {cancelError && <p className={styles.fieldError}>{cancelError}</p>}
+        {paramsError && <p className={`mff-danger-text ${styles.fieldError}`}>{paramsError}</p>}
+        {rerunError && <p className={`mff-danger-text ${styles.fieldError}`}>{rerunError}</p>}
+        {deleteError && <p className={`mff-danger-text ${styles.fieldError}`}>{deleteError}</p>}
+        {cancelError && <p className={`mff-danger-text ${styles.fieldError}`}>{cancelError}</p>}
 
         <HelpIcon module="abcfold" page="results" anchor="job-tabs" label="Looking inside a job" />
         {SECTIONS.map(item => section(item, isOpen(item.key) && sectionBody(item.key)))}
@@ -1144,15 +1144,15 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     );
   }
 
-  if (loading) return <div className={styles.loading}>Loading...</div>;
-  if (error) return <div className={styles.errorBanner}>{error}</div>;
+  if (loading) return <div className="mff-loading">Loading...</div>;
+  if (error) return <div className="mff-error">{error}</div>;
 
   const shownJobs = jobs.filter(j => jobBelongsToTab(j, selection));
 
   return (
-    <div className={styles.list}>
+    <div>
       {shownJobs.length === 0 ? (
-        <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs in this project.'}
+        <p className="mff-empty">{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs in this project.'}
           {' '}<HelpIcon module="abcfold" page="results" anchor="results" label="Jobs" /></p>
       ) : (
         <div className={styles.cardGrid}>
@@ -1183,7 +1183,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
           ))}
         </div>
       )}
-      {detailLoading && <p className={styles.loading}>Loading...</p>}
+      {detailLoading && <p className="mff-loading">Loading...</p>}
     </div>
   );
 }

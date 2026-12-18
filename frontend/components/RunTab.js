@@ -65,7 +65,7 @@ function usableDraft(draft) {
 }
 
 function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId, readOnly }) {
-  const { HelpIcon, HelpTip } = coreApi.ui;
+  const { HelpIcon, HelpTip, ProjectTask } = coreApi.ui;
   const { api } = coreApi;
   // The form fields are one saved draft. The generated script and input JSON
   // are saved separately: each saved value has a size limit, and a long
@@ -130,11 +130,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   // false for the Project template, an archived or read-only project, and a
   // person with no project; the server checks all of that again.
   const projectId = (selection && selection.projectId) || null;
-  const ProjectTask = coreApi.ui && coreApi.ui.ProjectTask;
   // The job being resubmitted, to say when that moves it to another project.
   const [editingJob, setEditingJob] = useState(null);
-  const [settingsWarning, setSettingsWarning] = useState('');
-  const [workspaceActive, setWorkspaceActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [scriptPreview, setScriptPreview] = field('scriptPreview');
@@ -162,11 +159,6 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       if (!restoredDraft) {
         setMmseqs2(!!s.default_mmseqs2);
         setTemplates(!!s.default_templates);
-      }
-      // with projectStorage, jobs are written to the project owner's folder
-      if (s.workspace && !s.workspace.active && !s.projectStorage) {
-        setWorkspaceActive(false);
-        setSettingsWarning('Your workspace storage isn’t available, so ABCFold jobs can’t be created — check the Setup tab.');
       }
     }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -390,32 +382,29 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
   const form = (
     <form className={styles.form} onSubmit={handleSubmit}>
       {editingJobId && (
-        <p className={styles.hint}>
+        <p className="mff-hint">
           Editing job {editingJobId} — Resubmit runs it again in its own folder (which gets cleared
           first), overwriting its previous attempt.
         </p>
       )}
       {movesJob && (
-        <p className={styles.warning}>
+        <p className="mff-warning">
           Resubmitting moves job J{editingJob.job_number} into the selected project
           {selection.project ? ` (${selection.project.number} — ${selection.project.title})` : ''}.
         </p>
       )}
       {restoreBanner === 'found' && (
-        <div className={styles.restoreConfirm}>
+        <div className={`mff-ok ${styles.restoreConfirm}`}>
           <span>Parameters restored from this job&apos;s last run.</span>
           <button type="button" onClick={() => setRestoreBanner(null)} aria-label="Dismiss">×</button>
         </div>
       )}
       {restoreBanner === 'not_found' && (
-        <p className={styles.warning}>
+        <p className="mff-warning">
           Couldn&apos;t find saved parameters for this job — fill in the form manually.
         </p>
       )}
-      {settingsWarning && (
-        <p className={styles.warning}>{settingsWarning} <HelpIcon module="abcfold" page="faq" anchor="cannot-run" label="Why can't I run a job?" /></p>
-      )}
-      <p className={styles.hint}>
+      <p className="mff-hint">
         Partition is picked automatically from this cluster&apos;s real GPU partitions (see the Setup tab);
         CPUs, memory, and wall time use this module&apos;s own configured resource request, also editable
         there. GRES scales with the GPU count you choose below. Your account and notification email are
@@ -424,12 +413,12 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
 
       <label className={styles.field}>
         <span><HelpTip module="abcfold" tab="run" tipKey="job_name" anchor="run">Job name</HelpTip></span>
-        <input type="text" value={jobName} onChange={e => setJobName(e.target.value)} />
+        <input className="mff-input" type="text" value={jobName} onChange={e => setJobName(e.target.value)} />
       </label>
 
       <label className={styles.field}>
         <span><HelpTip module="abcfold" tab="run" tipKey="gpu_count" anchor="run">GPU count</HelpTip></span>
-        <input
+        <input className="mff-input"
           type="number"
           min="1"
           value={gpuCount}
@@ -438,12 +427,12 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       </label>
 
       <h4 className={styles.sectionTitle}>Sequences <HelpIcon module="abcfold" page="run" anchor="run" label="Sequences" /></h4>
-      <p className={styles.hint}>
+      <p className="mff-hint">
         <HelpTip module="abcfold" tab="run" tipKey="entry_id" anchor="run">Name (optional)</HelpTip> · <HelpTip module="abcfold" tab="run" tipKey="sequence" anchor="run">Protein sequence</HelpTip> · <HelpTip module="abcfold" tab="run" tipKey="smiles" anchor="run">SMILES</HelpTip> · <HelpTip module="abcfold" tab="run" tipKey="ccd" anchor="run">CCD code</HelpTip>
       </p>
       {entries.map(entry => (
         <div key={entry.key} className={styles.entryRow}>
-          <select value={entry.type} onChange={e => setEntries(list => list.map(x => (x.key === entry.key
+          <select className="mff-input" value={entry.type} onChange={e => setEntries(list => list.map(x => (x.key === entry.key
             ? (e.target.value === 'protein' ? { ...newProteinEntry(), key: entry.key, id: entry.id } : { ...newLigandEntry(), key: entry.key, id: entry.id })
             : x)))}
           >
@@ -451,7 +440,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
             <option value="ligand">Ligand</option>
           </select>
           <input
-            className={styles.idInput}
+            className={`mff-input ${styles.idInput}`}
             type="text"
             placeholder="name (optional)"
             value={entry.id}
@@ -459,20 +448,20 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           />
           {entry.type === 'protein' ? (
             <textarea
-              className={styles.sequenceInput}
+              className={`mff-input ${styles.sequenceInput}`}
               placeholder="Protein sequence"
               value={entry.sequence}
               onChange={e => updateEntry(entry.key, 'sequence', e.target.value)}
             />
           ) : (
             <div className={styles.ligandInputs}>
-              <input
+              <input className="mff-input"
                 type="text"
                 placeholder="SMILES string"
                 value={entry.smiles}
                 onChange={e => updateEntry(entry.key, 'smiles', e.target.value)}
               />
-              <input
+              <input className="mff-input"
                 type="text"
                 placeholder="or CCD code"
                 value={entry.ccd}
@@ -484,7 +473,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
             <label className={styles.copiesLabel}>
               <HelpTip module="abcfold" tab="run" tipKey="copies" anchor="homo-oligomer">Copies</HelpTip>
               <input
-                className={styles.copiesInput}
+                className={`mff-input ${styles.copiesInput}`}
                 type="number"
                 min="1"
                 max={MAX_COPIES}
@@ -496,13 +485,13 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
               />
             </label>
           )}
-          <button type="button" className={styles.removeButton} onClick={() => removeEntry(entry.key)}>Remove</button>
+          <button type="button" className="mff-btn mff-btn-danger mff-btn-small" onClick={() => removeEntry(entry.key)}>Remove</button>
         </div>
       ))}
       <div className={styles.addButtons}>
         <button
           type="button"
-          className={copiesValue > 1 ? `${styles.addButton} ${styles.addButtonOn}` : styles.addButton}
+          className="mff-btn mff-btn-primary mff-btn-small"
           aria-pressed={copiesValue > 1}
           title="Give every engine several copies of the first protein, to predict a homo-oligomer"
           onClick={() => setCopies(String(copiesValue > 1 ? 1 : lastCopiesRef.current))}
@@ -510,7 +499,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           Homo-oligomer
         </button>
         <input
-          className={styles.copiesInput}
+          className={`mff-input ${styles.copiesInput}`}
           type="number"
           min="1"
           max={MAX_COPIES}
@@ -524,26 +513,26 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           <HelpTip module="abcfold" tab="run" tipKey="copies" anchor="homo-oligomer">{copiesValue === 1 ? `copy of ${firstProteinId}` : `copies of ${firstProteinId}`}</HelpTip>
           {' '}<HelpIcon module="abcfold" page="run" anchor="homo-oligomer" label="Homo-oligomers" />
         </span>
-        <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
-        <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
+        <button type="button" className="mff-btn mff-btn-primary mff-btn-small" onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
+        <button type="button" className="mff-btn mff-btn-primary mff-btn-small" onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
       </div>
 
-      {copiesValue === null && <p className={styles.fieldError}>{COPIES_MESSAGE}</p>}
+      {copiesValue === null && <p className={`mff-danger-text ${styles.fieldError}`}>{COPIES_MESSAGE}</p>}
       {copiesValue > 1 && (
-        <p className={styles.hint}>
+        <p className="mff-hint">
           Every engine gets {copiesValue} copies of {firstProteinId}. Chains are named A, B, … AA, AB, … in the order of the
           entries; the name you type is only a label.
         </p>
       )}
       <label className={styles.field}>
         <span><HelpTip module="abcfold" tab="run" tipKey="model_seeds" anchor="run">Model seeds (comma-separated)</HelpTip></span>
-        <input type="text" value={modelSeeds} onChange={e => setModelSeeds(e.target.value)} />
+        <input className="mff-input" type="text" value={modelSeeds} onChange={e => setModelSeeds(e.target.value)} />
       </label>
 
       <h4 className={styles.sectionTitle}><HelpTip module="abcfold" tab="run" tipKey="models" anchor="run">Models (at least one required)</HelpTip></h4>
       <div className={styles.checkboxRow}>
         {Object.entries(MODEL_LABELS).map(([key, label]) => (
-          <label key={key} className={styles.checkboxField}>
+          <label key={key} className="mff-check">
             <input type="checkbox" checked={!!models[key]} onChange={() => toggleModel(key)} />
             <span>{label}</span>
           </label>
@@ -552,42 +541,42 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
 
       <h4 className={styles.sectionTitle}>MSA &amp; templates <HelpIcon module="abcfold" page="run" anchor="run" label="MSA and templates" /></h4>
       <div className={styles.checkboxRow}>
-        <label className={styles.checkboxField}>
+        <label className="mff-check">
           <input type="checkbox" checked={mmseqs2} onChange={e => setMmseqs2(e.target.checked)} />
           <span><HelpTip module="abcfold" tab="run" tipKey="mmseqs2" anchor="run">Use MMseqs2</HelpTip></span>
         </label>
-        <label className={styles.checkboxField}>
+        <label className="mff-check">
           <input type="checkbox" checked={templates} onChange={e => setTemplates(e.target.checked)} />
           <span><HelpTip module="abcfold" tab="run" tipKey="templates" anchor="run">Use templates</HelpTip></span>
         </label>
       </div>
       <label className={styles.field}>
         <span><HelpTip module="abcfold" tab="run" tipKey="custom_template_path" anchor="run">Custom template: a file in your workspace (optional)</HelpTip></span>
-        <input type="text" value={customTemplatePath} onChange={e => setCustomTemplatePath(e.target.value)} />
+        <input className="mff-input" type="text" value={customTemplatePath} onChange={e => setCustomTemplatePath(e.target.value)} />
       </label>
 
       <h4 className={styles.sectionTitle}><HelpTip module="abcfold" tab="run" tipKey="affinity" anchor="affinity">Ligand affinity scoring (Boltz-2, optional)</HelpTip> <HelpIcon module="abcfold" page="run" anchor="affinity" label="Ligand affinity scoring" /></h4>
-      <p className={styles.hint}>
+      <p className="mff-hint">
         This is separate from the structure-prediction ligands entered above — it enables Boltz-2 affinity
         scoring for one specific ligand via the abcfold CLI&apos;s --ligand_smiles/--ligand_ccd/--ligand_chain flags.
       </p>
       <div className={styles.affinityRow}>
-        <input type="text" placeholder="SMILES" value={ligandSmilesAffinity} onChange={e => setLigandSmilesAffinity(e.target.value)} />
-        <input type="text" placeholder="or CCD code" value={ligandCcdAffinity} onChange={e => setLigandCcdAffinity(e.target.value)} />
-        <input type="text" placeholder="Chain (optional)" value={ligandChainAffinity} onChange={e => setLigandChainAffinity(e.target.value)} />
+        <input className="mff-input" type="text" placeholder="SMILES" value={ligandSmilesAffinity} onChange={e => setLigandSmilesAffinity(e.target.value)} />
+        <input className="mff-input" type="text" placeholder="or CCD code" value={ligandCcdAffinity} onChange={e => setLigandCcdAffinity(e.target.value)} />
+        <input className="mff-input" type="text" placeholder="Chain (optional)" value={ligandChainAffinity} onChange={e => setLigandChainAffinity(e.target.value)} />
       </div>
 
       <h4 className={styles.sectionTitle}>Advanced <HelpIcon module="abcfold" page="run" anchor="advanced" label="Advanced options" /></h4>
       <div className={styles.checkboxRow}>
-        <label className={styles.checkboxField}>
+        <label className="mff-check">
           <input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />
           <span><HelpTip module="abcfold" tab="run" tipKey="override" anchor="advanced">Override existing output</HelpTip></span>
         </label>
-        <label className={styles.checkboxField}>
+        <label className="mff-check">
           <input type="checkbox" checked={noVisuals} onChange={e => setNoVisuals(e.target.checked)} />
           <span><HelpTip module="abcfold" tab="run" tipKey="no_visuals" anchor="advanced">Skip visualizations (--no_visuals: no output page, so no Report tab)</HelpTip></span>
         </label>
-        <label className={styles.checkboxField}>
+        <label className="mff-check">
           <input type="checkbox" checked={noServer} onChange={e => setNoServer(e.target.checked)} />
           <span><HelpTip module="abcfold" tab="run" tipKey="no_server" anchor="advanced">Don&apos;t start a local server (--no_server: the output page is still written)</HelpTip></span>
         </label>
@@ -597,7 +586,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         <summary className={`${styles.sectionTitle} ${styles.sectionToggle}`} onClick={e => { e.preventDefault(); setScriptOpen(!scriptOpen); }}>
           sbatch script
         </summary>
-        <p className={styles.hint}>
+        <p className="mff-hint">
           The script the server will run, regenerated as the fields above change. It cannot be edited.
           {' '}<HelpIcon module="abcfold" page="run" anchor="advanced" label="The job script" />
         </p>
@@ -609,15 +598,15 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         />
       </details>
 
-      {error && <p className={styles.fieldError}>{error}</p>}
+      {error && <p className={`mff-danger-text ${styles.fieldError}`}>{error}</p>}
 
-      {readOnly && <p className={styles.hint}>You can only read this page: running a job needs write access.</p>}
-      <button type="submit" className={styles.submitButton} disabled={submitting || !workspaceActive || readOnly}>
+      {readOnly && <p className="mff-hint">You can only read this page: running a job needs write access.</p>}
+      <button type="submit" className={`mff-btn mff-btn-primary ${styles.submitButton}`} disabled={submitting || readOnly}>
         {submitting ? 'Running...' : (editingJobId ? 'Resubmit' : 'Run job')}
       </button>
       <button
         type="button"
-        className={styles.resetButton}
+        className={`mff-btn mff-btn-small ${styles.resetButton}`}
         onClick={downloadFiles}
         disabled={!scriptPreview || !inputJsonPreview}
       >
@@ -626,16 +615,6 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     </form>
   );
 
-  if (!ProjectTask || !selection) {
-    return (
-      <>
-        <p className={styles.warning}>
-          This version of the app has no project tabs (it needs core v0.1.227 or later), so jobs can&apos;t be run.
-        </p>
-        {form}
-      </>
-    );
-  }
   return <ProjectTask selection={selection}>{form}</ProjectTask>;
 }
 

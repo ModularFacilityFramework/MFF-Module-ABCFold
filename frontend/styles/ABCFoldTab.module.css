@@ -1,40 +1,7 @@
-/* Colours come from core's theme variables (core >= 0.1.275), never hex.
-   This renders inside a registerDashboardTab tab, whose wrapper already gives
-   the 8 px page padding, so no outer padding of this module's own. The tab row
-   follows the ui guide's tab rules (13 px, active: 2 px brand underline). */
-
-.tabBar {
-  display: flex;
-  border-bottom: 1px solid var(--line);
-}
-
-.tabButton {
-  padding: 6px 14px;
-  cursor: pointer;
-  border: none;
-  background-color: transparent;
-  border-bottom: 2px solid transparent;
-  font-weight: normal;
-  font-size: 13px;
-  color: var(--ink);
-}
-
-.tabButton:hover {
-  background-color: var(--surface-hover);
-}
-
-.tabButtonActive {
-  background-color: var(--surface);
-  border-bottom: 2px solid var(--brand);
-  color: var(--brand);
-  font-weight: 600;
-}
+/* Only what core's shared styles (mff-*) cannot give. The tab bar is core's
+   mff-tabs. This renders inside a registerDashboardTab tab, whose wrapper
+   already gives the 8 px page padding. */
 
 .content {
   padding-top: 8px;
-}
-
-.loading {
-  text-align: center;
-  padding: 20px;
 }

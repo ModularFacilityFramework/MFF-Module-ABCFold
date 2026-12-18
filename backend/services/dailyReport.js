@@ -1,5 +1,4 @@
-// ABCFold's part of core's daily report (coreApi.registerDailyReport, core
-// v0.1.379): one sentence about the day that ended, the predictions that failed
+// ABCFold's part of core's daily report (coreApi.registerDailyReport): one sentence about the day that ended, the predictions that failed
 // in it, and a graph of predictions per day.
 //
 // Only what this module's own table holds is read: Slurm is not asked. A job's

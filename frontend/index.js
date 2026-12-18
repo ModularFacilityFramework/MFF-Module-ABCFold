@@ -23,7 +23,7 @@ export function register(coreApi) {
     label: manifest.label,
     component: () => <ABCFoldTab coreApi={coreApi} />,
     position: 20,
-    // Short text for the left menu (core >= 0.1.275; an older core ignores it).
+    // Short text for the left menu.
     icon: 'AF',
     sidebarEntry: true
   });

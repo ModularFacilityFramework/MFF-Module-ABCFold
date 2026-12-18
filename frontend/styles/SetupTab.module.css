@@ -1,19 +1,7 @@
-/* Matches core's Module UI Guide: palette, typography, spacing values
-   below are the same ones already in use across core's own pages, not
-   invented for this file. */
+/* Only what core's shared styles (mff-*) cannot give: this page's layout. */
 
 .form {
   width: 100%;
-}
-
-.submissionNote {
-  font-size: 14px;
-  color: var(--ink);
-  background-color: var(--surface-alt);
-  border: 1px solid var(--status-warn);
-  border-radius: 4px;
-  padding: 10px 15px;
-  margin: 0 0 20px;
 }
 
 .grid {
@@ -30,20 +18,6 @@
   gap: 4px;
 }
 
-.field input,
-.field select {
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font-size: 13px;
-}
-
-.field input:disabled {
-  background-color: var(--surface-alt);
-  color: var(--ink-muted);
-  cursor: default;
-}
-
 .sectionTitle {
   margin: 20px 0 8px;
   font-size: 14px;
@@ -54,12 +28,6 @@
 /* A heading that opens and closes its block. */
 .sectionToggle {
   cursor: pointer;
-}
-
-.hint {
-  font-size: 14px;
-  color: var(--ink-muted);
-  margin: 0 0 8px;
 }
 
 .scriptEditor {
@@ -83,50 +51,6 @@
   margin-top: 16px;
 }
 
-.checkboxField {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--ink);
-}
-
-.loading {
-  text-align: center;
-  padding: 20px;
-}
-
-.errorBanner {
-  text-align: center;
-  padding: 20px;
-  color: var(--danger);
-  background-color: var(--surface-alt);
-  border-radius: 4px;
-  margin: 10px 0;
-}
-
-.fieldError {
-  color: var(--danger);
-  font-size: 13px;
-}
-
-.success {
-  color: var(--status-ok);
-  font-size: 13px;
-}
-
 .saveButton {
   margin-top: 16px;
-  padding: 6px 14px;
-  background-color: var(--brand);
-  color: var(--on-chrome);
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.saveButton:disabled {
-  opacity: 0.6;
-  cursor: default;
 }

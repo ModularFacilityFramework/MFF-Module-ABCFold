@@ -12,8 +12,7 @@
 //   job, the job list, a status refresh) for a quick reaction, and the
 //   module's own timer (queueTicker.js) which acts for each user through
 //   core's callModuleAsUser - so the next job goes out when the running one
-//   ends whether or not any browser is open. Against a core without that
-//   (older than v0.1.193) only the requests advance it.
+//   ends whether or not any browser is open.
 // - Everything that changes a user's queue (sending, editing, cancelling)
 //   holds that user's lock (MariaDB GET_LOCK, named per database and owner),
 //   so two requests - or two backend processes - can never both send "the

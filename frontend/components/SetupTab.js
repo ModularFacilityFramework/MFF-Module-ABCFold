@@ -157,8 +157,8 @@ function SetupTab({ coreApi, readOnly }) {
       .finally(() => setFolderSaving(false));
   }
 
-  if (loading) return <div className={styles.loading}>Loading...</div>;
-  if (!form) return <div className={styles.errorBanner}>{error || 'Failed to load settings'}</div>;
+  if (loading) return <div className="mff-loading">Loading...</div>;
+  if (!form) return <div className="mff-error">{error || 'Failed to load settings'}</div>;
 
   const workspace = form.workspace || { active: false, path: null, reason: null };
   // 'no_slurm_access': this specific user isn't registered as a Slurm user
@@ -182,7 +182,7 @@ function SetupTab({ coreApi, readOnly }) {
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
-      <p className={styles.submissionNote}>
+      <p className="mff-warning">
         Partition/CPUs/memory/wall time below are this module&apos;s own resource request for an ABCFold
         job - real defaults, not something waiting on any external configuration. Partition is a dropdown
         of this cluster&apos;s actual GPU partitions when that data is available, defaulting to one that
@@ -192,18 +192,10 @@ function SetupTab({ coreApi, readOnly }) {
       </p>
 
       {form.slurmError && (
-        <p className={styles.errorBanner}>
+        <p className="mff-error">
           {slurmMessage}
           {' '}<HelpIcon module="abcfold" page="faq" anchor="cannot-run" label="Why can't I run a job?" />
           {slurmDetail && <><br /><code>{slurmDetail}</code></>}
-        </p>
-      )}
-
-      {!workspace.active && !form.projectStorage && (
-        <p className={styles.errorBanner}>
-          Your workspace storage isn&apos;t available ({workspace.reason || 'unknown reason'}) — you
-          can&apos;t create or submit ABCFold jobs until this is resolved. Contact an administrator.
-          {' '}<HelpIcon module="abcfold" page="faq" anchor="cannot-run" label="Why can't I run a job?" />
         </p>
       )}
 
@@ -211,7 +203,7 @@ function SetupTab({ coreApi, readOnly }) {
       <div className={styles.grid}>
         <label className={styles.field}>
           <span><HelpTip module="abcfold" tab="setup" tipKey="env_manager" anchor="setup">Environment manager</HelpTip></span>
-          <select value={form.env_manager} onChange={e => updateField('env_manager', e.target.value)}>
+          <select className="mff-input" value={form.env_manager} onChange={e => updateField('env_manager', e.target.value)}>
             <option value="micromamba">micromamba</option>
             <option value="conda">conda</option>
           </select>
@@ -219,7 +211,7 @@ function SetupTab({ coreApi, readOnly }) {
         {FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
             <span><HelpTip module="abcfold" tab="setup" tipKey={field.key} anchor="setup">{field.label}</HelpTip></span>
-            <input
+            <input className="mff-input"
               type={field.type}
               value={form[field.key] ?? ''}
               onChange={e => updateField(field.key, field.type === 'number' ? Number(e.target.value) : e.target.value)}
@@ -233,7 +225,7 @@ function SetupTab({ coreApi, readOnly }) {
         <label className={styles.field}>
           <span><HelpTip module="abcfold" tab="setup" tipKey="default_partition" anchor="setup">Partition</HelpTip></span>
           {form.partitions && form.partitions.length > 0 ? (
-            <select value={form.default_partition ?? ''} onChange={e => updateField('default_partition', e.target.value)}>
+            <select className="mff-input" value={form.default_partition ?? ''} onChange={e => updateField('default_partition', e.target.value)}>
               {form.partitions.map(p => (
                 <option key={p.name} value={p.name}>
                   {p.name}{p.gpusPerNode > 0 ? ` (${p.gpusPerNode} GPUs/node)` : ''}
@@ -241,7 +233,7 @@ function SetupTab({ coreApi, readOnly }) {
               ))}
             </select>
           ) : (
-            <input
+            <input className="mff-input"
               type="text"
               value={form.default_partition ?? ''}
               onChange={e => updateField('default_partition', e.target.value)}
@@ -252,7 +244,7 @@ function SetupTab({ coreApi, readOnly }) {
         {RESOURCE_FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
             <span><HelpTip module="abcfold" tab="setup" tipKey={field.key} anchor="setup">{field.label}</HelpTip></span>
-            <input
+            <input className="mff-input"
               type={field.type}
               value={form[field.key] ?? ''}
               onChange={e => updateField(field.key, field.type === 'number' ? Number(e.target.value) : e.target.value)}
@@ -263,7 +255,7 @@ function SetupTab({ coreApi, readOnly }) {
 
       <div className={styles.checkboxes}>
         {CHECKBOXES.map(cb => (
-          <label key={cb.key} className={styles.checkboxField}>
+          <label key={cb.key} className="mff-check">
             <input
               type="checkbox"
               checked={!!form[cb.key]}
@@ -278,15 +270,15 @@ function SetupTab({ coreApi, readOnly }) {
       <div className={styles.grid}>
         <label className={styles.field}>
           <span><HelpTip module="abcfold" tab="setup" tipKey="account" anchor="setup">Account</HelpTip></span>
-          <input type="text" value={form.account ?? ''} disabled />
+          <input className="mff-input" type="text" value={form.account ?? ''} disabled />
         </label>
         <label className={styles.field}>
           <span><HelpTip module="abcfold" tab="setup" tipKey="email" anchor="setup">Email</HelpTip></span>
-          <input type="text" value={form.email ?? ''} disabled placeholder="Not available yet" />
+          <input className="mff-input" type="text" value={form.email ?? ''} disabled placeholder="Not available yet" />
         </label>
         <label className={styles.field}>
           <span><HelpTip module="abcfold" tab="setup" tipKey="workspace_dir" anchor="setup">Workspace directory</HelpTip></span>
-          <input
+          <input className="mff-input"
             type="text"
             value={workspace.active ? workspace.path : ''}
             disabled
@@ -302,7 +294,7 @@ function SetupTab({ coreApi, readOnly }) {
             <>
               <label className={styles.field}>
                 <span><HelpTip module="abcfold" tab="setup" tipKey="model_params" anchor="site">AlphaFold 3 model parameters folder</HelpTip></span>
-                <input
+                <input className="mff-input"
                   type="text"
                   value={folderDraft !== null ? folderDraft : (form.modelParams.value || '')}
                   placeholder={form.modelParams.serverValue || '/full/path/to/the/folder'}
@@ -313,17 +305,17 @@ function SetupTab({ coreApi, readOnly }) {
                   }}
                 />
               </label>
-              <p className={styles.hint}>
+              <p className="mff-hint">
                 Used by every AlphaFold 3 job, for everyone. It must be a full path that every user can read. Leave it empty to
                 remove it: AlphaFold 3 jobs are then refused.
                 {form.modelParams.source === 'server' && ' Nothing is saved here, so the folder set on the server is used.'}
               </p>
-              {!form.modelParams.set && <p className={styles.fieldError}>No folder is set: AlphaFold 3 jobs are refused until one is saved here.</p>}
-              {form.modelParams.problem && <p className={styles.fieldError}>{form.modelParams.problem}</p>}
-              {folderMessage.text && <p className={folderMessage.ok ? styles.success : styles.fieldError}>{folderMessage.text}</p>}
+              {!form.modelParams.set && <p className="mff-danger-text">No folder is set: AlphaFold 3 jobs are refused until one is saved here.</p>}
+              {form.modelParams.problem && <p className="mff-danger-text">{form.modelParams.problem}</p>}
+              {folderMessage.text && <p className={folderMessage.ok ? 'mff-ok' : 'mff-danger-text'}>{folderMessage.text}</p>}
               <button
                 type="button"
-                className={styles.saveButton}
+                className={`mff-btn mff-btn-primary ${styles.saveButton}`}
                 disabled={folderSaving || readOnly || folderDraft === null}
                 onClick={() => saveFolder(folderDraft)}
               >
@@ -331,7 +323,7 @@ function SetupTab({ coreApi, readOnly }) {
               </button>
             </>
           ) : (
-            <p className={form.modelParams.set && !form.modelParams.problem ? styles.hint : styles.fieldError}>
+            <p className={form.modelParams.set && !form.modelParams.problem ? 'mff-hint' : 'mff-danger-text'}>
               {form.modelParams.problem
                 ? form.modelParams.problem
                 : form.modelParams.set
@@ -342,11 +334,11 @@ function SetupTab({ coreApi, readOnly }) {
         </>
       )}
 
-      {error && <p className={styles.fieldError}>{error}</p>}
-      {saved && <p className={styles.success}>Settings saved.</p>}
+      {error && <p className="mff-danger-text">{error}</p>}
+      {saved && <p className="mff-ok">Settings saved.</p>}
 
-      {readOnly && <p className={styles.hint}>You can only read this page: saving needs write access.</p>}
-      <button type="submit" className={styles.saveButton} disabled={saving || readOnly}>
+      {readOnly && <p className="mff-hint">You can only read this page: saving needs write access.</p>}
+      <button type="submit" className={`mff-btn mff-btn-primary ${styles.saveButton}`} disabled={saving || readOnly}>
         {saving ? 'Saving...' : 'Save settings'}
       </button>
 
@@ -358,7 +350,7 @@ function SetupTab({ coreApi, readOnly }) {
         >
           sbatch script preview
         </summary>
-        <p className={styles.hint}>
+        <p className="mff-hint">
           Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
           actual jobs created in the Run tab will differ based on what you enter there. It cannot be edited.
           {' '}<HelpIcon module="abcfold" page="setup" anchor="setup" label="sbatch script preview" />
