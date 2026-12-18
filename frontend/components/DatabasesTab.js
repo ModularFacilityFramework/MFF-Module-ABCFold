@@ -21,11 +21,18 @@ function History({ coreApi, jobs, names }) {
   const { SortHeader } = coreApi.ui;
   const dateTime = value => coreApi.dates.formatDateTime(momentOf(value));
   const name = job => names[job.databaseId] || job.databaseId;
-  const table = coreApi.useSortedRows(jobs, historyColumns(name), { rememberAs: 'abcfold.databases.history' });
+  // Core's search box: the history grows with every update and check.
+  const search = coreApi.useSearchedRows(jobs, {
+    rememberAs: 'abcfold.databases.history',
+    fields: [name, 'kind', 'startedBy', 'state', 'result']
+  });
+  const table = coreApi.useSortedRows(search.rows, historyColumns(name), { rememberAs: 'abcfold.databases.history' });
   const head = [['database', 'Database'], ['action', 'Action'], ['started', 'Started'], ['ended', 'Ended'],
     ['by', 'By'], ['state', 'State'], ['result', 'Result']];
   if (!jobs.length) return <p className="mff-muted">Nothing has been run yet.</p>;
   return (
+    <>
+    <coreApi.ui.SearchBox search={search} placeholder="Search the history" />
     <div className="mff-table-wrap">
       <table className="mff-table mff-table-compact">
         <thead><tr>{head.map(([column, label]) => <SortHeader key={column} table={table} column={column}>{label}</SortHeader>)}</tr></thead>
@@ -44,6 +51,7 @@ function History({ coreApi, jobs, names }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 

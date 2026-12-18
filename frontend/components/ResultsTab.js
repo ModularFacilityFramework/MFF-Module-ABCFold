@@ -134,6 +134,14 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   const [openSections, setOpenSections] = coreApi.usePageState('abcfold.results.open', NONE_OPEN, Array.isArray);
   const isOpen = key => openSections.includes(key);
   const toggleSection = key => setOpenSections(keys => (keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]));
+  // Core's search box over the job cards: filters as you type, kept per user.
+  const search = coreApi.useSearchedRows(jobs.filter(j => jobBelongsToTab(j, selection)), {
+    rememberAs: 'abcfold.results',
+    fields: [
+      'name', job => `J${job.job_number}`, 'owner_name', 'status',
+      job => projectLabel(job.project), job => modelNames(job.models_selected)
+    ]
+  });
   const reportOpen = isOpen('report');
   const stdoutOpen = isOpen('stdout');
   const stderrOpen = isOpen('stderr');
@@ -1147,16 +1155,19 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   if (loading) return <div className="mff-loading">Loading...</div>;
   if (error) return <div className="mff-error">{error}</div>;
 
-  const shownJobs = jobs.filter(j => jobBelongsToTab(j, selection));
+  const inProject = jobs.some(j => jobBelongsToTab(j, selection));
 
   return (
     <div>
-      {shownJobs.length === 0 ? (
+      {!inProject ? (
         <p className="mff-empty">{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs in this project.'}
           {' '}<HelpIcon module="abcfold" page="results" anchor="results" label="Jobs" /></p>
       ) : (
+        <>
+        <coreApi.ui.SearchBox search={search} placeholder="Search jobs" />
+        {search.rows.length === 0 && <p className="mff-empty">No job matches the search.</p>}
         <div className={styles.cardGrid}>
-          {shownJobs.map(job => (
+          {search.rows.map(job => (
             <div
               key={job.id}
               className={styles.card}
@@ -1182,6 +1193,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
             </div>
           ))}
         </div>
+        </>
       )}
       {detailLoading && <p className="mff-loading">Loading...</p>}
     </div>
