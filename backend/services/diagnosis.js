@@ -13,10 +13,6 @@ const LOG_LINES = 40;
 const LOG_CHARS = 6000;
 const SEQUENCE_CHARS = 20000;
 const SLURM_FIELDS = ['state', 'reason', 'exitCode', 'submittedAt', 'startedAt', 'endedAt', 'elapsed'];
-// Roles that may look at anybody's job (core's own names for them).
-const STAFF_ROLES = ['administrator', 'developer'];
-
-const isStaff = user => Array.isArray(user && user.roles) && user.roles.some(role => STAFF_ROLES.includes(role));
 
 function parseJson(text) {
   try {
@@ -133,4 +129,4 @@ async function diagnose(job, slurm) {
   };
 }
 
-module.exports = { diagnose, isStaff, commandOf };
+module.exports = { diagnose, commandOf };

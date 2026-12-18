@@ -55,6 +55,7 @@ async function setup() {
   ].map(j => ({ id: j.id, owner_id: 1, job_number: j.id, name: `job ${j.id}`, output_dir: j.folder }));
   const coreApi = {
     authenticateToken: (req, res, next) => { req.user = { id: 1 }; next(); },
+    isAdministrator: () => false,
     requirePage: () => (req, res, next) => next(),
     pool: {
       getConnection: async () => ({

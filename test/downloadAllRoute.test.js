@@ -45,6 +45,7 @@ async function setup() {
       req.user = user;
       next();
     },
+    isAdministrator: () => false,
     requirePage: page => (req, res, next) => (pagesDenied.has(page) ? res.status(403).json({ error: 'page' }) : next()),
     pool: {
       getConnection: async () => ({

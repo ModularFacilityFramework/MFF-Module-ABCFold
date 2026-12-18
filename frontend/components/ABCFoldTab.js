@@ -15,8 +15,6 @@
 // module.manifest.json. Admins set it in core's Access screen.
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { usePageState } from '../usePageState';
-import { Help } from '../help';
 import SetupTab from './SetupTab';
 import RunTab from './RunTab';
 import ResultsTab from './ResultsTab';
@@ -32,14 +30,15 @@ const TABS = [
 ];
 
 function ABCFoldTab({ coreApi }) {
+  const { HelpIcon } = coreApi.ui;
   // pages is null when nothing is restricted (every declared tab shows),
   // otherwise the page keys this user may see.
   const access = coreApi.useModuleAccess(manifest.id);
   const { loading, visible, pages } = access;
   // Which tab is open, remembered per user across leaving the page and reloads
-  // (see usePageState.js). A saved tab this user can no longer see falls back
+  // (core's usePageState). A saved tab this user can no longer see falls back
   // to the default below.
-  const [activeTab, setActiveTab] = usePageState(coreApi, 'tab', null, v => v === null || TABS.some(t => t.key === v));
+  const [activeTab, setActiveTab] = coreApi.usePageState('abcfold.tab', null, v => v === null || TABS.some(t => t.key === v));
   // Run tab prefill, and which job (if any) it's editing in place - see
   // ResultsTab.js's Resubmit/Clone actions and RunTab.js's own prefill/
   // editingJobId props. null editingJobId with a non-null prefill is
@@ -57,7 +56,7 @@ function ABCFoldTab({ coreApi }) {
   // Which job the Run tab is re-running in place. Remembered with the Run
   // tab's own saved draft: after a reload the form is still that edit, not a
   // new job (the fields themselves are the Run tab's saved draft).
-  const [editingJobId, setEditingJobId] = usePageState(coreApi, 'run.editingJobId', null, v => v === null || Number.isFinite(Number(v)));
+  const [editingJobId, setEditingJobId] = coreApi.usePageState('abcfold.run.editingJobId', null, v => v === null || Number.isFinite(Number(v)));
 
   // A link to one job (the daily report's): ?job=<id>. It is taken out of the
   // address once read, so a reload does not jump back to that job.
@@ -187,7 +186,7 @@ function ABCFoldTab({ coreApi }) {
             {tab.label}
           </button>
         ))}
-        <Help coreApi={coreApi} page="abcfold" anchor="project" label="ABCFold and projects" />
+        <HelpIcon module="abcfold" page="abcfold" anchor="project" label="ABCFold and projects" />
       </div>
 
       <div className={styles.content}>

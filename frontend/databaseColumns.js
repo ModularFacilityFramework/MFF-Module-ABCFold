@@ -1,7 +1,7 @@
 // The sortable columns of the Genetic databases tab. Every date column hands
 // core's sorter the raw moment (sortableDate: epoch milliseconds or ISO text)
 // with type 'date': never the dd/MM/yyyy text on screen.
-import { sortableDate } from './dates';
+import { sortableDate } from './slurmTimes';
 import { STATUS, JOB_STATE } from './databaseText';
 
 export const DATABASE_COLUMNS = {

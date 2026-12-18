@@ -162,6 +162,7 @@ async function startBackend(slurm, { background = true } = {}) {
       req.user = { id: Number(m[1]), username: `user${m[1]}`, roles: Number(m[1]) === 9 ? ['administrator'] : [] };
       next();
     },
+    isAdministrator: user => user.roles.includes('administrator'),
     requirePage: () => (req, res, next) => next(),
     pool,
     listUsers: async () => [

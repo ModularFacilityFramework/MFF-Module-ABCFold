@@ -17,7 +17,7 @@ const fields = require('../services/jobFields');
 const { jobMsaConfig, readReport, cleanReport } = require('../services/msaLibrary');
 const { adaptReportPage, LARGEST_ADAPTED_PAGE } = require('../services/reportPages');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
-const { diagnose, isStaff } = require('../services/diagnosis');
+const { diagnose } = require('../services/diagnosis');
 const siteSettings = require('../services/siteSettings');
 const { pipeline } = require('stream/promises');
 const { TERMINAL_STATES, QUEUED } = require('../services/jobStates');
@@ -254,8 +254,8 @@ function normalizeSettings(body) {
 
 // The model parameters folder as the Setup page gets it. The folder itself is
 // shown only to those who may change it; everyone else learns whether it is set.
-async function describeModelParams(found, user) {
-  const canEdit = isStaff(user);
+async function describeModelParams(coreApi, found, user) {
+  const canEdit = coreApi.isAdministrator(user);
   return {
     problem: (await siteSettings.checkModelFolder(found.value)).problem,
     set: found.value !== '',
@@ -311,7 +311,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
     ...settings, account, email,
     slurmError, slurmErrorStatus, slurmErrorMessage,
     workspace, projectStorage, partitions, sbatchPreview,
-    modelParams: await describeModelParams(modelParams, req.user)
+    modelParams: await describeModelParams(coreApi, modelParams, req.user)
   };
 }
 
@@ -511,7 +511,7 @@ async function whyCannotSee(coreApi, req, job) {
 // into the template, stay their owner's.
 async function whyCannotRead(coreApi, req, job) {
   if (!job) return { status: 404, body: { error: 'Job not found' } };
-  if (isStaff(req.user)) return null;
+  if (coreApi.isAdministrator(req.user)) return null;
   if (job.owner_id !== req.user.id && (!job.project_id || job.in_template)) {
     return { status: 404, body: { error: 'Job not found' } };
   }
@@ -545,15 +545,15 @@ async function ownerNames(coreApi) {
 // archived. Returns { projectId } or { status, body }.
 // Whose job this request may change: its owner's own, or anyone's for an
 // administrator or developer. null = no such job for this person.
-async function actableOwner(conn, req) {
+async function actableOwner(coreApi, conn, req) {
   const rows = await conn.query('SELECT owner_id FROM abcfold_jobs WHERE id = ?', [req.params.id]);
   if (rows.length === 0) return null;
-  return rows[0].owner_id === req.user.id || isStaff(req.user) ? rows[0].owner_id : null;
+  return rows[0].owner_id === req.user.id || coreApi.isAdministrator(req.user) ? rows[0].owner_id : null;
 }
 
 // Whose job it is: told to staff, and to anyone reading somebody else's.
 async function markOwner(coreApi, req, job) {
-  if (job && (isStaff(req.user) || job.owner_id !== req.user.id)) {
+  if (job && (coreApi.isAdministrator(req.user) || job.owner_id !== req.user.id)) {
     job.owner_name = (await ownerNames(coreApi)).get(job.owner_id) || null;
     job.mine = job.owner_id === req.user.id;
   }
@@ -648,7 +648,7 @@ module.exports = function buildRouter(coreApi) {
   // PUT /api/abcfold/site-settings - the settings of the whole site; only
   // administrators and developers. { modelParams: "<folder>" } ("" clears it).
   router.put('/site-settings', coreApi.authenticateToken, coreApi.requirePage('setup'), async (req, res) => {
-    if (!isStaff(req.user)) return res.status(403).json({ error: 'Only administrators and developers can change this.' });
+    if (!coreApi.isAdministrator(req.user)) return res.status(403).json({ error: 'Only administrators and developers can change this.' });
     let folder;
     try {
       folder = siteSettings.checkModelParams((req.body || {}).modelParams);
@@ -658,7 +658,7 @@ module.exports = function buildRouter(coreApi) {
     }
     try {
       await siteSettings.saveModelParams(coreApi.pool, folder, req.user.id);
-      res.json({ modelParams: await describeModelParams(await siteSettings.modelParams(coreApi, coreApi.pool), req.user) });
+      res.json({ modelParams: await describeModelParams(coreApi, await siteSettings.modelParams(coreApi, coreApi.pool), req.user) });
     } catch (err) {
       res.status(500).json({ error: 'Failed to save the site setting', message: err.message });
     }
@@ -686,7 +686,7 @@ module.exports = function buildRouter(coreApi) {
   router.get('/jobs', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const staff = isStaff(req.user);
+      const staff = coreApi.isAdministrator(req.user);
       const columns = 'id, owner_id, job_number, name, run_name, status, slurm_job_id, models_selected, homo_copies, failure_reason, exit_code, queued_at, created_at, project_id, in_template, run_params';
       const rows = await conn.query(`SELECT ${columns} FROM abcfold_jobs ORDER BY created_at DESC`);
       const store = createStore(conn);
@@ -862,7 +862,7 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/:id/submit', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const ownerId = await actableOwner(conn, req);
+      const ownerId = await actableOwner(coreApi, conn, req);
       if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
       const own = ownerId === req.user.id;
       const changed = await withOwnerLock(createStore(conn), ownerId, 10, async () => {
@@ -944,7 +944,7 @@ module.exports = function buildRouter(coreApi) {
   router.post('/jobs/:id/cancel', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const ownerId = await actableOwner(conn, req);
+      const ownerId = await actableOwner(coreApi, conn, req);
       if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
       const cancelled = await withOwnerLock(createStore(conn), ownerId, 10, async () => {
         const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
@@ -980,7 +980,7 @@ module.exports = function buildRouter(coreApi) {
   router.delete('/jobs/:id', coreApi.authenticateToken, coreApi.requirePage('results'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
-      const ownerId = await actableOwner(conn, req);
+      const ownerId = await actableOwner(coreApi, conn, req);
       if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
       // under the owner's queue lock: a queued job cannot be sent while it is removed
       const removed = await withOwnerLock(createStore(conn), ownerId, 10, async () => {

@@ -2,8 +2,6 @@
 // (GET/PUT /abcfold/settings). Only ever touches core through the coreApi
 // prop - see docs/MFF-Core_module-core-api.md for the contract.
 import React, { useEffect, useRef, useState } from 'react';
-import { usePageState } from '../usePageState';
-import { Help, Tip } from '../help';
 import styles from '../styles/SetupTab.module.css';
 
 const FIELDS = [
@@ -31,7 +29,7 @@ const CHECKBOXES = [
 ];
 
 // The settings a person can change here. Unsaved edits to them are kept as a
-// draft (see usePageState.js) so leaving the tab, reloading or logging out does
+// draft (core's usePageState) so leaving the tab, reloading or logging out does
 // not throw them away; Save clears it.
 const EDITABLE_FIELDS = [
   'env_manager', 'env_name', 'slurm_mail_type', 'default_partition', 'default_cpus_per_task',
@@ -39,6 +37,7 @@ const EDITABLE_FIELDS = [
 ];
 
 function SetupTab({ coreApi, readOnly }) {
+  const { HelpIcon, HelpTip } = coreApi.ui;
   const { api } = coreApi;
   const [form, setForm] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -46,16 +45,15 @@ function SetupTab({ coreApi, readOnly }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   // The script preview starts closed; whether it is open is remembered.
-  const [scriptOpen, setScriptOpen] = usePageState(coreApi, 'setup.scriptOpen', false, v => typeof v === 'boolean');
-  const [savedDraft, setSavedDraft] = usePageState(
-    coreApi, 'setup.draft', null,
+  const [scriptOpen, setScriptOpen] = coreApi.usePageState('abcfold.setup.scriptOpen', false, v => typeof v === 'boolean');
+  const [savedDraft, setSavedDraft] = coreApi.usePageState('abcfold.setup.draft', null,
     v => v === null || (typeof v === 'object' && v !== null && typeof v.fields === 'object' && v.fields !== null)
   );
   // True once the person has changed something that is not saved yet.
   const dirtyRef = useRef(false);
   // The site's model parameters folder (administrators and developers): an
   // unsaved edit is kept as a draft, like the form above.
-  const [folderDraft, setFolderDraft] = usePageState(coreApi, 'setup.modelParamsDraft', null, v => v === null || typeof v === 'string');
+  const [folderDraft, setFolderDraft] = coreApi.usePageState('abcfold.setup.modelParamsDraft', null, v => v === null || typeof v === 'string');
   const [folderSaving, setFolderSaving] = useState(false);
   const [folderMessage, setFolderMessage] = useState({ text: '', ok: false });
 
@@ -196,7 +194,7 @@ function SetupTab({ coreApi, readOnly }) {
       {form.slurmError && (
         <p className={styles.errorBanner}>
           {slurmMessage}
-          {' '}<Help coreApi={coreApi} page="faq" anchor="cannot-run" label="Why can't I run a job?" />
+          {' '}<HelpIcon module="abcfold" page="faq" anchor="cannot-run" label="Why can't I run a job?" />
           {slurmDetail && <><br /><code>{slurmDetail}</code></>}
         </p>
       )}
@@ -205,14 +203,14 @@ function SetupTab({ coreApi, readOnly }) {
         <p className={styles.errorBanner}>
           Your workspace storage isn&apos;t available ({workspace.reason || 'unknown reason'}) — you
           can&apos;t create or submit ABCFold jobs until this is resolved. Contact an administrator.
-          {' '}<Help coreApi={coreApi} page="faq" anchor="cannot-run" label="Why can't I run a job?" />
+          {' '}<HelpIcon module="abcfold" page="faq" anchor="cannot-run" label="Why can't I run a job?" />
         </p>
       )}
 
-      <h4 className={styles.sectionTitle}>Environment <Help coreApi={coreApi} page="setup" anchor="setup" label="Setup" /></h4>
+      <h4 className={styles.sectionTitle}>Environment <HelpIcon module="abcfold" page="setup" anchor="setup" label="Setup" /></h4>
       <div className={styles.grid}>
         <label className={styles.field}>
-          <span><Tip coreApi={coreApi} tab="setup" tipKey="env_manager" anchor="setup">Environment manager</Tip></span>
+          <span><HelpTip module="abcfold" tab="setup" tipKey="env_manager" anchor="setup">Environment manager</HelpTip></span>
           <select value={form.env_manager} onChange={e => updateField('env_manager', e.target.value)}>
             <option value="micromamba">micromamba</option>
             <option value="conda">conda</option>
@@ -220,7 +218,7 @@ function SetupTab({ coreApi, readOnly }) {
         </label>
         {FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
-            <span><Tip coreApi={coreApi} tab="setup" tipKey={field.key} anchor="setup">{field.label}</Tip></span>
+            <span><HelpTip module="abcfold" tab="setup" tipKey={field.key} anchor="setup">{field.label}</HelpTip></span>
             <input
               type={field.type}
               value={form[field.key] ?? ''}
@@ -233,7 +231,7 @@ function SetupTab({ coreApi, readOnly }) {
       <h4 className={styles.sectionTitle}>Resource request</h4>
       <div className={styles.grid}>
         <label className={styles.field}>
-          <span><Tip coreApi={coreApi} tab="setup" tipKey="default_partition" anchor="setup">Partition</Tip></span>
+          <span><HelpTip module="abcfold" tab="setup" tipKey="default_partition" anchor="setup">Partition</HelpTip></span>
           {form.partitions && form.partitions.length > 0 ? (
             <select value={form.default_partition ?? ''} onChange={e => updateField('default_partition', e.target.value)}>
               {form.partitions.map(p => (
@@ -253,7 +251,7 @@ function SetupTab({ coreApi, readOnly }) {
         </label>
         {RESOURCE_FIELDS.map(field => (
           <label key={field.key} className={styles.field}>
-            <span><Tip coreApi={coreApi} tab="setup" tipKey={field.key} anchor="setup">{field.label}</Tip></span>
+            <span><HelpTip module="abcfold" tab="setup" tipKey={field.key} anchor="setup">{field.label}</HelpTip></span>
             <input
               type={field.type}
               value={form[field.key] ?? ''}
@@ -271,7 +269,7 @@ function SetupTab({ coreApi, readOnly }) {
               checked={!!form[cb.key]}
               onChange={e => updateField(cb.key, e.target.checked)}
             />
-            <span><Tip coreApi={coreApi} tab="setup" tipKey={cb.key} anchor="setup">{cb.label}</Tip></span>
+            <span><HelpTip module="abcfold" tab="setup" tipKey={cb.key} anchor="setup">{cb.label}</HelpTip></span>
           </label>
         ))}
       </div>
@@ -279,15 +277,15 @@ function SetupTab({ coreApi, readOnly }) {
       <h4 className={styles.sectionTitle}>From your core account</h4>
       <div className={styles.grid}>
         <label className={styles.field}>
-          <span><Tip coreApi={coreApi} tab="setup" tipKey="account" anchor="setup">Account</Tip></span>
+          <span><HelpTip module="abcfold" tab="setup" tipKey="account" anchor="setup">Account</HelpTip></span>
           <input type="text" value={form.account ?? ''} disabled />
         </label>
         <label className={styles.field}>
-          <span><Tip coreApi={coreApi} tab="setup" tipKey="email" anchor="setup">Email</Tip></span>
+          <span><HelpTip module="abcfold" tab="setup" tipKey="email" anchor="setup">Email</HelpTip></span>
           <input type="text" value={form.email ?? ''} disabled placeholder="Not available yet" />
         </label>
         <label className={styles.field}>
-          <span><Tip coreApi={coreApi} tab="setup" tipKey="workspace_dir" anchor="setup">Workspace directory</Tip></span>
+          <span><HelpTip module="abcfold" tab="setup" tipKey="workspace_dir" anchor="setup">Workspace directory</HelpTip></span>
           <input
             type="text"
             value={workspace.active ? workspace.path : ''}
@@ -303,7 +301,7 @@ function SetupTab({ coreApi, readOnly }) {
           {form.modelParams.canEdit ? (
             <>
               <label className={styles.field}>
-                <span><Tip coreApi={coreApi} tab="setup" tipKey="model_params" anchor="site">AlphaFold 3 model parameters folder</Tip></span>
+                <span><HelpTip module="abcfold" tab="setup" tipKey="model_params" anchor="site">AlphaFold 3 model parameters folder</HelpTip></span>
                 <input
                   type="text"
                   value={folderDraft !== null ? folderDraft : (form.modelParams.value || '')}
@@ -363,7 +361,7 @@ function SetupTab({ coreApi, readOnly }) {
         <p className={styles.hint}>
           Generated from these settings using a placeholder job (single protein sequence, AlphaFold3) -
           actual jobs created in the Run tab will differ based on what you enter there. It cannot be edited.
-          {' '}<Help coreApi={coreApi} page="setup" anchor="setup" label="sbatch script preview" />
+          {' '}<HelpIcon module="abcfold" page="setup" anchor="setup" label="sbatch script preview" />
         </p>
         <textarea
           className={styles.scriptEditor}

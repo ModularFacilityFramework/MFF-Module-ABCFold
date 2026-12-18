@@ -13,7 +13,7 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', 'frontend', file
 const plain = src => src.replace(/^import .*$/gm, '').replace(/^export /gm, '');
 const sandbox = { module: { exports: {} } };
 vm.runInNewContext(
-  `${plain(read('dates.js'))}\n${plain(read('databaseText.js'))}\n${plain(read('databaseColumns.js'))}\nmodule.exports = { DATABASE_COLUMNS, historyColumns };`,
+  `${plain(read('slurmTimes.js'))}\n${plain(read('databaseText.js'))}\n${plain(read('databaseColumns.js'))}\nmodule.exports = { DATABASE_COLUMNS, historyColumns };`,
   sandbox
 );
 const { DATABASE_COLUMNS, historyColumns } = sandbox.module.exports;

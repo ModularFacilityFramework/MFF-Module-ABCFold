@@ -20,13 +20,10 @@
 // which wipes it clean first), Clone always creates a brand new one
 // (ordinary POST /jobs) - see onEditJob/onCloneJob below.
 import React, { useEffect, useRef, useState } from 'react';
-import { usePageState } from '../usePageState';
 import { jobBelongsToTab, viewAfterSubmit } from '../projectView';
-import { formatDateTime } from '../dates';
+import { momentOf } from '../slurmTimes';
 import { modelNames } from '../models';
-import LogViewer from './LogViewer';
 import MsaSources from './MsaSources';
-import { Help, Tip } from '../help';
 import styles from '../styles/ResultsTab.module.css';
 
 // Chip color by status intent, per core's Module UI Guide (green/red/info/
@@ -122,19 +119,19 @@ function projectLabel(project) {
 }
 
 function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, canSend, canDelete, submitted, onSubmittedShown, linked, onLinkedShown }) {
+  const { HelpIcon, HelpTip } = coreApi.ui;
   const { api } = coreApi;
   // Administrators and developers see and may change every user's jobs (the
   // server decides; this is only for the wording).
   const auth = coreApi.useAuth ? coreApi.useAuth() : null;
-  const staff = Boolean(auth && auth.userData && coreApi.useRoles
-    && coreApi.useRoles(auth.userData).hasAnyRole(['administrator', 'developer']));
+  const staff = coreApi.useRoles(auth && auth.userData).isAdministrator;
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedJob, setSelectedJob] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  // The open sections, the same for every job (see usePageState.js).
-  const [openSections, setOpenSections] = usePageState(coreApi, 'results.open', NONE_OPEN, Array.isArray);
+  // The open sections, the same for every job (core's usePageState).
+  const [openSections, setOpenSections] = coreApi.usePageState('abcfold.results.open', NONE_OPEN, Array.isArray);
   const isOpen = key => openSections.includes(key);
   const toggleSection = key => setOpenSections(keys => (keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]));
   const reportOpen = isOpen('report');
@@ -145,8 +142,8 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   // { jobId } or null for the list. Each project tab keeps its own: this
   // component is remounted per project.
   const tabProjectId = (selection && selection.projectId) || 0;
-  const [savedView, setSavedView] = usePageState(
-    coreApi, `results.view.p${tabProjectId}`, null,
+  const [savedView, setSavedView] = coreApi.usePageState(
+    `abcfold.results.view.p${tabProjectId}`, null,
     v => v === null || (typeof v === 'object' && v !== null && v.jobId !== undefined && v.jobId !== null)
   );
   // False until the saved view has been put back (or found to be gone), so
@@ -804,9 +801,9 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
   }
 
   // One status-grid row for a Slurm timestamp, or nothing when there's no
-  // usable value (see dates.js).
+  // usable value (see slurmTimes.js).
   function timeRow(label, value) {
-    const text = formatDateTime(coreApi, value);
+    const text = coreApi.dates.formatDateTime(momentOf(value));
     return text ? <><dt>{label}</dt><dd>{text}</dd></> : null;
   }
 
@@ -829,7 +826,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         {errorMsg && <p className={styles.fieldError}>{errorMsg}</p>}
         {text === null
           ? (isLoading ? <p className={styles.loading}>Loading...</p> : null)
-          : (text === '' ? <p className={styles.empty}>{emptyMsg}</p> : <LogViewer text={text} />)}
+          : (text === '' ? <p className={styles.empty}>{emptyMsg}</p> : <coreApi.ui.LogViewer text={text} maxLines={5000} />)}
       </>
     );
   }
@@ -963,12 +960,12 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     return (
       <div className={styles.detail}>
         <button type="button" className={styles.backButton} onClick={() => { selectedIdRef.current = null; setSelectedJob(null); }}>&larr; Back to list</button>
-        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <Help coreApi={coreApi} page="results" anchor="results" label="Jobs" /></h4>
+        <h4>{`J${selectedJob.job_number} — ${selectedJob.name}`} <HelpIcon module="abcfold" page="results" anchor="results" label="Jobs" /></h4>
         {selectedJob.owner_name && <p className={styles.hint}>Owner: {selectedJob.owner_name}</p>}
         {statusBadge(selectedJob.status, selectedJob.queue_position)}
-        <Tip coreApi={coreApi} tab="results" tipKey="status" anchor="results" />
+        <HelpTip module="abcfold" tab="results" tipKey="status" anchor="results" />
         <p className={styles.hint}>
-          <Tip coreApi={coreApi} tab="results" tipKey="project">Project</Tip>: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}
+          <HelpTip module="abcfold" tab="results" tipKey="project">Project</HelpTip>: {projectLabel((jobs.find(j => j.id === selectedJob.id) || {}).project)}
         </p>
         {copiesLabel(selectedJob) && <p className={styles.hint}>{copiesLabel(selectedJob)}</p>}
         {selectedJob.run_name && selectedJob.run_name !== selectedJob.name && (
@@ -981,13 +978,13 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         {isQueued && (
           <div className={styles.queueBox}>
             <strong>
-              <Tip coreApi={coreApi} tab="results" tipKey="queue_position" anchor="queue">
+              <HelpTip module="abcfold" tab="results" tipKey="queue_position" anchor="queue">
                 Queued{selectedJob.queue_position
                   ? ` — place ${selectedJob.queue_position} in ${selectedJob.mine === false ? 'its owner\'s' : 'your'} queue`
                   : ''}
-              </Tip>
+              </HelpTip>
             </strong>
-            {' '}<Help coreApi={coreApi} page="results" anchor="queue" label="Waiting jobs" />
+            {' '}<HelpIcon module="abcfold" page="results" anchor="queue" label="Waiting jobs" />
             {!changeable ? (
               <p className={styles.hint}>It is sent automatically when its owner&apos;s turn comes.</p>
             ) : (
@@ -1031,7 +1028,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
             {failureText && (
               <div className={styles.failureBox}>
                 <strong>{!sent && selectedJob.status === 'CANCELLED' ? 'Cancelled' : 'Why it failed'}</strong>
-                {' '}<Help coreApi={coreApi} page="faq" anchor="failed" label="My job failed" />
+                {' '}<HelpIcon module="abcfold" page="faq" anchor="failed" label="My job failed" />
                 {failureExitCode !== null && failureExitCode !== undefined && failureExitCode !== '' && (
                   <span> — Slurm exit code {String(failureExitCode)}</span>
                 )}
@@ -1073,7 +1070,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         )}
 
         <div className={styles.actionRow}>
-          <Help coreApi={coreApi} page="results" anchor="again" label="Running a job again" />
+          <HelpIcon module="abcfold" page="results" anchor="again" label="Running a job again" />
           {isQueued && (
             <>
               {mayEdit && (
@@ -1141,7 +1138,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         {deleteError && <p className={styles.fieldError}>{deleteError}</p>}
         {cancelError && <p className={styles.fieldError}>{cancelError}</p>}
 
-        <Help coreApi={coreApi} page="results" anchor="job-tabs" label="Looking inside a job" />
+        <HelpIcon module="abcfold" page="results" anchor="job-tabs" label="Looking inside a job" />
         {SECTIONS.map(item => section(item, isOpen(item.key) && sectionBody(item.key)))}
       </div>
     );
@@ -1156,7 +1153,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     <div className={styles.list}>
       {shownJobs.length === 0 ? (
         <p className={styles.empty}>{!selection || !selection.projectId ? 'No jobs yet — create one in the Run tab.' : 'No jobs in this project.'}
-          {' '}<Help coreApi={coreApi} page="results" anchor="results" label="Jobs" /></p>
+          {' '}<HelpIcon module="abcfold" page="results" anchor="results" label="Jobs" /></p>
       ) : (
         <div className={styles.cardGrid}>
           {shownJobs.map(job => (
@@ -1179,7 +1176,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
               <div className={styles.cardMeta}>{projectLabel(job.project)}</div>
               <div className={styles.cardMeta}>{modelNames(job.models_selected)}</div>
               {copiesLabel(job) && <div className={styles.cardMeta}>{copiesLabel(job)}</div>}
-              <div className={styles.cardMeta}>{formatDateTime(coreApi, job.created_at)}</div>
+              <div className={styles.cardMeta}>{coreApi.dates.formatDateTime(momentOf(job.created_at))}</div>
               {cardError && cardError.id === job.id && <div className={styles.cardFailure} role="alert">{cardError.text}</div>}
               {cardActions(job)}
             </div>

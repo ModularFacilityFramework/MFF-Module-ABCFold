@@ -201,6 +201,7 @@ test('GET /jobs/:id/scores: a job with no project is its owner\'s only; empty wh
   const app = express();
   app.use(buildRouter({
     authenticateToken: (req, res, next) => { req.user = { id: Number(req.headers['x-user']) }; next(); },
+    isAdministrator: () => false,
     requirePage: () => (req, res, next) => next(),
     pool: {
       getConnection: async () => ({

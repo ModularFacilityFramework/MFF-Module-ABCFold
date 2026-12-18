@@ -5,8 +5,6 @@
 // it.
 import React, { useEffect, useRef, useState } from 'react';
 import styles from '../styles/RunTab.module.css';
-import { usePageState } from '../usePageState';
-import { Help, Tip } from '../help';
 import { MAX_COPIES, COPIES_MESSAGE, copiesNumber } from '../copies';
 import { MODEL_LABELS } from '../models';
 
@@ -24,7 +22,7 @@ function newLigandEntry() {
   return { key: nextEntryKey++, type: 'ligand', id: '', smiles: '', ccd: '' };
 }
 
-// Everything typed into this form is kept as a saved draft (see usePageState.js):
+// Everything typed into this form is kept as a saved draft (core's usePageState):
 // leaving the tab, reloading the browser or logging out must not cost anyone a
 // half-filled form. Starts as a fresh form, and goes back to one once the job
 // has been created. The sbatch script / input JSON previews are saved too
@@ -67,14 +65,15 @@ function usableDraft(draft) {
 }
 
 function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingGone, prefill, prefillStatus, editingJobId, readOnly }) {
+  const { HelpIcon, HelpTip } = coreApi.ui;
   const { api } = coreApi;
   // The form fields are one saved draft. The generated script and input JSON
   // are saved separately: each saved value has a size limit, and a long
   // sequence list must not push the form itself over it.
-  const [savedDraft, setDraft, { restored }] = usePageState(coreApi, 'run.draft', null, v => v === null || usableDraft(v));
-  const [savedScript, setScript] = usePageState(coreApi, 'run.script', null, v => v === null || typeof v === 'object');
+  const [savedDraft, setDraft] = coreApi.usePageState('abcfold.run.draft', null, v => v === null || usableDraft(v));
+  const [savedScript, setScript] = coreApi.usePageState('abcfold.run.script', null, v => v === null || typeof v === 'object');
   // The script block starts closed; whether it is open is remembered.
-  const [scriptOpen, setScriptOpen] = usePageState(coreApi, 'run.scriptOpen', false, v => typeof v === 'boolean');
+  const [scriptOpen, setScriptOpen] = coreApi.usePageState('abcfold.run.scriptOpen', false, v => typeof v === 'boolean');
   // One fresh form per mount (new entry keys must not change on every render).
   const freshRef = useRef(null);
   if (freshRef.current === null) freshRef.current = freshDraft();
@@ -84,7 +83,10 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     ...pickFields({}, SCRIPT_FIELDS),
     ...(savedScript && typeof savedScript === 'object' ? savedScript : {})
   };
-  const restoredDraft = restored && usableDraft(savedDraft);
+  // Whether the draft came from an earlier visit is settled on the first render only.
+  const restoredRef = useRef(null);
+  if (restoredRef.current === null) restoredRef.current = savedDraft !== null;
+  const restoredDraft = restoredRef.current && usableDraft(savedDraft);
   // Entry keys must stay unique after a restore.
   draft.entries.forEach(e => { if (e.key >= nextEntryKey) nextEntryKey = e.key + 1; });
   // [value, setter] for one field of the draft; the setter takes a value or
@@ -411,7 +413,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         </p>
       )}
       {settingsWarning && (
-        <p className={styles.warning}>{settingsWarning} <Help coreApi={coreApi} page="faq" anchor="cannot-run" label="Why can't I run a job?" /></p>
+        <p className={styles.warning}>{settingsWarning} <HelpIcon module="abcfold" page="faq" anchor="cannot-run" label="Why can't I run a job?" /></p>
       )}
       <p className={styles.hint}>
         Partition is picked automatically from this cluster&apos;s real GPU partitions (see the Setup tab);
@@ -421,12 +423,12 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       </p>
 
       <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="run" tipKey="job_name" anchor="run">Job name</Tip></span>
+        <span><HelpTip module="abcfold" tab="run" tipKey="job_name" anchor="run">Job name</HelpTip></span>
         <input type="text" value={jobName} onChange={e => setJobName(e.target.value)} />
       </label>
 
       <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="run" tipKey="gpu_count" anchor="run">GPU count</Tip></span>
+        <span><HelpTip module="abcfold" tab="run" tipKey="gpu_count" anchor="run">GPU count</HelpTip></span>
         <input
           type="number"
           min="1"
@@ -435,9 +437,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         />
       </label>
 
-      <h4 className={styles.sectionTitle}>Sequences <Help coreApi={coreApi} page="run" anchor="run" label="Sequences" /></h4>
+      <h4 className={styles.sectionTitle}>Sequences <HelpIcon module="abcfold" page="run" anchor="run" label="Sequences" /></h4>
       <p className={styles.hint}>
-        <Tip coreApi={coreApi} tab="run" tipKey="entry_id" anchor="run">Name (optional)</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="sequence" anchor="run">Protein sequence</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="smiles" anchor="run">SMILES</Tip> · <Tip coreApi={coreApi} tab="run" tipKey="ccd" anchor="run">CCD code</Tip>
+        <HelpTip module="abcfold" tab="run" tipKey="entry_id" anchor="run">Name (optional)</HelpTip> · <HelpTip module="abcfold" tab="run" tipKey="sequence" anchor="run">Protein sequence</HelpTip> · <HelpTip module="abcfold" tab="run" tipKey="smiles" anchor="run">SMILES</HelpTip> · <HelpTip module="abcfold" tab="run" tipKey="ccd" anchor="run">CCD code</HelpTip>
       </p>
       {entries.map(entry => (
         <div key={entry.key} className={styles.entryRow}>
@@ -480,7 +482,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           )}
           {entry.type === 'protein' && entry !== firstProteinEntry && (
             <label className={styles.copiesLabel}>
-              <Tip coreApi={coreApi} tab="run" tipKey="copies" anchor="homo-oligomer">Copies</Tip>
+              <HelpTip module="abcfold" tab="run" tipKey="copies" anchor="homo-oligomer">Copies</HelpTip>
               <input
                 className={styles.copiesInput}
                 type="number"
@@ -519,8 +521,8 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
           onChange={e => setCopies(e.target.value)}
         />
         <span className={styles.copiesLabel}>
-          <Tip coreApi={coreApi} tab="run" tipKey="copies" anchor="homo-oligomer">{copiesValue === 1 ? `copy of ${firstProteinId}` : `copies of ${firstProteinId}`}</Tip>
-          {' '}<Help coreApi={coreApi} page="run" anchor="homo-oligomer" label="Homo-oligomers" />
+          <HelpTip module="abcfold" tab="run" tipKey="copies" anchor="homo-oligomer">{copiesValue === 1 ? `copy of ${firstProteinId}` : `copies of ${firstProteinId}`}</HelpTip>
+          {' '}<HelpIcon module="abcfold" page="run" anchor="homo-oligomer" label="Homo-oligomers" />
         </span>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newProteinEntry()])}>+ Protein</button>
         <button type="button" className={styles.addButton} onClick={() => setEntries(list => [...list, newLigandEntry()])}>+ Ligand</button>
@@ -534,11 +536,11 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         </p>
       )}
       <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="run" tipKey="model_seeds" anchor="run">Model seeds (comma-separated)</Tip></span>
+        <span><HelpTip module="abcfold" tab="run" tipKey="model_seeds" anchor="run">Model seeds (comma-separated)</HelpTip></span>
         <input type="text" value={modelSeeds} onChange={e => setModelSeeds(e.target.value)} />
       </label>
 
-      <h4 className={styles.sectionTitle}><Tip coreApi={coreApi} tab="run" tipKey="models" anchor="run">Models (at least one required)</Tip></h4>
+      <h4 className={styles.sectionTitle}><HelpTip module="abcfold" tab="run" tipKey="models" anchor="run">Models (at least one required)</HelpTip></h4>
       <div className={styles.checkboxRow}>
         {Object.entries(MODEL_LABELS).map(([key, label]) => (
           <label key={key} className={styles.checkboxField}>
@@ -548,23 +550,23 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         ))}
       </div>
 
-      <h4 className={styles.sectionTitle}>MSA &amp; templates <Help coreApi={coreApi} page="run" anchor="run" label="MSA and templates" /></h4>
+      <h4 className={styles.sectionTitle}>MSA &amp; templates <HelpIcon module="abcfold" page="run" anchor="run" label="MSA and templates" /></h4>
       <div className={styles.checkboxRow}>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={mmseqs2} onChange={e => setMmseqs2(e.target.checked)} />
-          <span><Tip coreApi={coreApi} tab="run" tipKey="mmseqs2" anchor="run">Use MMseqs2</Tip></span>
+          <span><HelpTip module="abcfold" tab="run" tipKey="mmseqs2" anchor="run">Use MMseqs2</HelpTip></span>
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={templates} onChange={e => setTemplates(e.target.checked)} />
-          <span><Tip coreApi={coreApi} tab="run" tipKey="templates" anchor="run">Use templates</Tip></span>
+          <span><HelpTip module="abcfold" tab="run" tipKey="templates" anchor="run">Use templates</HelpTip></span>
         </label>
       </div>
       <label className={styles.field}>
-        <span><Tip coreApi={coreApi} tab="run" tipKey="custom_template_path" anchor="run">Custom template: a file in your workspace (optional)</Tip></span>
+        <span><HelpTip module="abcfold" tab="run" tipKey="custom_template_path" anchor="run">Custom template: a file in your workspace (optional)</HelpTip></span>
         <input type="text" value={customTemplatePath} onChange={e => setCustomTemplatePath(e.target.value)} />
       </label>
 
-      <h4 className={styles.sectionTitle}><Tip coreApi={coreApi} tab="run" tipKey="affinity" anchor="affinity">Ligand affinity scoring (Boltz-2, optional)</Tip> <Help coreApi={coreApi} page="run" anchor="affinity" label="Ligand affinity scoring" /></h4>
+      <h4 className={styles.sectionTitle}><HelpTip module="abcfold" tab="run" tipKey="affinity" anchor="affinity">Ligand affinity scoring (Boltz-2, optional)</HelpTip> <HelpIcon module="abcfold" page="run" anchor="affinity" label="Ligand affinity scoring" /></h4>
       <p className={styles.hint}>
         This is separate from the structure-prediction ligands entered above — it enables Boltz-2 affinity
         scoring for one specific ligand via the abcfold CLI&apos;s --ligand_smiles/--ligand_ccd/--ligand_chain flags.
@@ -575,19 +577,19 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         <input type="text" placeholder="Chain (optional)" value={ligandChainAffinity} onChange={e => setLigandChainAffinity(e.target.value)} />
       </div>
 
-      <h4 className={styles.sectionTitle}>Advanced <Help coreApi={coreApi} page="run" anchor="advanced" label="Advanced options" /></h4>
+      <h4 className={styles.sectionTitle}>Advanced <HelpIcon module="abcfold" page="run" anchor="advanced" label="Advanced options" /></h4>
       <div className={styles.checkboxRow}>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />
-          <span><Tip coreApi={coreApi} tab="run" tipKey="override" anchor="advanced">Override existing output</Tip></span>
+          <span><HelpTip module="abcfold" tab="run" tipKey="override" anchor="advanced">Override existing output</HelpTip></span>
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={noVisuals} onChange={e => setNoVisuals(e.target.checked)} />
-          <span><Tip coreApi={coreApi} tab="run" tipKey="no_visuals" anchor="advanced">Skip visualizations (--no_visuals: no output page, so no Report tab)</Tip></span>
+          <span><HelpTip module="abcfold" tab="run" tipKey="no_visuals" anchor="advanced">Skip visualizations (--no_visuals: no output page, so no Report tab)</HelpTip></span>
         </label>
         <label className={styles.checkboxField}>
           <input type="checkbox" checked={noServer} onChange={e => setNoServer(e.target.checked)} />
-          <span><Tip coreApi={coreApi} tab="run" tipKey="no_server" anchor="advanced">Don&apos;t start a local server (--no_server: the output page is still written)</Tip></span>
+          <span><HelpTip module="abcfold" tab="run" tipKey="no_server" anchor="advanced">Don&apos;t start a local server (--no_server: the output page is still written)</HelpTip></span>
         </label>
       </div>
       {/* details, not a button: it still opens when the form is greyed out */}
@@ -597,7 +599,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         </summary>
         <p className={styles.hint}>
           The script the server will run, regenerated as the fields above change. It cannot be edited.
-          {' '}<Help coreApi={coreApi} page="run" anchor="advanced" label="The job script" />
+          {' '}<HelpIcon module="abcfold" page="run" anchor="advanced" label="The job script" />
         </p>
         <textarea
           className={styles.scriptEditor}

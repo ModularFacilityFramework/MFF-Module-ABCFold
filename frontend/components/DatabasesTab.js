@@ -2,9 +2,7 @@
 // routes (see backend/routes/databaseRoutes.js). Lists the databases, updates
 // and checks them, and shows progress, the log and the history.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { usePageState } from '../usePageState';
-import { Help, Tip } from '../help';
-import { formatDateTime } from '../dates';
+import { momentOf } from '../slurmTimes';
 import { DATABASE_COLUMNS, historyColumns } from '../databaseColumns';
 import {
   STATUS, JOB_STATE, formatBytes, formatDay, progressOf, progressLine, isBusy, jobCards
@@ -21,7 +19,7 @@ const chip = entry => <span className={`${styles.chip} ${styles[entry.tone]}`}>{
 
 function History({ coreApi, jobs, names }) {
   const { SortHeader } = coreApi.ui;
-  const dateTime = value => formatDateTime(coreApi, value);
+  const dateTime = value => coreApi.dates.formatDateTime(momentOf(value));
   const name = job => names[job.databaseId] || job.databaseId;
   const table = coreApi.useSortedRows(jobs, historyColumns(name), { rememberAs: 'abcfold.databases.history' });
   const head = [['database', 'Database'], ['action', 'Action'], ['started', 'Started'], ['ended', 'Ended'],
@@ -50,6 +48,7 @@ function History({ coreApi, jobs, names }) {
 }
 
 function DatabasesTab({ coreApi, readOnly }) {
+  const { HelpIcon, HelpTip } = coreApi.ui;
   const { api } = coreApi;
   const { SortHeader } = coreApi.ui;
   const [data, setData] = useState(null);
@@ -58,8 +57,8 @@ function DatabasesTab({ coreApi, readOnly }) {
   const [working, setWorking] = useState(false);
   const [history, setHistory] = useState(null);
   const [log, setLog] = useState(null);
-  const [logJob, setLogJob] = usePageState(coreApi, 'databases.log', null, v => v === null || Number.isInteger(v));
-  const [showHistory, setShowHistory] = usePageState(coreApi, 'databases.history', false, v => typeof v === 'boolean');
+  const [logJob, setLogJob] = coreApi.usePageState('abcfold.databases.log', null, v => v === null || Number.isInteger(v));
+  const [showHistory, setShowHistory] = coreApi.usePageState('abcfold.databases.history', false, v => typeof v === 'boolean');
   // Counts loads, so that the log and history are read again with the list.
   const [loaded, setLoaded] = useState(0);
   const alive = useRef(true);
@@ -117,14 +116,14 @@ function DatabasesTab({ coreApi, readOnly }) {
       .then(() => { if (alive.current) setWorking(false); });
   };
 
-  const dateTime = value => formatDateTime(coreApi, value);
+  const dateTime = value => coreApi.dates.formatDateTime(momentOf(value));
   const names = Object.fromEntries(databases.map(d => [d.id, d.name]));
 
   if (!data) return error ? <p className={styles.error}>{error}</p> : <p className={styles.muted}>Loading...</p>;
 
   const head = (column, label, tipKey) => (
     <SortHeader table={table} column={column} label={label}>
-      <Tip coreApi={coreApi} tab="databases" tipKey={tipKey} anchor="table">{label}</Tip>
+      <HelpTip module="abcfold" tab="databases" tipKey={tipKey} anchor="table">{label}</HelpTip>
     </SortHeader>
   );
 
@@ -134,7 +133,7 @@ function DatabasesTab({ coreApi, readOnly }) {
         Folder: {data.folder}
         {formatBytes(data.diskFreeBytes) ? ` · ${formatBytes(data.diskFreeBytes)} free` : ''}
         {data.checkedAt ? ` · looked at ${dateTime(data.checkedAt)}` : ''}
-        {' '}<Help coreApi={coreApi} page="databases" anchor="table" label="Genetic databases" />
+        {' '}<HelpIcon module="abcfold" page="databases" anchor="table" label="Genetic databases" />
       </p>
       {(readOnly || data.canChange === false) && (
         <p className={styles.muted}>
@@ -158,7 +157,7 @@ function DatabasesTab({ coreApi, readOnly }) {
               {!readOnly && job.canStop && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/stop`)}>Stop</button>}
               {!readOnly && job.canResume && <button type="button" className={styles.button} disabled={working} onClick={() => act(`/genetic-database-jobs/${job.id}/resume`)}>Resume</button>}
               <button type="button" className={styles.button} aria-expanded={open} onClick={() => setLogJob(open ? null : job.id)}>{open ? 'Hide log' : 'Log'}</button>
-              <Help coreApi={coreApi} page="databases" anchor="progress" label="Progress of an update" />
+              <HelpIcon module="abcfold" page="databases" anchor="progress" label="Progress of an update" />
             </div>
             {isBusy(job) && (
               <>
@@ -225,7 +224,7 @@ function DatabasesTab({ coreApi, readOnly }) {
         <button type="button" className={styles.button} aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
           {showHistory ? 'Hide history' : 'History'}
         </button>
-        <Help coreApi={coreApi} page="databases" anchor="history" label="History" />
+        <HelpIcon module="abcfold" page="databases" anchor="history" label="History" />
       </p>
       {showHistory && (history ? <History coreApi={coreApi} jobs={history} names={names} /> : <p className={styles.muted}>Loading...</p>)}
     </div>

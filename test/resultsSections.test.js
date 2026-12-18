@@ -16,7 +16,7 @@ test('every block of a job is a section, the report among them', () => {
 
 test('all start closed, and the open ones are kept as page state', () => {
   assert.match(results, /const NONE_OPEN = \[\];/);
-  assert.match(results, /usePageState\(coreApi, 'results\.open', NONE_OPEN, Array\.isArray\)/);
+  assert.match(results, /coreApi\.usePageState\('abcfold\.results\.open', NONE_OPEN, Array\.isArray\)/);
   assert.match(results, /aria-expanded=\{open\} onClick=\{\(\) => toggleSection\(key\)\}/);
   assert.match(results, /\{open && <div className=\{styles\.sectionBody\}>/);
   // the report is not fetched while its section is closed
@@ -25,19 +25,19 @@ test('all start closed, and the open ones are kept as page state', () => {
 
 test('the script on the Run tab starts closed and stays as it was left', () => {
   const run = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'RunTab.js'), 'utf8');
-  assert.match(run, /usePageState\(coreApi, 'run\.scriptOpen', false,/);
+  assert.match(run, /coreApi\.usePageState\('abcfold\.run\.scriptOpen', false,/);
   assert.match(run, /<details open=\{scriptOpen\}>[\s\S]*?setScriptOpen\(!scriptOpen\)[\s\S]*?className=\{styles\.scriptEditor\}[\s\S]*?<\/details>/);
 });
 
 test('the script preview on the Setup tab starts closed and stays as it was left', () => {
   const setup = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'SetupTab.js'), 'utf8');
-  assert.match(setup, /usePageState\(coreApi, 'setup\.scriptOpen', false,/);
+  assert.match(setup, /coreApi\.usePageState\('abcfold\.setup\.scriptOpen', false,/);
   assert.match(setup, /<details open=\{scriptOpen\}>[\s\S]*?setScriptOpen\(!scriptOpen\)[\s\S]*?className=\{styles\.scriptEditor\}[\s\S]*?<\/details>/);
 });
 
 test('the Setup tab keeps an unsaved model parameters folder as a draft and saves it without asking', () => {
   const setup = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'components', 'SetupTab.js'), 'utf8');
-  assert.match(setup, /usePageState\(coreApi, 'setup\.modelParamsDraft', null,/);
+  assert.match(setup, /coreApi\.usePageState\('abcfold\.setup\.modelParamsDraft', null,/);
   assert.match(setup, /api\.put\('\/abcfold\/site-settings', \{ modelParams: value \}\)/);
   assert.match(setup, /form\.modelParams\.canEdit \?/);
   // administrators see what is wrong with the folder, in the error colour
