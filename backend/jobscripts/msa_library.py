@@ -84,6 +84,8 @@ STORE_FOLDERS = {'jackhmmer': r'msa_[0-9A-Za-z]{1,16}_[0-9A-Za-z_-]{1,80}',
 METHODS = ('jackhmmer', 'mmseqs2')
 METHOD_OF = {'database': 'jackhmmer', 'mmseqs2': 'mmseqs2'}   # a job's `search` -> its method
 MAX_PROVENANCE = 1 << 20
+SEARCH_CPUS = 4                        # CPUs for the searches of one protein
+PARALLEL_SEARCHES = 4                  # bfd, uniref90, uniprot, mgnify
 LOWERCASE = str.maketrans('', '', 'abcdefghijklmnopqrstuvwxyz')
 TOKEN = re.compile(r'[a-z]*[^a-z]')
 
@@ -998,7 +1000,11 @@ def feature_program(config, program, folder, name, sequence, max_date, more=()):
     fasta = os.path.join(folder, name + '.fasta')
     with open(fasta, 'w', encoding='utf-8') as handle:
         handle.write('>%s\n%s\n' % (name, sequence))
-    subprocess.run([runner, 'run', '-n', environment] + program + [
+    # four searches run at once for a protein: the CPUs asked for are shared out
+    # between them, by search_threads.py, which sets each one's thread count
+    threads = max(1, int(config.get('searchCpus') or SEARCH_CPUS) // PARALLEL_SEARCHES)
+    wrapped = ['python', 'search_threads.py', str(threads)] + (program[1:] if program[0] == 'python' else program)
+    subprocess.run([runner, 'run', '-n', environment] + wrapped + [
         '--data_pipeline=alphafold3', '--fasta_paths=' + fasta, '--output_dir=' + folder,
         '--data_dir=' + databases, '--max_template_date=' + max_date, '--compress_features=True', '--seq_index=1',
         '--pdb_seqres_database_path=' + os.path.join(databases, 'pdb_seqres', 'pdb_seqres.txt')] + list(more),

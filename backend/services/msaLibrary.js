@@ -15,6 +15,11 @@ const HELPER_PATH = path.join(__dirname, '..', 'jobscripts', HELPER_FILE);
 // Redoes templates alone, in the environment that holds AlphaPulldown.
 const TEMPLATE_FILE = 'redo_templates.py';
 const TEMPLATE_PATH = path.join(__dirname, '..', 'jobscripts', TEMPLATE_FILE);
+// Sets the search thread counts of the programs above (see the file).
+const THREADS_FILE = 'search_threads.py';
+const THREADS_PATH = path.join(__dirname, '..', 'jobscripts', THREADS_FILE);
+// CPUs for the searches of one protein: four searches run at once, so one thread each.
+const SEARCH_CPUS = 4;
 const DEFAULT_TEMPLATE_ENV = 'alphafold3_alphapulldown';
 const ENV_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const MAX_REPORT_BYTES = 2 * 1024 * 1024;
@@ -107,6 +112,7 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, mmseqs2Se
     // written into the provenance of what the job adds to the library
     userId: Number.isSafeInteger(userId) ? userId : null,
     templates: !!templates,
+    searchCpus: SEARCH_CPUS,
     templateEnv: ENV_NAME.test(site.TEMPLATE_ENV || '') ? site.TEMPLATE_ENV : DEFAULT_TEMPLATE_ENV,
     models,
     provided
@@ -117,7 +123,7 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, mmseqs2Se
 async function jobFilesFor(configText) {
   if (!configText) return [];
   return [[HELPER_FILE, await fs.readFile(HELPER_PATH, 'utf8')], [CONFIG_FILE, configText],
-    [TEMPLATE_FILE, await fs.readFile(TEMPLATE_PATH, 'utf8')]];
+    [TEMPLATE_FILE, await fs.readFile(TEMPLATE_PATH, 'utf8')], [THREADS_FILE, await fs.readFile(THREADS_PATH, 'utf8')]];
 }
 
 const SOURCES = ['library', 'library-fragment', 'provided', 'computed', 'none'];

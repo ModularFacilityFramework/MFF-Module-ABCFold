@@ -393,8 +393,8 @@ test('a stored MSA without current templates gets them redone alone', noPython, 
     await fs.writeFile(runner, `#!/usr/bin/env python3
 import json, lzma, sys
 args = sys.argv[1:]
-assert args[:5] == ['run', '-n', 'pulldown', 'python', 'redo_templates.py'], args
-options = dict(a[2:].split('=', 1) for a in args[5:])
+assert args[:7] == ['run', '-n', 'pulldown', 'python', 'search_threads.py', '1', 'redo_templates.py'], args
+options = dict(a[2:].split('=', 1) for a in args[7:])
 name = open(options['fasta_paths']).readline()[1:].strip()
 path = options['output_dir'] + '/' + name + '_af3_input.json.xz'
 data = json.loads(lzma.open(path).read())
@@ -495,8 +495,8 @@ args = sys.argv[1:]
 assert args[:2] == ['run', '-n'], args
 if args[3] == 'python' and args[4] == '-c':
     print('3.0.4'); sys.exit(0)
-assert args[2:4] == ['pulldown', 'create_individual_features.py'], args
-flag = dict(a.lstrip('-').split('=', 1) for a in args[4:])
+assert args[2:7] == ['pulldown', 'python', 'search_threads.py', '1', 'create_individual_features.py'], args
+flag = dict(a.lstrip('-').split('=', 1) for a in args[7:])
 assert flag['data_pipeline'] == 'alphafold3' and flag['pdb_seqres_database_path'].endswith('pdb_seqres/pdb_seqres.txt'), flag
 name, sequence = open(flag['fasta_paths']).read().lstrip('>').split()
 open(os.environ['CALLS'], 'a').write(sequence + '\\n')
@@ -787,7 +787,7 @@ test('the server: when a job uses the library, and which given files it accepts'
 
     assert.deepStrictEqual(await jobFilesFor(null), []);
     const files = await jobFilesFor('{}');
-    assert.deepStrictEqual(files.map(f => f[0]), ['msa_library.py', 'msa_config.json', 'redo_templates.py']);
+    assert.deepStrictEqual(files.map(f => f[0]), ['msa_library.py', 'msa_config.json', 'redo_templates.py', 'search_threads.py']);
     assert.strictEqual(config.templateEnv, 'alphafold3_alphapulldown');
     assert.strictEqual(files[0][1], await fs.readFile(HELPER, 'utf8'));
   } finally {
@@ -905,6 +905,29 @@ test('a feature file given from a store is reported with its method, store and p
     const chain = (await j.read('msa_sources.json')).chains[0];
     assert.deepStrictEqual([chain.source, chain.method, chain.store, chain.provenance.legacy], ['provided', 'jackhmmer', 'msa_v1_0123abcd', false]);
     assert.strictEqual(chain.provenance.sha256, require('crypto').createHash('sha256').update(text).digest('hex'));
+  } finally {
+    await world.done();
+  }
+});
+
+test('search_threads.py sets the thread counts of the programs a script starts, and keeps its exit code', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const wrapper = path.join(path.dirname(HELPER), 'search_threads.py');
+    // a stand-in script that starts programs the way AlphaFold 3 does
+    const script = path.join(world.dir, 'searches.py');
+    await fs.writeFile(script, `import subprocess, sys
+for command in (['echo', '--cpu', '8', 'a'], ['echo', '-cpu', '8'], ['echo', '--cpu=8'], ['echo', '--cpu', 'x', 'b']):
+    print(subprocess.run(command, capture_output=True, text=True).stdout.strip())
+print(' '.join(sys.argv[1:]))
+sys.exit(3)
+`);
+    const run = spawnSync('python3', [wrapper, '1', script, '--one', 'two'], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+    assert.strictEqual(run.status, 3, run.stderr);
+    assert.deepStrictEqual(run.stdout.trim().split('\n'), ['--cpu 1 a', '-cpu 1', '--cpu=1', '--cpu x b', '--one two']);
+    // a missing script or a bad count is refused
+    assert.strictEqual(spawnSync('python3', [wrapper, '0', script], { env: process.env }).status, 2);
+    assert.strictEqual(spawnSync('python3', [wrapper, '1', path.join(world.dir, 'none.py')], { env: process.env }).status, 2);
   } finally {
     await world.done();
   }
