@@ -64,6 +64,25 @@ async function givenMsas(sequences, roots) {
   return given;
 }
 
+// A feature file given with the job that sits in one of the library's stores
+// must be from the store of the job's own MSA method: a job never reads the
+// other method's set. Notes the store on the given entry.
+async function checkGivenStores(provided, library, method) {
+  if (!library) return;
+  const features = await fs.realpath(path.join(library, 'features')).catch(() => null);
+  if (!features) return;
+  const { methodOfStore } = require('./msaSets'); // loaded here: msaSets needs this file
+  for (const given of Object.values(provided)) {
+    if (!given.featuresPath || !given.featuresPath.startsWith(features + path.sep)) continue;
+    const store = given.featuresPath.slice(features.length + 1).split(path.sep)[0];
+    const found = await methodOfStore(features, store);
+    if (found !== method) {
+      throw new JobFieldError(`A given MSA is from a ${found} set (${store}), but this job's MSA method is ${method}.`);
+    }
+    given.store = store;
+  }
+}
+
 // What a job needs to use the library: the content of its msa_config.json, or
 // null when it has nothing to do with the library.
 async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, mmseqs2Server = null, userId = null, templates, models, customTemplate, inputJsonFilename, preparedFilename, outputDir, moduleFolder = null }) {
@@ -72,6 +91,7 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, mmseqs2Se
   const library = absolute(site.LIBRARY_DIR);
   const provided = await givenMsas(sequences, [workspacePath, library, moduleFolder]);
   if (!library && Object.keys(provided).length === 0) return null;
+  await checkGivenStores(provided, library, mmseqs2 ? 'mmseqs2' : 'jackhmmer');
   return {
     schema: 1,
     input: inputJsonFilename,

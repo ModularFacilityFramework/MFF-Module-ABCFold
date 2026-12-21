@@ -110,3 +110,35 @@ test('a job report keeps the method, the set and its provenance, and nothing els
   assert.deepStrictEqual(report.chains[0].provenance, { legacy: false, sha256: 'a'.repeat(64) });
   assert.deepStrictEqual([report.chains[1].method, report.chains[1].provenance], [null, { legacy: true, sha256: null }]);
 });
+
+test('a feature file given with a job must be from a store of the job\'s own method, and its store is noted', async () => {
+  const lib = await library();
+  try {
+    const workspace = path.join(lib.dir, 'ws');
+    await fs.mkdir(workspace);
+    await lib.put('msa_v1_aaaa', SEQ, null);
+    await lib.put('mmseqs2_v1_bbbb', SEQ, null);
+    const put = async store => {
+      const file = path.join(lib.features, store, `seq_${sequenceKey(SEQ).slice(0, 16)}_af3_input.json.xz`);
+      await fs.writeFile(file, 'x');
+      return file;
+    };
+    const mine = await put('msa_v1_aaaa');
+    const theirs = await put('mmseqs2_v1_bbbb');
+    const config = featuresPath => ({
+      site: { LIBRARY_DIR: lib.dir }, workspacePath: workspace, mmseqs2: false, templates: false, models: ['alphafold3'],
+      customTemplate: false, inputJsonFilename: 'a.json', preparedFilename: 'a.msa.json', outputDir: 'output',
+      sequences: [{ type: 'protein', id: 'A', sequence: SEQ, featuresPath }]
+    });
+    const { jobMsaConfig } = require('../backend/services/msaLibrary');
+    const ok = await jobMsaConfig(config(mine));
+    assert.strictEqual(ok.provided[sequenceKey(SEQ)].store, 'msa_v1_aaaa');
+    assert.deepStrictEqual([ok.method, ok.mmseqs2Server], ['jackhmmer', null]);
+    await assert.rejects(jobMsaConfig(config(theirs)), err => err instanceof JobFieldError && /mmseqs2 set/.test(err.message));
+    // the same file is right for an MMseqs2 job
+    const other = await jobMsaConfig({ ...config(theirs), mmseqs2: true, mmseqs2Server: 'public' });
+    assert.deepStrictEqual([other.method, other.provided[sequenceKey(SEQ)].store], ['mmseqs2', 'mmseqs2_v1_bbbb']);
+  } finally {
+    await lib.done();
+  }
+});

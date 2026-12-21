@@ -39,7 +39,7 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 // exactly what RunTab.js's own buildPayload() sends. Whitelisted (not
 // req.body verbatim): nothing else a caller sends is kept or used.
 const RUN_PARAM_FIELDS = [
-  'name', 'sequences', 'modelSeeds', 'models', 'msaMethod', 'mmseqs2Server', 'mmseqs2', 'templates',
+  'name', 'sequences', 'modelSeeds', 'models', 'msaMethod', 'msaStore', 'mmseqs2Server', 'mmseqs2', 'templates',
   'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
   'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId', 'copies'
 ];

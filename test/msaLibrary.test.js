@@ -890,3 +890,22 @@ test('an MMseqs2 store named in msa-stores.json is where MMseqs2 results go and 
     await world.done();
   }
 });
+
+test('a feature file given from a store is reported with its method, store and provenance', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const store = path.join(world.library, 'features', 'msa_v1_0123abcd');
+    await fs.mkdir(path.join(store, 'provenance'), { recursive: true });
+    const file = path.join(store, 'P1_af3_input.json.xz');
+    await xz(file, featureFile(LONG));
+    const text = JSON.stringify({ schema: 1, method: 'jackhmmer' });
+    await fs.writeFile(path.join(store, 'provenance', `${sequenceKey(LONG)}.json`), text);
+    const j = await job(world, 'given', [LONG], { search: 'database', provided: { [sequenceKey(LONG)]: { featuresPath: file, store: 'msa_v1_0123abcd' } } });
+    assert.strictEqual(j.run('prepare').status, 0);
+    const chain = (await j.read('msa_sources.json')).chains[0];
+    assert.deepStrictEqual([chain.source, chain.method, chain.store, chain.provenance.legacy], ['provided', 'jackhmmer', 'msa_v1_0123abcd', false]);
+    assert.strictEqual(chain.provenance.sha256, require('crypto').createHash('sha256').update(text).digest('hex'));
+  } finally {
+    await world.done();
+  }
+});

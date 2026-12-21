@@ -59,6 +59,13 @@ async function storeDirs(features) {
   return found;
 }
 
+// The method of one store folder: by its name, else by its set.json.
+async function methodOfStore(features, name) {
+  if (name.startsWith('mmseqs2_')) return 'mmseqs2';
+  const info = await readJson(path.join(features, name, 'set.json'));
+  return info && info.config && info.config.search === 'mmseqs2' ? 'mmseqs2' : 'jackhmmer';
+}
+
 // The other sets of the library (AlphaPulldown's, ABCFold's own), by method.
 async function otherSets(features, skip) {
   let names;
@@ -130,4 +137,4 @@ async function listSets(library, sequences) {
   return results;
 }
 
-module.exports = { listSets, storeDirs, MAX_SEQUENCES };
+module.exports = { listSets, storeDirs, methodOfStore, MAX_SEQUENCES };

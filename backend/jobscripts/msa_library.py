@@ -1136,8 +1136,15 @@ def prepare(config_path):
         if given:
             try:
                 msas = provided_msas(given, chain['sequence'])
+                extra = {}
+                # a file from one of the library's stores: its method and provenance
+                if given.get('store') and library:
+                    extra = {'method': METHOD_OF[search], 'store': given['store'],
+                             'provenance': provenance_ref(os.path.join(library, 'features', given['store']),
+                                                          chain['sequence'])}
                 results[position] = (msas, chain_record(
-                    chain, 'provided', file=os.path.basename(given.get('featuresPath') or given['unpairedMsaPath'])))
+                    chain, 'provided', file=os.path.basename(given.get('featuresPath') or given['unpairedMsaPath']),
+                    **extra))
                 continue
             except (OSError, ValueError, KeyError, lzma.LZMAError, TypeError, AttributeError, EOFError) as err:
                 say('the MSA given for chain %s is not used: %s' % (chain['ids'][0], err))
