@@ -15,6 +15,8 @@ const { zipStream, listZipEntries } = require('../services/zipStream');
 const { realJobDir, removeJobFolder, openJobFile, OUTSIDE } = require('../services/jobFiles');
 const fields = require('../services/jobFields');
 const { jobMsaConfig, readReport, cleanReport } = require('../services/msaLibrary');
+const { resolveMsaMethod, methodOfParams } = require('../services/msaMethod');
+const { listSets, MAX_SEQUENCES } = require('../services/msaSets');
 const { adaptReportPage, LARGEST_ADAPTED_PAGE } = require('../services/reportPages');
 const { mintDownloadTicket, checkDownloadTicket } = require('../services/downloadTickets');
 const { diagnose } = require('../services/diagnosis');
@@ -37,10 +39,15 @@ const ABCFOLD_OUTPUT_SUBDIR = 'output';
 // exactly what RunTab.js's own buildPayload() sends. Whitelisted (not
 // req.body verbatim): nothing else a caller sends is kept or used.
 const RUN_PARAM_FIELDS = [
-  'name', 'sequences', 'modelSeeds', 'models', 'mmseqs2', 'templates',
+  'name', 'sequences', 'modelSeeds', 'models', 'msaMethod', 'mmseqs2Server', 'mmseqs2', 'templates',
   'customTemplatePath', 'ligandSmiles', 'ligandCcd', 'ligandChain',
   'override', 'noVisuals', 'noServer', 'gpuCount', 'projectId', 'copies'
 ];
+// What is saved with a job: the Run tab's fields, and the MSA method the job
+// really got (the person's Setup default when the Run tab named none).
+function runParamsOf(body, artifacts) {
+  return { ...extractRunParams(body), msaMethod: artifacts.msaMethod, mmseqs2Server: artifacts.mmseqs2Server };
+}
 function extractRunParams(body) {
   const params = {};
   RUN_PARAM_FIELDS.forEach(field => {
@@ -331,7 +338,7 @@ async function buildSettingsResponse(coreApi, req, settings) {
 async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview = false, ownerId = req.user.id, projectId } = {}) {
   const {
     name, sequences, modelSeeds, models,
-    mmseqs2, templates, customTemplatePath,
+    msaMethod, mmseqs2, mmseqs2Server, templates, customTemplatePath,
     ligandSmiles, ligandCcd, ligandChain,
     override, noVisuals, noServer,
     gpuCount, copies: sentCopies
@@ -392,8 +399,12 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
   let abcfoldCommand;
   let sbatchScript;
   let msaConfig;
+  let msa;
   try {
-    const useMmseqs2 = mmseqs2 !== undefined ? !!mmseqs2 : !!settings.default_mmseqs2;
+    // the MSA method: named by the caller, else what the older field says,
+    // else the person's Setup default (throws JobFieldError for a bad one)
+    msa = resolveMsaMethod({ msaMethod, mmseqs2, mmseqs2Server }, !!settings.default_mmseqs2);
+    const useMmseqs2 = msa.method === 'mmseqs2';
     const useTemplates = templates !== undefined ? !!templates : !!settings.default_templates;
     const commandOptions = {
       inputJsonFilename,
@@ -415,6 +426,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
     const preparedFilename = `${slug}.msa.json`;
     msaConfig = await jobMsaConfig({
       site: siteConfig(coreApi), workspacePath: ownFolder, sequences, mmseqs2: useMmseqs2,
+      mmseqs2Server: msa.mmseqs2Server, userId: ownerId,
       // AlphaPulldown keeps its own features beside ABCFold's jobs in a project
       moduleFolder: req.delegatedFrom === 'alphapulldown' ? `${storage.path}/module-AlphaPulldown` : null,
       templates: useTemplates, models, customTemplate: !!customTemplatePath, inputJsonFilename,
@@ -447,6 +459,7 @@ async function buildJobArtifacts(coreApi, req, conn, body, jobNumber, { preview 
 
   return {
     error: null, name, runName, models, copies, storage, workspace, inputJsonFilename, af3Input, abcfoldCommand, sbatchScript,
+    msaMethod: msa.method, mmseqs2Server: msa.mmseqs2Server,
     msaConfig: msaConfig ? JSON.stringify(msaConfig, null, 2) : null
   };
 }
@@ -751,6 +764,27 @@ module.exports = function buildRouter(coreApi) {
   // the Run tab show (and let the user edit) a real sbatch script before
   // ever creating a job, the same live-preview pattern already used by
   // POST /settings/preview on the Setup tab.
+  // POST /api/abcfold/msa-sets { sequences: [...] } - which alignment sets the
+  // shared library holds for each protein, per MSA method (jackhmmer, mmseqs2),
+  // with the date and tool from each set's provenance. Only looks.
+  // { library, methods, results: [{ sha256, jackhmmer: [...], mmseqs2: [...] }] }.
+  router.post('/msa-sets', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
+    const library = siteConfig(coreApi).LIBRARY_DIR;
+    const sequences = req.body && req.body.sequences;
+    if (!Array.isArray(sequences) || sequences.length > MAX_SEQUENCES) {
+      return res.status(400).json({ error: `Send up to ${MAX_SEQUENCES} sequences.` });
+    }
+    if (typeof library !== 'string' || !path.isAbsolute(library)) {
+      return res.json({ library: false, localMmseqs2: false, results: [] });
+    }
+    try {
+      // the local MMseqs2 service: not installed yet
+      res.json({ library: true, localMmseqs2: false, results: await listSets(library, sequences) });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to look in the shared MSA library', message: err.message });
+    }
+  });
+
   router.post('/jobs/preview', coreApi.authenticateToken, coreApi.requirePage('run'), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
@@ -814,7 +848,7 @@ module.exports = function buildRouter(coreApi) {
         `INSERT INTO abcfold_jobs
           (owner_id, job_number, name, run_name, status, queued_at, run_params, project_id, failure_reason, exit_code, models_selected, homo_copies, output_dir, input_json_filename, input_json, abcfold_command, sbatch_script, script_built, msa_config)
          VALUES (?, ?, ?, ?, 'queued', NOW(3), ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-        [req.user.id, jobNumber, name, runName, JSON.stringify(extractRunParams(req.body)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig]
+        [req.user.id, jobNumber, name, runName, JSON.stringify(runParamsOf(req.body, artifacts)), target.projectId, models.join(','), copies, workDir, inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig]
       );
 
       // The job is in the user's queue now. If none of their other jobs is
@@ -909,7 +943,7 @@ module.exports = function buildRouter(coreApi) {
                 input_json_filename = ?, input_json = ?, abcfold_command = ?, sbatch_script = ?, script_built = 1,
                 msa_config = ?, msa_sources = NULL, output_dir = ?
            WHERE id = ?`,
-          [target.projectId, name, runName, keepPlace, models.join(','), copies, JSON.stringify(extractRunParams(req.body)),
+          [target.projectId, name, runName, keepPlace, models.join(','), copies, JSON.stringify(runParamsOf(req.body, artifacts)),
             inputJsonFilename, JSON.stringify(af3Input, null, 2), abcfoldCommand, sbatchScript, msaConfig, workDir, existingJob.id]
         );
         return { id: existingJob.id };
@@ -1110,7 +1144,14 @@ module.exports = function buildRouter(coreApi) {
     try {
       const job = await findVisibleJob(coreApi, req, res, conn);
       if (!job) return;
-      if (!job.msa_config) return res.json({ usesLibrary: false, report: null });
+      // what the job asked for, from its saved Run tab fields
+      let method = null;
+      try {
+        method = methodOfParams(job.run_params ? JSON.parse(job.run_params) : null);
+      } catch (parseErr) {
+        method = null;
+      }
+      if (!job.msa_config) return res.json({ usesLibrary: false, report: null, method });
       let report = job.status === QUEUED || job.status === 'draft' ? null : await readReport(job.output_dir);
       if (!report && job.msa_sources) {
         try {
@@ -1119,7 +1160,7 @@ module.exports = function buildRouter(coreApi) {
           report = null;
         }
       }
-      res.json({ usesLibrary: true, report });
+      res.json({ usesLibrary: true, report, method: (report && report.method) || method });
     } catch (err) {
       res.status(500).json({ error: 'Failed to read where the MSAs came from', message: err.message });
     } finally {

@@ -3,7 +3,7 @@
 // methods section.
 import React from 'react';
 import { momentOf } from '../slurmTimes';
-import { chainText, methodsText } from '../msaText';
+import { chainText, methodsText, METHOD_NAME } from '../msaText';
 import styles from '../styles/ResultsTab.module.css';
 
 export default function MsaSources({ coreApi, info, error }) {
@@ -15,6 +15,10 @@ export default function MsaSources({ coreApi, info, error }) {
   return (
     <>
       <h5>Where the MSAs came from <HelpIcon module="abcfold" page="results" anchor="msa" label="MSAs and the shared library" /></h5>
+      <p>
+        MSA method: <strong>{METHOD_NAME[(report && report.method) || info.method] || 'not recorded'}</strong>
+        {report && report.method === 'mmseqs2' && report.mmseqs2Server === 'public' ? ' (public ColabFold server)' : ''}
+      </p>
       {!info.usesLibrary ? <p className="mff-empty">This job did not use the shared MSA library: it searched for its MSAs as set on the Run tab.</p>
         : !report ? <p className="mff-empty">Not recorded yet: the job writes this when it starts.</p>
           : (

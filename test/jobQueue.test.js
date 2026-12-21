@@ -1340,7 +1340,7 @@ test('shared MSA library: only a site that sets it up gets it, and the job\'s re
     const without = (await backend.call(1, 'GET', `/jobs/${plain.id}`)).body;
     assert.strictEqual(without.msa_config, null);
     assert.ok(!without.sbatch_script.includes('msa_library'));
-    assert.deepStrictEqual((await backend.call(1, 'GET', `/jobs/${plain.id}/msa`)).body, { usesLibrary: false, report: null });
+    assert.deepStrictEqual((await backend.call(1, 'GET', `/jobs/${plain.id}/msa`)).body, { usesLibrary: false, report: null, method: 'mmseqs2' });
     slurm.finish(plain.slurm_job_id);
     await backend.call(1, 'GET', `/jobs/${plain.id}/status`);
 

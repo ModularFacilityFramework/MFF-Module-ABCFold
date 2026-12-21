@@ -23,7 +23,7 @@ const RESOURCE_FIELDS = [
 const CHECKBOXES = [
   {
     key: 'default_mmseqs2',
-    label: 'Use MMseqs2 (public ColabFold API - needs internet) instead of the local database, by default'
+    label: 'Use MMseqs2 (public ColabFold server, needs internet) instead of jackhmmer (the local sequence databases), by default'
   },
   { key: 'default_templates', label: 'Use templates by default' }
 ];

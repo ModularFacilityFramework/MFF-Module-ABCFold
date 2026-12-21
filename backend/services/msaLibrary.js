@@ -66,7 +66,7 @@ async function givenMsas(sequences, roots) {
 
 // What a job needs to use the library: the content of its msa_config.json, or
 // null when it has nothing to do with the library.
-async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates, models, customTemplate, inputJsonFilename, preparedFilename, outputDir, moduleFolder = null }) {
+async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, mmseqs2Server = null, userId = null, templates, models, customTemplate, inputJsonFilename, preparedFilename, outputDir, moduleFolder = null }) {
   // A custom template only takes effect through abcfold's own search.
   if (customTemplate) return null;
   const library = absolute(site.LIBRARY_DIR);
@@ -81,6 +81,11 @@ async function jobMsaConfig({ site, workspacePath, sequences, mmseqs2, templates
     library,
     databases: absolute(site.DATABASE_DIR),
     search: mmseqs2 ? 'mmseqs2' : 'database',
+    // the same, by its name in the feature store, and where MMseqs2 runs
+    method: mmseqs2 ? 'mmseqs2' : 'jackhmmer',
+    mmseqs2Server: mmseqs2 ? mmseqs2Server : null,
+    // written into the provenance of what the job adds to the library
+    userId: Number.isSafeInteger(userId) ? userId : null,
     templates: !!templates,
     templateEnv: ENV_NAME.test(site.TEMPLATE_ENV || '') ? site.TEMPLATE_ENV : DEFAULT_TEMPLATE_ENV,
     models,
@@ -97,6 +102,7 @@ async function jobFilesFor(configText) {
 
 const SOURCES = ['library', 'library-fragment', 'provided', 'computed', 'none'];
 const SEARCHES = ['mmseqs2', 'database'];
+const METHOD_NAMES = ['jackhmmer', 'mmseqs2'];
 const text = (value, max = 200) => (typeof value === 'string' ? value.slice(0, max) : null);
 const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 const oneOf = (value, list) => (list.includes(value) ? value : null);
@@ -115,6 +121,8 @@ function cleanReport(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.chains)) return null;
   return {
     search: oneOf(raw.search, SEARCHES),
+    method: oneOf(raw.method, METHOD_NAMES),
+    mmseqs2Server: oneOf(raw.mmseqs2Server, ['public', 'local']),
     templates: raw.templates === true,
     used: raw.used === true,
     note: text(raw.note, 500),
@@ -129,6 +137,11 @@ function cleanReport(raw) {
       file: text(chain.file),
       range: Array.isArray(chain.range) && chain.range.length === 2 ? chain.range.map(count) : null,
       computedWith: oneOf(chain.computedWith, SEARCHES),
+      method: oneOf(chain.method, METHOD_NAMES),
+      store: text(chain.store),
+      provenance: chain.provenance && typeof chain.provenance === 'object'
+        ? { legacy: chain.provenance.legacy === true, sha256: /^[0-9a-f]{64}$/.test(chain.provenance.sha256) ? chain.provenance.sha256 : null }
+        : null,
       computedAt: text(chain.computedAt, 40),
       maxTemplateDate: text(chain.maxTemplateDate, 10),
       writtenTo: text(chain.writtenTo),

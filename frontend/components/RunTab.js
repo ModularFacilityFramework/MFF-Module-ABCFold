@@ -191,7 +191,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     setModelSeeds((prefill.modelSeeds && prefill.modelSeeds.length > 0 ? prefill.modelSeeds : [1]).join(','));
     const restoredModels = prefill.models || [];
     setModels(Object.keys(MODEL_LABELS).reduce((acc, key) => ({ ...acc, [key]: restoredModels.includes(key) }), {}));
-    setMmseqs2(!!prefill.mmseqs2);
+    setMmseqs2(prefill.msaMethod ? prefill.msaMethod === 'mmseqs2' : !!prefill.mmseqs2);
     setTemplates(!!prefill.templates);
     setCustomTemplatePath(prefill.customTemplatePath || '');
     setLigandSmilesAffinity(prefill.ligandSmiles || '');
@@ -244,7 +244,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         : { type: 'ligand', id: e.id, smiles: e.smiles || undefined, ccd: e.ccd || undefined })),
       modelSeeds: modelSeeds.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !Number.isNaN(n)),
       models: Object.keys(models).filter(k => models[k]),
-      mmseqs2,
+      // the MSA method, by the names the shared feature store uses
+      msaMethod: mmseqs2 ? 'mmseqs2' : 'jackhmmer',
+      mmseqs2Server: mmseqs2 ? 'public' : undefined,
       templates,
       customTemplatePath: customTemplatePath || undefined,
       ligandSmiles: ligandSmilesAffinity || undefined,
@@ -291,6 +293,42 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
     jobName, entries, modelSeeds, models, mmseqs2, templates, customTemplatePath,
     ligandSmilesAffinity, ligandCcdAffinity, ligandChainAffinity, override, noVisuals, noServer, gpuCount, copies
   ]);
+
+  // Which alignment sets the shared library holds for each protein, per MSA
+  // method. Looked up shortly after the sequences stop changing; nothing is
+  // shown when the library cannot be read.
+  const proteinSequences = entries.filter(e => e.type === 'protein').map(e => e.sequence.replace(/\s+/g, '').toUpperCase());
+  const setsKey = JSON.stringify(proteinSequences);
+  const [msaSets, setMsaSets] = useState(null);
+  useEffect(() => {
+    const wanted = proteinSequences.filter(Boolean);
+    if (wanted.length === 0) {
+      setMsaSets(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api.post('/abcfold/msa-sets', { sequences: wanted })
+        .then(res => { if (!cancelled) setMsaSets(res.data && res.data.library ? { sequences: wanted, results: res.data.results } : null); })
+        .catch(() => { if (!cancelled) setMsaSets(null); });
+    }, 700);
+    return () => { cancelled = true; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setsKey, api]);
+
+  // The sets of one protein, in words: "jackhmmer: made 21/12/2026, MMseqs2: none".
+  function setsText(sequence) {
+    const index = msaSets ? msaSets.sequences.indexOf(sequence.replace(/\s+/g, '').toUpperCase()) : -1;
+    if (index < 0) return null;
+    const result = msaSets.results[index];
+    const say = (label, list) => {
+      if (!list || list.length === 0) return `${label}: none stored`;
+      const first = list[0];
+      const when = first.madeAt ? coreApi.dates.formatDate(first.madeAt) : '';
+      return `${label}: stored${when ? `, made ${when}` : ''}${list.length > 1 ? ` (${list.length} sets)` : ''}`;
+    };
+    return `${say('jackhmmer', result.jackhmmer)}; ${say('MMseqs2', result.mmseqs2)}`;
+  }
 
   function updateEntry(key, field, value) {
     setEntries(list => list.map(e => (e.key === key ? { ...e, [field]: value } : e)));
@@ -540,11 +578,36 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       </div>
 
       <h4 className={styles.sectionTitle}>MSA &amp; templates <HelpIcon module="abcfold" page="run" anchor="run" label="MSA and templates" /></h4>
+      <h5>
+        <HelpTip module="abcfold" tab="run" tipKey="msa_method" anchor="run">MSA method</HelpTip>
+      </h5>
       <div className={styles.checkboxRow}>
         <label className="mff-check">
-          <input type="checkbox" checked={mmseqs2} onChange={e => setMmseqs2(e.target.checked)} />
-          <span><HelpTip module="abcfold" tab="run" tipKey="mmseqs2" anchor="run">Use MMseqs2</HelpTip></span>
+          <input type="radio" name="abcfold-msa-method" checked={!mmseqs2} onChange={() => setMmseqs2(false)} />
+          <span>jackhmmer (searches the local sequence databases)</span>
         </label>
+        <label className="mff-check">
+          <input type="radio" name="abcfold-msa-method" checked={mmseqs2} onChange={() => setMmseqs2(true)} />
+          <span>MMseqs2 (public ColabFold server, needs internet)</span>
+        </label>
+        <label className="mff-check">
+          <input type="radio" name="abcfold-msa-method" checked={false} disabled readOnly />
+          <span>MMseqs2 (local service): not installed yet</span>
+        </label>
+      </div>
+      {entries.some(e => e.type === 'protein' && e.sequence.trim() && setsText(e.sequence)) && (
+        <>
+          <p className="mff-hint">
+            <HelpTip module="abcfold" tab="run" tipKey="msa_sets" anchor="run">Alignments already in the shared library</HelpTip>
+            : a job reads only the sets of its own method, never the other one.
+          </p>
+          <ul className="mff-hint">
+            {entries.map((e, i) => (e.type === 'protein' && e.sequence.trim() && setsText(e.sequence)
+              ? <li key={e.key}>{entryName(e, i)}: {setsText(e.sequence)}</li> : null))}
+          </ul>
+        </>
+      )}
+      <div className={styles.checkboxRow}>
         <label className="mff-check">
           <input type="checkbox" checked={templates} onChange={e => setTemplates(e.target.checked)} />
           <span><HelpTip module="abcfold" tab="run" tipKey="templates" anchor="run">Use templates</HelpTip></span>

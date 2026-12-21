@@ -6,6 +6,7 @@
 // folder and the workspace around it are written as <job folder> and
 // <workspace>), and no script - the settings are listed as plain values.
 const path = require('path');
+const { methodOfParams } = require('./msaMethod');
 const { readLogTail } = require('./failureReason');
 const { TERMINAL_STATES, QUEUED, DRAFT } = require('./jobStates');
 
@@ -46,7 +47,8 @@ function settingsOf(job) {
     })),
     copies: params.copies !== undefined ? params.copies : job.homo_copies,
     modelSeeds: params.modelSeeds,
-    msaSearch: params.mmseqs2 ? 'MMseqs2 (public ColabFold service)' : 'local sequence database',
+    msaSearch: methodOfParams(params) === 'mmseqs2' ? 'MMseqs2 (public ColabFold service)' : 'jackhmmer (local sequence databases)',
+    msaMethod: methodOfParams(params),
     usesSharedMsaLibrary: !!job.msa_config,
     templates: !!params.templates,
     customTemplate: !!params.customTemplatePath,

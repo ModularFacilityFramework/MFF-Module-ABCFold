@@ -30,7 +30,7 @@ test('only the POSTs that only look are readRoutes, and no route asks requirePag
   const manifest = JSON.parse(read('module.manifest.json'));
   assert.strictEqual(manifest.accessLevels, true);
   assert.deepStrictEqual(manifest.readRoutes.map(r => `${r.method} ${r.path}`).sort(), [
-    'POST /jobs/:id/download-ticket', 'POST /jobs/:id/report-ticket', 'POST /jobs/preview', 'POST /settings/preview'
+    'POST /jobs/:id/download-ticket', 'POST /jobs/:id/report-ticket', 'POST /jobs/preview', 'POST /msa-sets', 'POST /settings/preview'
   ]);
   const routes = read('backend/routes/abcfoldRoutes.js');
   for (const { path: route } of manifest.readRoutes) assert.ok(routes.includes(`router.post('${route}',`), route);

@@ -132,7 +132,7 @@ test('a piece of a library protein gets the MSA and templates cut to its range',
   const world = await makeWorld();
   try {
     await pulldownSet(world);
-    const j = await job(world, 'piece', [PIECE], { templates: true });
+    const j = await job(world, 'piece', [PIECE], { search: 'database', templates: true });
     assert.strictEqual(j.run('prepare').status, 0);
     const protein = (await j.read('in.msa.json')).sequences[0].protein;
     // the insertion keeps its place; the row with only gaps there is dropped
@@ -165,25 +165,43 @@ test('other database versions are not used', noPython, async () => {
 test('MMseqs2: only the missing chain is searched, and it is there for the next job', noPython, async () => {
   const world = await makeWorld();
   try {
+    // a jackhmmer set: a job asking for MMseqs2 does not read it (no fallback to the other method)
     await pulldownSet(world);
     const first = await job(world, 'first', [LONG, OTHER]);
     const result = first.run('prepare');
     assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     const args = await fs.readFile(path.join(first.folder, 'mmseqs_args'), 'utf8');
-    assert.ok(args.endsWith(` ${OTHER}`) && !args.includes('--templates'), args);
+    assert.ok(args.endsWith(` ${LONG},${OTHER}`) && !args.includes('--templates'), args);
     const report = await first.read('msa_sources.json');
-    assert.deepStrictEqual(sources(report), ['library', 'computed']);
+    assert.deepStrictEqual(sources(report), ['computed', 'computed']);
+    assert.strictEqual(report.method, 'mmseqs2');
+    assert.deepStrictEqual(report.chains.map(c => c.method), ['mmseqs2', 'mmseqs2']);
     const key = report.chains[1].writtenTo;
     assert.match(key, /^abcfold_mmseqs2_[0-9a-f]{8}$/);
+    assert.strictEqual(report.chains[1].store, key);
+    assert.strictEqual(report.chains[1].provenance.legacy, false);
+    assert.match(report.chains[1].provenance.sha256, /^[0-9a-f]{64}$/);
 
     // the library's new files are readable, never rewritten, and carry no names
     const set = path.join(world.library, 'features', key);
     const names = (await fs.readdir(set)).sort();
-    assert.deepStrictEqual(names, ['index', `seq_${sequenceKey(OTHER).slice(0, 16)}_af3_input.json.xz`, 'set.json']);
-    for (const name of names.slice(1)) assert.strictEqual((await fs.stat(path.join(set, name))).mode & 0o777, 0o644, name);
-    for (const folder of [set, path.join(set, 'index')]) assert.strictEqual((await fs.stat(folder)).mode & 0o7777, 0o3775, folder);
-    const stored = execFileSync('xz', ['-dc', path.join(set, names[1])], { encoding: 'utf8' });
+    const feature = `seq_${sequenceKey(OTHER).slice(0, 16)}_af3_input.json.xz`;
+    assert.deepStrictEqual(names, ['index', 'provenance', `seq_${sequenceKey(LONG).slice(0, 16)}_af3_input.json.xz`, feature, 'set.json'].sort());
+    for (const name of names.filter(n => n.endsWith('.xz') || n === 'set.json')) {
+      assert.strictEqual((await fs.stat(path.join(set, name))).mode & 0o777, 0o644, name);
+    }
+    for (const folder of [set, path.join(set, 'index'), path.join(set, 'provenance')]) {
+      assert.strictEqual((await fs.stat(folder)).mode & 0o7777, 0o3775, folder);
+    }
+    const stored = execFileSync('xz', ['-dc', path.join(set, feature)], { encoding: 'utf8' });
     assert.ok(!stored.includes('first'), 'the job name is not stored');
+    // its provenance: the method, the tool, the job, and no sequence database
+    const provenance = JSON.parse(await fs.readFile(path.join(set, 'provenance', `${sequenceKey(OTHER)}.json`), 'utf8'));
+    assert.deepStrictEqual([provenance.schema, provenance.method, provenance.sha256, provenance.store, provenance.file],
+      [1, 'mmseqs2', sequenceKey(OTHER), key, feature]);
+    assert.strictEqual(provenance.tool.name, 'mmseqs2');
+    assert.deepStrictEqual(provenance.databases, []);
+    assert.strictEqual(provenance.madeBy.module, 'abcfold');
 
     const second = await job(world, 'second', [OTHER], { mmseqs: false });
     assert.strictEqual(second.run('prepare').status, 0);
@@ -259,8 +277,13 @@ test('one store: what a job adds sits beside AlphaPulldown\'s sets, which are lo
     const before = await fs.readdir(path.join(set, 'index'));
     const next = await job(world, 'next', [LONG, OTHER]);
     assert.strictEqual(next.run('prepare').status, 0);
-    // local-database results come before MMseqs2 ones where both are usable
-    assert.strictEqual((await next.read('msa_sources.json')).chains[0].set, 'zz_theirs');
+    // an MMseqs2 job reads MMseqs2 sets only
+    assert.strictEqual((await next.read('msa_sources.json')).chains[0].set, mine);
+    // a local-database job reads AlphaPulldown's, which are not changed
+    const local = await job(world, 'local', [LONG], { search: 'database' });
+    assert.strictEqual(local.run('prepare').status, 0);
+    const used = (await local.read('msa_sources.json')).chains[0];
+    assert.deepStrictEqual([used.set, used.method, used.provenance.legacy], ['zz_theirs', 'jackhmmer', true]);
     assert.deepStrictEqual(await fs.readdir(path.join(set, 'index')), before);
     assert.deepStrictEqual(await fs.readdir(world.library), ['features']);
     assert.deepStrictEqual((await fs.readdir(path.join(world.library, 'features'))).sort(), [mine, 'zz_theirs']);
@@ -839,4 +862,31 @@ test('the methods text says what was reused and computed, with day month year da
   assert.match(text, /templates up to 30\/09\/2021/);
   assert.match(text, /Chain B, C: computed by this job with MMseqs2 \(ColabFold server\) on 04\/12\/2026 10:00; added to the shared MSA library/);
   assert.ok(!/\d{4}-\d{2}-\d{2}/.test(text), text);
+});
+
+test('an MMseqs2 store named in msa-stores.json is where MMseqs2 results go and are read, with provenance', noPython, async () => {
+  const world = await makeWorld();
+  try {
+    const features = path.join(world.library, 'features');
+    const store = 'mmseqs2_v1_0123abcd';
+    await fs.mkdir(path.join(features, store), { recursive: true });
+    await fs.writeFile(path.join(features, 'msa-stores.json'), JSON.stringify({ schema: 2, stores: { mmseqs2: { dir: store } } }));
+    const first = await job(world, 'first', [OTHER]);
+    assert.strictEqual(first.run('prepare', { SLURM_JOB_ID: '4242' }).status, 0);
+    const chain = (await first.read('msa_sources.json')).chains[0];
+    assert.deepStrictEqual([chain.writtenTo, chain.store, chain.method], [store, store, 'mmseqs2']);
+    const provenance = JSON.parse(await fs.readFile(path.join(features, store, 'provenance', `${sequenceKey(OTHER)}.json`), 'utf8'));
+    assert.deepStrictEqual([provenance.method, provenance.store, provenance.madeBy.slurmJobId], ['mmseqs2', store, 4242]);
+    // the next MMseqs2 job reads it, and says which provenance file stands for it
+    const second = await job(world, 'second', [OTHER], { mmseqs: false });
+    assert.strictEqual(second.run('prepare').status, 0);
+    const reused = (await second.read('msa_sources.json')).chains[0];
+    assert.deepStrictEqual([reused.source, reused.set, reused.method, reused.provenance.legacy], ['library', store, 'mmseqs2', false]);
+    assert.strictEqual(reused.provenance.sha256, chain.provenance.sha256);
+    // a job for the other method does not read it
+    const other = await job(world, 'other', [OTHER], { search: 'database' });
+    assert.strictEqual(other.run('prepare').status, 1);
+  } finally {
+    await world.done();
+  }
 });

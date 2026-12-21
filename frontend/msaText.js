@@ -4,7 +4,18 @@
 // dates ("2026-03-09") are turned round here.
 const SEARCH = {
   mmseqs2: 'MMseqs2 (ColabFold server)',
-  database: 'a search of local sequence databases'
+  database: 'jackhmmer (a search of local sequence databases)'
+};
+
+// The MSA method of a job or a chain, by its name in the feature store.
+export const METHOD_NAME = { jackhmmer: 'jackhmmer (local sequence databases)', mmseqs2: 'MMseqs2' };
+
+// Where the exact set is recorded: its provenance file, by its checksum.
+const provenanceText = chain => {
+  if (!chain.provenance) return null;
+  return chain.provenance.legacy
+    ? 'no provenance file (an older set, read as jackhmmer)'
+    : `provenance ${chain.provenance.sha256 ? chain.provenance.sha256.slice(0, 12) : 'recorded'}`;
 };
 
 export const dayMonthYear = value => {
@@ -34,6 +45,7 @@ export function chainText(chain, dateTime) {
       ? 'reused from the shared MSA library'
       : `reused from the shared MSA library: residues ${chain.range ? chain.range.join('–') : '?'} of a longer protein`);
     parts.push(`set ${chain.set}`);
+    if (provenanceText(chain)) parts.push(provenanceText(chain));
     parts.push(`made with ${SEARCH[chain.computedWith] || 'an unrecorded search'}${when ? ` on ${when}` : ''}`);
     if (databaseText(chain.databases)) parts.push(`databases ${databaseText(chain.databases)}`);
     if (chain.software && softwareText(chain.software)) parts.push(softwareText(chain.software));
@@ -51,6 +63,7 @@ export function chainText(chain, dateTime) {
   } else {
     parts.push(`computed by this job with ${SEARCH[chain.computedWith] || 'its own search'}${when ? ` on ${when}` : ''}`);
     if (chain.writtenTo) parts.push(`added to the shared MSA library (set ${chain.writtenTo})`);
+    if (chain.writtenTo && provenanceText(chain)) parts.push(provenanceText(chain));
   }
   return `${chainName(chain)}: ${parts.join('; ')}.`;
 }
@@ -65,5 +78,6 @@ export function methodsText(report, dateTime) {
     computedHere && databaseText(report.databases) && `Local databases at the time of this job: ${databaseText(report.databases)}.`,
     softwareText(report.software) && `Job software: ${softwareText(report.software)}.`
   ].filter(Boolean);
-  return ['Multiple sequence alignments (MSAs) and templates.', ...sentences, ...here].join(' ');
+  const method = report.method ? `MSA method: ${METHOD_NAME[report.method]}.` : null;
+  return ['Multiple sequence alignments (MSAs) and templates.', method, ...sentences, ...here].filter(Boolean).join(' ');
 }
