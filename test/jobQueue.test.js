@@ -116,6 +116,7 @@ function fakeSlurm() {
     jobs: new Map(),       // jobId -> { token, state, exitCode, workDir, jobName }
     violations: [],        // a job was sent while the same user already had one running
     submissions: [],
+    cancels: [],           // { jobId, pendingOnly } of every cancel asked of Slurm
     attempts: 0,           // every try to send a job, whatever the answer
     science: fakeScience(),
     refused: new Map(),    // userId -> reason core gives for refusing to act for them
@@ -145,6 +146,20 @@ function fakeSlurm() {
       if (method === 'GET' && match) {
         const job = slurm.jobs.get(match[1]);
         return { ok: true, status: 200, data: { jobId: match[1], state: job.state, reason: 'None', exitCode: job.exitCode } };
+      }
+      const cancel = /^\/external\/jobs\/(\d+)\/cancel$/.exec(apiPath);
+      if (method === 'POST' && cancel) {
+        const job = slurm.jobs.get(cancel[1]);
+        const pendingOnly = Boolean(opts.body && opts.body.pendingOnly);
+        slurm.cancels.push({ jobId: cancel[1], pendingOnly });
+        if (pendingOnly) {
+          if (job.state !== 'PENDING') return { ok: true, status: 200, data: { jobId: cancel[1], cancelled: false, started: true, state: job.state } };
+          job.state = 'CANCELLED';
+          return { ok: true, status: 200, data: { jobId: cancel[1], cancelled: true, started: false, state: 'CANCELLED' } };
+        }
+        if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(job.state)) return { ok: false, status: 409, data: { error: 'Job already finished' }, error: 'Job already finished' };
+        job.state = 'CANCELLED';
+        return { ok: true, status: 200, data: { jobId: cancel[1], state: 'CANCELLED' } };
       }
       return { ok: false, status: 404, data: { error: 'Not found' }, error: 'Not found' };
     }
@@ -466,10 +481,22 @@ test('a queued job can be cancelled (the ones behind move up) and edited (it kee
     assert.strictEqual(requeued.body.status, 'queued');
     assert.strictEqual(requeued.body.queue_position, 3);
 
-    // not queued any more -> cannot cancel; running -> cannot edit
+    // running -> cannot edit; "Cancel not running" leaves it alone, a plain cancel stops it
     const running = list.find(j => j.name === 'running');
-    assert.strictEqual((await backend.call(1, 'POST', `/jobs/${running.id}/cancel`)).status, 409);
     assert.strictEqual((await backend.call(1, 'POST', `/jobs/${running.id}/submit`, jobBody('x'))).status, 409);
+    const kept = await backend.call(1, 'POST', `/jobs/${running.id}/cancel`, { pendingOnly: true });
+    assert.strictEqual(kept.status, 200, JSON.stringify(kept.body));
+    assert.strictEqual(kept.body.cancelled, false);
+    assert.strictEqual(kept.body.started, true);
+    assert.notStrictEqual(kept.body.status, 'CANCELLED');
+    assert.deepStrictEqual(slurm.cancels.map(c => c.pendingOnly), [true]);
+    const stopped = await backend.call(1, 'POST', `/jobs/${running.id}/cancel`);
+    assert.strictEqual(stopped.status, 200, JSON.stringify(stopped.body));
+    assert.strictEqual(stopped.body.cancelled, true);
+    assert.strictEqual(stopped.body.status, 'CANCELLED');
+    assert.deepStrictEqual(slurm.cancels.map(c => c.pendingOnly), [true, false]);
+    // finished now: nothing left to cancel
+    assert.strictEqual((await backend.call(1, 'POST', `/jobs/${running.id}/cancel`)).status, 409);
   } finally { await backend.stop(); }
 });
 

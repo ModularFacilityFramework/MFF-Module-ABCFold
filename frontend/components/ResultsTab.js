@@ -643,25 +643,31 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
       .finally(() => setRerunning(false));
   }
 
-  // Takes a queued job out of the queue before it is sent. It becomes
-  // CANCELLED (resubmit / clone / delete work as for any finished job).
-  const [cancelling, setCancelling] = useState(false);
+  // Cancels a job. pendingOnly ("Cancel not running"): a job that has already
+  // started keeps running. Otherwise ("Cancel all including running") a
+  // running job is stopped too. A cancelled job becomes CANCELLED (resubmit /
+  // clone / delete work as for any finished job).
+  const [cancelling, setCancelling] = useState('');
   const [cancelError, setCancelError] = useState('');
-  function handleCancelQueued() {
-    setCancelling(true);
+  const [cancelNote, setCancelNote] = useState('');
+  function handleCancel(pendingOnly) {
+    setCancelling(pendingOnly ? 'pending' : 'all');
     setCancelError('');
+    setCancelNote('');
     const id = selectedJob.id;
-    api.post(`/abcfold/jobs/${id}/cancel`)
+    api.post(`/abcfold/jobs/${id}/cancel`, { pendingOnly })
       .then(res => {
-        setSelectedJob(res.data);
-        setJobs(current => current.map(j => (j.id === id ? { ...j, ...res.data } : j)));
+        const { cancelled, started, ...job } = res.data;
+        setSelectedJob(job);
+        setJobs(current => current.map(j => (j.id === id ? { ...j, ...job } : j)));
+        if (cancelled === false && started) setCancelNote('This job had already started, so it keeps running.');
       })
       .catch(err => {
-        setCancelError(err.response?.data?.error || err.message);
-        // 409: it was sent in the meantime - show what it is now.
+        setCancelError(err.response?.data?.message || err.response?.data?.error || err.message);
+        // 409: it was sent or has ended in the meantime - show what it is now.
         if (err.response?.status === 409) viewJob(id);
       })
-      .finally(() => setCancelling(false));
+      .finally(() => setCancelling(''));
   }
 
   function handleDelete() {
@@ -964,6 +970,18 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
     const changeable = mayChange(selectedJob);
     const mayEdit = changeable && onEditJob;
     const maySend = changeable && canSend;
+    // Two buttons, no question asked: the first leaves a job that has already
+    // started alone, the second stops it as well.
+    const cancelButtons = (
+      <>
+        <button type="button" className={`mff-btn mff-btn-danger mff-btn-small ${styles.dangerButton}`} onClick={() => handleCancel(true)} disabled={Boolean(cancelling)}>
+          {cancelling === 'pending' ? 'Cancelling...' : 'Cancel not running'}
+        </button>
+        <button type="button" className={`mff-btn mff-btn-danger mff-btn-small ${styles.dangerButton}`} onClick={() => handleCancel(false)} disabled={Boolean(cancelling)}>
+          {cancelling === 'all' ? 'Cancelling...' : 'Cancel all including running'}
+        </button>
+      </>
+    );
     const mayDelete = changeable && canDelete;
     return (
       <div className={styles.detail}>
@@ -1011,17 +1029,6 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
             <button type="button" className={`mff-btn mff-btn-small ${styles.refreshButton}`} onClick={() => refreshStatus(selectedJob.id)} disabled={statusLoading}>
               {statusLoading ? 'Refreshing...' : 'Refresh status'}
             </button>
-            {!isTerminal && (
-              // No scancel-equivalent exists in the Slurm module's own
-              // external API today (confirmed against
-              // docs/MFF-Module-SLURM_slurm-config.md - it lists exactly
-              // four routes, none of them a cancel route) - an honest note
-              // instead of a dead/disabled button that would read as a bug.
-              // Swap this for a real Cancel button once that route exists.
-              <p className="mff-hint">
-                Cancelling a running job isn&apos;t supported yet — this needs a change on the Slurm module&apos;s side.
-              </p>
-            )}
             {statusError && <p className={`mff-danger-text ${styles.fieldError}`}>{statusError}</p>}
             {statusInfo && (
               <dl className="mff-facts">
@@ -1086,13 +1093,10 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
                   {paramsLoading ? 'Loading...' : 'Edit'}
                 </button>
               )}
-              {maySend && (
-                <button type="button" className={`mff-btn mff-btn-danger mff-btn-small ${styles.dangerButton}`} onClick={handleCancelQueued} disabled={cancelling}>
-                  {cancelling ? 'Cancelling...' : 'Cancel (leave the queue)'}
-                </button>
-              )}
+              {maySend && cancelButtons}
             </>
           )}
+          {sent && !isTerminal && maySend && cancelButtons}
           {(isDraft || isTerminal) && (
             <>
               {mayEdit && (
@@ -1145,6 +1149,7 @@ function ResultsTab({ coreApi, selection, onGoToSetup, onEditJob, onCloneJob, ca
         {rerunError && <p className={`mff-danger-text ${styles.fieldError}`}>{rerunError}</p>}
         {deleteError && <p className={`mff-danger-text ${styles.fieldError}`}>{deleteError}</p>}
         {cancelError && <p className={`mff-danger-text ${styles.fieldError}`}>{cancelError}</p>}
+        {cancelNote && <p className="mff-hint">{cancelNote}</p>}
 
         <HelpIcon module="abcfold" page="results" anchor="job-tabs" label="Looking inside a job" />
         {SECTIONS.map(item => section(item, isOpen(item.key) && sectionBody(item.key)))}

@@ -48,7 +48,8 @@ test('buttons that change something need write access', () => {
   assert.match(read('frontend/components/SetupTab.js'), /disabled=\{saving \|\| readOnly\}/);
   assert.match(read('frontend/components/RunTab.js'), /disabled=\{submitting \|\| readOnly\}/);
   const results = read('frontend/components/ResultsTab.js');
-  assert.match(results, /\{maySend && \(\s+<button[^\n]*handleCancelQueued/);
+  assert.match(results, /\{maySend && cancelButtons\}/);
+  assert.match(results, /\{sent && !isTerminal && maySend && cancelButtons\}/);
   assert.match(results, /\{maySend && \([\s\S]{0,200}onClick=\{handleRerun\}/);
   assert.match(results, /\(isDraft \|\| isTerminal\) && mayDelete && \(/);
   const databases = read('frontend/components/DatabasesTab.js');

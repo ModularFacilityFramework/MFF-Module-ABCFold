@@ -932,24 +932,28 @@ module.exports = function buildRouter(coreApi) {
     }
   });
 
-  // POST /api/abcfold/jobs/:id/cancel - takes a QUEUED job out of the queue
-  // before it is sent: it becomes CANCELLED (a finished state - it can be
-  // resubmitted, cloned or deleted like any other), and the jobs behind it
-  // move up. A job that is already with Slurm cannot be cancelled from here
-  // (the Slurm module has no cancel route). Under the user's queue lock, so
-  // it cannot race the send of the same job: if the send won, this answers
-  // 409 and the job is simply running.
+  // POST /api/abcfold/jobs/:id/cancel - body { pendingOnly?: boolean }. A job
+  // still waiting in this module's queue is taken out of it; a job with Slurm
+  // is cancelled through the Slurm module. With pendingOnly a job that has
+  // already started is left to finish ("Cancel not running"); without it a
+  // running job is killed too ("Cancel all including running"). The answer is
+  // the job plus cancelled and started: { cancelled: false, started: true }
+  // means nothing was cancelled because the job was running. The cancelled job
+  // is CANCELLED (a finished state: it can be resubmitted, cloned or deleted)
+  // and the jobs behind it move up. Under the user's queue lock, so it cannot
+  // race the send of the same job.
   router.post('/jobs/:id/cancel', coreApi.authenticateToken, coreApi.requirePage(['run', 'results']), async (req, res) => {
     const conn = await coreApi.pool.getConnection();
     try {
+      // pendingOnly: a job that has already started is left to finish.
+      const pendingOnly = Boolean(req.body) && (req.body.pendingOnly === true || req.body.pendingOnly === 'true');
       const ownerId = await actableOwner(coreApi, conn, req);
       if (ownerId === null) return res.status(404).json({ error: 'Job not found' });
       const cancelled = await withOwnerLock(createStore(conn), ownerId, 10, async () => {
         const jobRows = await conn.query('SELECT * FROM abcfold_jobs WHERE id = ? AND owner_id = ?', [req.params.id, ownerId]);
         if (jobRows.length === 0) return { status: 404, body: { error: 'Job not found' } };
-        if (jobRows[0].status !== QUEUED) {
-          return { status: 409, body: { error: 'Only a queued job can be cancelled here - this one is not waiting any more' } };
-        }
+        // Not waiting in this module's queue any more: it may be with Slurm.
+        if (jobRows[0].status !== QUEUED) return { sent: jobRows[0] };
         await conn.query(
           "UPDATE abcfold_jobs SET status = 'CANCELLED', queued_at = NULL, failure_reason = ?, exit_code = NULL WHERE id = ?",
           ['Cancelled before it was sent to Slurm.', jobRows[0].id]
@@ -958,7 +962,40 @@ module.exports = function buildRouter(coreApi) {
       });
       if (!cancelled.locked) return res.status(409).json({ error: 'Your job queue is busy - try again in a moment' });
       if (cancelled.value.status) return res.status(cancelled.value.status).json(cancelled.value.body);
-      res.json(await markOwner(coreApi, req, await jobWithQueuePosition(conn, cancelled.value.id, ownerId)));
+
+      let outcome = { cancelled: true, started: false };
+      let jobId = cancelled.value.id;
+      if (cancelled.value.sent) {
+        const job = cancelled.value.sent;
+        jobId = job.id;
+        if (!job.slurm_job_id || TERMINAL_STATES.includes(job.status)) {
+          return res.status(409).json({ error: 'This job is not waiting or running any more' });
+        }
+        // The owner's own account, as the status route does.
+        const actor = job.owner_id === req.user.id ? requestActor(coreApi, req) : backgroundActor(coreApi, job.owner_id);
+        const done = await slurmClient.cancelJob(actor.slurm, job.slurm_job_id, { pendingOnly });
+        if (!done.success) {
+          if (done.status === 409) {
+            // it ended meanwhile: say what it is now
+            await refreshJobStatus(actor, conn, job);
+            return res.status(409).json({ error: 'This job has already finished' });
+          }
+          return res.status(done.status || 502).json({ error: 'Failed to cancel job', message: done.error });
+        }
+        outcome = { cancelled: done.cancelled, started: done.started };
+        if (done.cancelled) {
+          await conn.query(
+            "UPDATE abcfold_jobs SET status = 'CANCELLED', queued_at = NULL, failure_reason = ?, exit_code = NULL WHERE id = ?",
+            ['Cancelled.', job.id]
+          );
+          advanceUserQueueInBackground(coreApi, req);
+        } else {
+          // it had started: show what Slurm says it is now
+          await refreshJobStatus(actor, conn, job);
+        }
+      }
+      const fresh = await markOwner(coreApi, req, await jobWithQueuePosition(conn, jobId, ownerId));
+      res.json({ ...fresh, ...outcome });
       syncItemsInBackground(coreApi, req);
     } catch (err) {
       res.status(500).json({ error: 'Failed to cancel job', message: err.message });

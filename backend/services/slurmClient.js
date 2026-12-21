@@ -109,10 +109,21 @@ async function getJobStatus(call, jobId) {
   return { success: true, ...r.data };
 }
 
+// Cancels one job. With pendingOnly a job that has started is left to run:
+// the answer then says cancelled: false, started: true. Without it a running
+// job is killed too. A job that has finished is a 409 for a plain cancel.
+async function cancelJob(call, jobId, { pendingOnly = false } = {}) {
+  const r = await call('POST', `/external/jobs/${jobId}/cancel`, pendingOnly ? { body: { pendingOnly: true } } : {});
+  if (!r.ok) { const f = describeFailure(r); return { success: false, error: f.error, status: f.status }; }
+  const data = r.data || {};
+  // Without the option a good answer means cancelled.
+  return { success: true, cancelled: pendingOnly ? data.cancelled === true : true, started: pendingOnly ? data.started === true : false, state: data.state };
+}
+
 // No listJobFiles/downloadJobFile here anymore - the Slurm module provides
 // no file-listing/download routes at all (it never reads workDir's
 // contents, so it can't serve them back). Since this module is the one
 // that wrote workDir in the first place, it reads its own files straight
 // off disk itself - see abcfoldRoutes.js's GET /jobs/:id/files[/:filename].
 
-module.exports = { asCaller, asUser, listGpuPartitions, submitJob, getJobStatus, describeFailure };
+module.exports = { asCaller, asUser, listGpuPartitions, submitJob, getJobStatus, cancelJob, describeFailure };
