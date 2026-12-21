@@ -577,9 +577,9 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
         ))}
       </div>
 
-      <h4 className={styles.sectionTitle}>MSA &amp; templates <HelpIcon module="abcfold" page="run" anchor="run" label="MSA and templates" /></h4>
+      <h4 className={styles.sectionTitle}>MSA &amp; templates <HelpIcon module="abcfold" page="run" anchor="msa-method" label="MSA and templates" /></h4>
       <h5>
-        <HelpTip module="abcfold" tab="run" tipKey="msa_method" anchor="run">MSA method</HelpTip>
+        <HelpTip module="abcfold" tab="run" tipKey="msa_method" anchor="msa-method">MSA method</HelpTip>
       </h5>
       <div className={styles.checkboxRow}>
         <label className="mff-check">
@@ -598,7 +598,7 @@ function RunTab({ coreApi, selection, onJobCreated, onPrefillApplied, onEditingG
       {entries.some(e => e.type === 'protein' && e.sequence.trim() && setsText(e.sequence)) && (
         <>
           <p className="mff-hint">
-            <HelpTip module="abcfold" tab="run" tipKey="msa_sets" anchor="run">Alignments already in the shared library</HelpTip>
+            <HelpTip module="abcfold" tab="run" tipKey="msa_sets" anchor="msa-method">Alignments already in the shared library</HelpTip>
             : a job reads only the sets of its own method, never the other one.
           </p>
           <ul className="mff-hint">
