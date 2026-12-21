@@ -27,6 +27,7 @@ site's. MMseqs2 results never do. Older and other sets are still read:
   <library>/features/<set>/<name>_af3_input.json.xz   one protein each
   <library>/features/<set>/index/<sha256 of the sequence>.json
   <library>/features/<set>/.locks/<name>.lock
+  <library>/features/msa_v1_<hash>/.locks/seq_<16>.claim   "<slurm job id> <node> <unix seconds>"
 Without a usable store, and for MMseqs2, ABCFold's proteins go in sets named
 abcfold_*.
 
@@ -45,9 +46,12 @@ import lzma
 import os
 import re
 import secrets
+import signal
+import socket
 import stat
 import subprocess
 import sys
+import time
 
 SUFFIX = '_af3_input.json.xz'
 PLAIN_SUFFIX = '_af3_input.json'     # AlphaPulldown may store one uncompressed
@@ -482,14 +486,149 @@ def shared_store(library, databases, versions):
     return store
 
 
+# The claim: one file per protein in the store, the same file and the same rules
+# as AlphaPulldown's jobs, so a protein searched by either module is searched
+# once. Whoever makes it searches; the others wait for the features.
+CLAIM_LIVE = ('PENDING', 'RUNNING', 'COMPLETING', 'CONFIGURING', 'SUSPENDED', 'REQUEUED', 'RESIZING',
+              'STOPPED', 'SIGNALING')
+CLAIM_NO_LIMIT = 90000                 # seconds: a claim older than this is stale when Slurm cannot be asked
+
+
+def claim_id(path):
+    """The Slurm job id in a claim file; '' when there is none or it is not digits."""
+    try:
+        words = read_bytes(path, 1000).decode('utf-8', 'replace').split('\n', 1)[0].split()
+    except (OSError, ValueError):
+        return ''
+    return words[0] if words and re.fullmatch(r'[0-9]+', words[0]) else ''
+
+
+def claim_live(path, job):
+    """Is the job that holds the claim still in Slurm's queue?"""
+    other = claim_id(path)
+    if not other or other == job:
+        return False
+    try:
+        answer = subprocess.run(['squeue', '-h', '-j', other, '-o', '%T'], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        answer = None
+    if answer is not None:
+        if answer.returncode == 0:
+            return any(state in CLAIM_LIVE for state in answer.stdout.split())
+        if 'invalid' in answer.stderr.lower():
+            return False
+    try:
+        return time.time() - os.lstat(path).st_mtime < CLAIM_NO_LIMIT
+    except OSError:
+        return False
+
+
+def make_claim(folder, claim, job, node):
+    """Made whole under another name, then hard-linked into place: it fails when
+    the claim exists, so exactly one job makes it."""
+    part = os.path.join(folder, '.claim.%s.%s' % (job, secrets.token_hex(4)))
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o664)
+    try:
+        try:
+            os.fchmod(fd, 0o664)
+            os.write(fd, ('%s %s %d\n' % (job, node, int(time.time()))).encode('utf-8'))
+        finally:
+            os.close(fd)
+        try:
+            os.link(part, claim, follow_symlinks=False)
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+
+
+def take_over(folder, claim, job, node):
+    """One job at a time (a gate folder) removes the stale claim and makes its own."""
+    gate = claim + '.takeover'
+    stale = claim_id(claim)
+    try:
+        if time.time() - os.lstat(gate).st_mtime > 120:
+            os.rmdir(gate)
+    except OSError:
+        pass
+    try:
+        os.mkdir(gate)
+    except OSError:
+        return False
+    try:
+        if claim_id(claim) == stale:
+            try:
+                os.unlink(claim)
+            except FileNotFoundError:
+                pass
+            except OSError as err:
+                say('the old claim could not be removed: %s' % err)
+                return False
+        return make_claim(folder, claim, job, node)
+    finally:
+        try:
+            os.rmdir(gate)
+        except OSError:
+            pass
+
+
+def release_claim(claim, job):
+    """Removes the claim, but only when it is this job's."""
+    if claim_id(claim) == job:
+        try:
+            os.unlink(claim)
+        except OSError:
+            pass
+
+
+def claim_protein(store, sequence, folder):
+    """Waits until this job holds the protein's claim; (claim, job) then, or
+    (None, None) when it need not (not in a Slurm job) or the features appeared
+    meanwhile. Waits as long as the job that holds it is alive."""
+    job = os.environ.get('SLURM_JOB_ID', '')
+    if not re.fullmatch(r'[0-9]+', job):
+        return None, None
+    digest = sha256(sequence)
+    claim = os.path.join(folder, 'seq_%s.claim' % digest[:16])
+    node = os.environ.get('SLURMD_NODENAME') or socket.gethostname()
+    pause = int(os.environ.get('AP_CLAIM_WAIT') or 20)
+    told = False
+    while not make_claim(folder, claim, job, node):
+        if store.entry(digest):
+            return None, None
+        if not claim_live(claim, job):
+            if take_over(folder, claim, job, node):
+                break
+            continue
+        if not told:
+            say('another job (%s) is searching this protein: waiting for its features' % claim_id(claim))
+            told = True
+        time.sleep(pause)
+    return claim, job
+
+
 @contextlib.contextmanager
 def building(store, sequence):
-    """Holds the protein's lock in the store while it is searched, so two jobs
-    do not compute it at once. Waits for whoever has it."""
+    """Holds the protein's claim and its lock in the store while it is searched,
+    so two jobs, of ABCFold or AlphaPulldown, do not compute it at once. Waits
+    for whoever has it."""
     fd = None
+    claim = job = None
+    saved = {}
     try:
         folder = os.path.join(store.path, '.locks')
         make_dir(folder)
+        claim, job = claim_protein(store, sequence, folder)
+        if claim:
+            def leave(number, frame):
+                release_claim(claim, job)
+                sys.exit(128 + number)
+            for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                saved[number] = signal.signal(number, leave)
         path = os.path.join(folder, 'seq_%s.lock' % sha256(sequence)[:16])
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o664)
@@ -503,6 +642,10 @@ def building(store, sequence):
     finally:
         if fd is not None:
             os.close(fd)
+        if claim:
+            release_claim(claim, job)
+        for number, handler in saved.items():
+            signal.signal(number, handler)
 
 
 def feature_sets(library, search, databases, versions):
