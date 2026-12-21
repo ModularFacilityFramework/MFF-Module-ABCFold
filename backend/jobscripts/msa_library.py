@@ -621,7 +621,8 @@ def building(store, sequence):
     saved = {}
     try:
         folder = os.path.join(store.path, '.locks')
-        make_dir(folder)
+        # group-writable, not sticky: another user's job must be able to remove a stale claim
+        make_dir(folder, 0o2775)
         claim, job = claim_protein(store, sequence, folder)
         if claim:
             def leave(number, frame):
@@ -718,11 +719,12 @@ def has_templates(found, entry):
 
 # --------------------------------------------------------------- writing back
 
-def make_dir(path):
+def make_dir(path, mode=0o3775):
     try:
         os.mkdir(path)
-        # sticky: others add files here but cannot remove or rename them
-        os.chmod(path, 0o3775)
+        # sticky by default: others add files here but cannot remove or rename
+        # them. The claims folder is not sticky (see claim_protein).
+        os.chmod(path, mode)
     except FileExistsError:
         pass
     if not is_real_dir(path):
